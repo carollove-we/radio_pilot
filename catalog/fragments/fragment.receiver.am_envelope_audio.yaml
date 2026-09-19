@@ -1,0 +1,51 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Fragment
+metadata:
+  id: fragment.receiver.am_envelope_audio
+  version: 1
+  labels:
+  - receiver
+  - am
+spec:
+  summary: AM 信道选择、包络解调、音频滤波及重采样。
+  external_inputs:
+  - name: in
+    maps_to: channel_filter.in
+    domain: stream
+    dtype: complex64
+    semantic: baseband
+    rate: input_rate
+  external_outputs:
+  - name: out
+    maps_to: resampler.out
+    domain: stream
+    dtype: float32
+    semantic: audio
+    rate: audio_rate
+  parameters: {}
+  nodes:
+  - id: channel_filter
+    capability: filter.channel.low_pass
+    parameters: {}
+  - id: demod
+    capability: demod.am.envelope
+    parameters: {}
+  - id: audio_filter
+    capability: filter.audio.low_pass
+    parameters: {}
+  - id: resampler
+    capability: rate_conversion.rational.audio
+    parameters: {}
+  connections:
+  - from: channel_filter.out
+    to: demod.in
+  - from: demod.out
+    to: audio_filter.in
+  - from: audio_filter.out
+    to: resampler.in
+  constraints: []
+  acceptance:
+  - metric: contract_checks_passed
+    op: eq
+    target: 1
+    unit: boolean

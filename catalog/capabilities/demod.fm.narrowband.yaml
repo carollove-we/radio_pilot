@@ -1,0 +1,52 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Capability
+metadata:
+  id: demod.fm.narrowband
+  version: 1
+  labels:
+  - demodulation
+  - fm
+  - narrowband
+spec:
+  summary: 用正交鉴频解调窄带 FM。
+  inputs:
+  - name: in
+    domain: stream
+    dtype: complex64
+    semantic: baseband
+    rate: input_rate
+  outputs:
+  - name: out
+    domain: stream
+    dtype: float32
+    semantic: audio
+    rate: output_rate
+  parameters:
+    input_rate:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 8000
+    output_rate:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 8000
+    deviation:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 100
+  constraints: []
+  operations:
+  - quadrature_demodulate
+  - deemphasis
+  implementation_candidates:
+  - id: analog_quadrature_demod_cf
+    module: gr-analog
+    gnuradio: 3.10.9.2
+  acceptance:
+  - metric: audio_snr
+    op: gte
+    target: 25
+    unit: dB

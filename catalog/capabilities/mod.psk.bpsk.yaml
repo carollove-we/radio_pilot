@@ -1,0 +1,46 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Capability
+metadata:
+  id: mod.psk.bpsk
+  version: 1
+  labels:
+  - modulation
+  - digital
+  - bpsk
+spec:
+  summary: 将比特映射为 BPSK 复符号。
+  inputs:
+  - name: in
+    domain: stream
+    dtype: byte
+    semantic: bits
+    rate: symbol_rate
+  outputs:
+  - name: out
+    domain: stream
+    dtype: complex64
+    semantic: baseband
+    rate: output_rate
+  parameters:
+    symbol_rate:
+      type: number
+      unit: symbols/s
+      required: true
+      minimum: 1
+    output_rate:
+      type: number
+      unit: samples/s
+      required: true
+      minimum: 1
+  constraints: []
+  operations:
+  - map_bpsk
+  implementation_candidates:
+  - id: digital_chunks_to_symbols_xx
+    module: gr-digital
+    gnuradio: 3.10.9.2
+  acceptance:
+  - metric: constellation_error
+    op: lte
+    target: 0.001
+    unit: ratio

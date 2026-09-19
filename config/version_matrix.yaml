@@ -1,0 +1,43 @@
+api_version: stage0.gnu-radio-agent/v1
+matrix_version: 1
+supported:
+  gnuradio:
+  - 3.10.9.2
+  python:
+  - '3.10'
+  - '3.11'
+  - '3.12'
+  modules:
+    gr-analog:
+      required: false
+      gnuradio:
+      - 3.10.9.2
+    gr-audio:
+      required: false
+      gnuradio:
+      - 3.10.9.2
+    gr-blocks:
+      required: false
+      gnuradio:
+      - 3.10.9.2
+    gr-channels:
+      required: false
+      gnuradio:
+      - 3.10.9.2
+    gr-digital:
+      required: false
+      gnuradio:
+      - 3.10.9.2
+    gr-filter:
+      required: false
+      gnuradio:
+      - 3.10.9.2
+    gr-uhd:
+      required: false
+      gnuradio:
+      - 3.10.9.2
+unsupported:
+  gnuradio_major:
+  - '4'
+  embedded_python_block: true
+  complex_oot_generation: true

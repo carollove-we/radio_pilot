@@ -1,0 +1,53 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Scenario
+metadata:
+  id: scenario.file.audio_filter_resample
+  version: 1
+  labels:
+  - file
+  - audio_filter_resample
+spec:
+  summary: 读取 WAV、低通滤波、重采样后写回 WAV。
+  operation: file_processing
+  source:
+    ref: source.file.wav
+    parameters: {}
+  fragments:
+  - ref: fragment.audio.conditioning
+    parameters: {}
+  capabilities: []
+  sink:
+    ref: sink.file.wav
+    parameters: {}
+  parameters:
+    input_path:
+      type: string
+      unit: path
+      required: true
+    output_path:
+      type: string
+      unit: path
+      required: true
+  required_parameters:
+  - input_path
+  - output_path
+  questions:
+    input_path: 输入文件路径是什么？
+    output_path: 输出文件路径是什么？
+  requires_hardware: false
+  required_modules:
+  - gr-blocks
+  - gr-filter
+  hardware_drivers: []
+  alternatives: []
+  acceptance:
+  - metric: output_duration_error
+    op: lte
+    target: 0.01
+    unit: ratio
+  utterances:
+  - 把 WAV 低通后重采样
+  - 处理音频文件并转换采样率
+  - 读取 wav 滤除高频再保存
+  - 将音频重采样为 48 kHz
+  - 对声音文件做低通和有理抽取

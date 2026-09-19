@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gnu-radio-agent.local/schemas/agent-inspection-report.schema.json",
+  "title": "Stage-0 full-flow agent inspection report",
+  "type": "object", "additionalProperties": false,
+  "required": ["user_text", "provider", "proposal", "request", "decision", "trace"],
+  "properties": {
+    "user_text": {"type": "string", "minLength": 1},
+    "provider": {
+      "type": "object", "additionalProperties": false, "required": ["name", "model", "request_id", "usage"],
+      "properties": {
+        "name": {"const": "deepseek"}, "model": {"type": "string"},
+        "request_id": {"type": ["string", "null"]}, "usage": {"type": "object"}
+      }
+    },
+    "proposal": {"type": "object"},
+    "request": {"type": "object"},
+    "decision": {"type": "object"},
+    "trace": {
+      "type": "array", "minItems": 4,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["stage", "status"],
+        "properties": {"stage": {"type": "string"}, "status": {"enum": ["passed", "failed"]}}
+      }
+    }
+  }
+}

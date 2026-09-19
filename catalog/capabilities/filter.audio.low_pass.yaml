@@ -1,0 +1,51 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Capability
+metadata:
+  id: filter.audio.low_pass
+  version: 1
+  labels:
+  - filter
+  - audio
+spec:
+  summary: 浮点音频抗混叠低通滤波。
+  inputs:
+  - name: in
+    domain: stream
+    dtype: float32
+    semantic: audio
+    rate: input_rate
+  outputs:
+  - name: out
+    domain: stream
+    dtype: float32
+    semantic: audio
+    rate: output_rate
+  parameters:
+    input_rate:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 8000
+    output_rate:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 8000
+    cutoff:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 100
+  constraints: []
+  operations:
+  - low_pass
+  - anti_alias
+  implementation_candidates:
+  - id: low_pass_filter
+    module: gr-filter
+    gnuradio: 3.10.9.2
+  acceptance:
+  - metric: passband_ripple
+    op: lte
+    target: 1
+    unit: dB

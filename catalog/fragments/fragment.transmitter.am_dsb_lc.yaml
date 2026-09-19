@@ -1,0 +1,36 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Fragment
+metadata:
+  id: fragment.transmitter.am_dsb_lc
+  version: 1
+  labels:
+  - transmitter
+  - am
+spec:
+  summary: 音频到 DSB-LC AM 复包络。
+  external_inputs:
+  - name: in
+    maps_to: mod.in
+    domain: stream
+    dtype: float32
+    semantic: audio
+    rate: audio_rate
+  external_outputs:
+  - name: out
+    maps_to: mod.out
+    domain: stream
+    dtype: complex64
+    semantic: baseband
+    rate: baseband_rate
+  parameters: {}
+  nodes:
+  - id: mod
+    capability: mod.am.dsb_lc
+    parameters: {}
+  connections: []
+  constraints: []
+  acceptance:
+  - metric: contract_checks_passed
+    op: eq
+    target: 1
+    unit: boolean

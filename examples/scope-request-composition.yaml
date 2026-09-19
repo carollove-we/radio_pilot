@@ -1,0 +1,14 @@
+scenario_candidates: []
+composition:
+  operation: file_processing
+  pipeline:
+    - source.file.wav
+    - fragment.audio.conditioning
+    - sink.file.wav
+parameters: {}
+environment:
+  snapshot_id: example-local-001
+  gnuradio_version: 3.10.9.2
+  python_version: '3.12'
+  modules: [gr-blocks, gr-filter]
+  devices: []

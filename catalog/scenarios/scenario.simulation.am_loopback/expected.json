@@ -1,0 +1,6 @@
+{
+  "status": "supported",
+  "matched_scenario": "scenario.simulation.am_loopback",
+  "requires_hardware": false,
+  "missing_parameters": []
+}

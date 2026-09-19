@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object", "additionalProperties": false,
+  "required": ["snapshot_id", "gnuradio_version", "python_version", "modules", "devices"],
+  "properties": {
+    "snapshot_id": {"type": "string", "minLength": 1},
+    "gnuradio_version": {"type": "string"}, "python_version": {"type": "string"},
+    "modules": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "devices": {
+      "type": "array", "items": {
+        "type": "object", "required": ["driver"],
+        "properties": {"driver": {"type": "string"}, "model": {"type": "string"}, "serial": {"type": "string"}}
+      }
+    }
+  }
+}

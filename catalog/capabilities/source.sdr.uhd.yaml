@@ -1,0 +1,46 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Capability
+metadata:
+  id: source.sdr.uhd
+  version: 1
+  labels:
+  - source
+  - hardware
+  - receive
+spec:
+  summary: 通过 UHD 设备接收复数基带样本。
+  inputs: []
+  outputs:
+  - name: out
+    domain: stream
+    dtype: complex64
+    semantic: baseband
+    rate: output_rate
+  parameters:
+    center_frequency:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 100000
+    output_rate:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 1000
+    gain:
+      type: number
+      unit: dB
+      required: false
+      default: 20
+  constraints: []
+  operations:
+  - receive_rf
+  implementation_candidates:
+  - id: uhd_usrp_source
+    module: gr-uhd
+    gnuradio: 3.10.9.2
+  acceptance:
+  - metric: overflow_count
+    op: eq
+    target: 0
+    unit: events

@@ -1,0 +1,15 @@
+scenario_candidates:
+  - scenario: scenario.usrp.wbfm_receiver
+    confidence: 0.93
+    rationale: 用户明确要求使用 USRP 接收宽带调频广播。
+parameters:
+  center_frequency:
+    value: 99300000
+    unit: Hz
+environment:
+  snapshot_id: example-local-001
+  gnuradio_version: 3.10.9.2
+  python_version: '3.12'
+  modules: [gr-uhd, gr-analog, gr-blocks, gr-filter, gr-audio]
+  devices:
+    - driver: uhd

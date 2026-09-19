@@ -1,0 +1,39 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Capability
+metadata:
+  id: source.file.wav
+  version: 1
+  labels:
+  - source
+  - file
+spec:
+  summary: 从 WAV 文件读取单声道音频。
+  inputs: []
+  outputs:
+  - name: out
+    domain: stream
+    dtype: float32
+    semantic: audio
+    rate: output_rate
+  parameters:
+    path:
+      type: string
+      unit: path
+      required: true
+    output_rate:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 8000
+  constraints: []
+  operations:
+  - read_wav
+  implementation_candidates:
+  - id: blocks_wavfile_source
+    module: gr-blocks
+    gnuradio: 3.10.9.2
+  acceptance:
+  - metric: sample_count
+    op: gt
+    target: 0
+    unit: samples

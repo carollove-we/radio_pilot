@@ -1,0 +1,39 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Capability
+metadata:
+  id: source.file.iq
+  version: 1
+  labels:
+  - source
+  - file
+spec:
+  summary: 从交错复数 IQ 文件读取基带样本。
+  inputs: []
+  outputs:
+  - name: out
+    domain: stream
+    dtype: complex64
+    semantic: baseband
+    rate: output_rate
+  parameters:
+    path:
+      type: string
+      unit: path
+      required: true
+    output_rate:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 1
+  constraints: []
+  operations:
+  - read_iq_file
+  implementation_candidates:
+  - id: blocks_file_source
+    module: gr-blocks
+    gnuradio: 3.10.9.2
+  acceptance:
+  - metric: sample_count
+    op: gt
+    target: 0
+    unit: samples

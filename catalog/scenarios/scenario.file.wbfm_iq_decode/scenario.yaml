@@ -1,0 +1,62 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Scenario
+metadata:
+  id: scenario.file.wbfm_iq_decode
+  version: 1
+  labels:
+  - file
+  - wbfm_iq_decode
+spec:
+  summary: 从复数 IQ 文件解调单声道 WBFM 音频。
+  operation: file_processing
+  source:
+    ref: source.file.iq
+    parameters: {}
+  fragments:
+  - ref: fragment.receiver.wbfm_audio
+    parameters: {}
+  capabilities: []
+  sink:
+    ref: sink.file.wav
+    parameters: {}
+  parameters:
+    input_path:
+      type: string
+      unit: path
+      required: true
+    output_path:
+      type: string
+      unit: path
+      required: true
+    sample_rate:
+      type: number
+      unit: Hz
+      required: true
+      minimum: 8000
+      maximum: 20000000
+  required_parameters:
+  - input_path
+  - output_path
+  - sample_rate
+  questions:
+    input_path: 输入文件路径是什么？
+    output_path: 输出文件路径是什么？
+    sample_rate: 输入采样率是多少 Hz？
+  requires_hardware: false
+  required_modules:
+  - gr-analog
+  - gr-blocks
+  - gr-filter
+  hardware_drivers: []
+  alternatives: []
+  acceptance:
+  - metric: audio_snr
+    op: gte
+    target: 30
+    unit: dB
+  utterances:
+  - 把宽带 FM IQ 文件解调为 WAV
+  - 离线恢复调频广播的单声道音频
+  - 读取复数录波并做 WBFM 解调
+  - 从 IQ 文件提取 FM 广播音频
+  - 不用硬件处理 WBFM 采样文件

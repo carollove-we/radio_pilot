@@ -1,0 +1,42 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Fragment
+metadata:
+  id: fragment.audio.conditioning
+  version: 1
+  labels:
+  - audio
+  - filter
+  - rate
+spec:
+  summary: 音频低通及有理重采样。
+  external_inputs:
+  - name: in
+    maps_to: audio_filter.in
+    domain: stream
+    dtype: float32
+    semantic: audio
+    rate: input_rate
+  external_outputs:
+  - name: out
+    maps_to: resampler.out
+    domain: stream
+    dtype: float32
+    semantic: audio
+    rate: output_rate
+  parameters: {}
+  nodes:
+  - id: audio_filter
+    capability: filter.audio.low_pass
+    parameters: {}
+  - id: resampler
+    capability: rate_conversion.rational.audio
+    parameters: {}
+  connections:
+  - from: audio_filter.out
+    to: resampler.in
+  constraints: []
+  acceptance:
+  - metric: contract_checks_passed
+    op: eq
+    target: 1
+    unit: boolean

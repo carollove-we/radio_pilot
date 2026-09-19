@@ -1,0 +1,6 @@
+{
+  "status": "supported",
+  "matched_scenario": "scenario.usrp.wbfm_receiver",
+  "requires_hardware": true,
+  "missing_parameters": []
+}

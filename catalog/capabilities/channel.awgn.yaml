@@ -1,0 +1,55 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Capability
+metadata:
+  id: channel.awgn
+  version: 1
+  labels:
+  - channel
+  - simulation
+spec:
+  summary: 对复基带信号施加可复现的加性高斯白噪声。
+  inputs:
+  - name: in
+    domain: stream
+    dtype: complex64
+    semantic: baseband
+    rate: input_rate
+  outputs:
+  - name: out
+    domain: stream
+    dtype: complex64
+    semantic: baseband
+    rate: output_rate
+  parameters:
+    input_rate:
+      type: number
+      unit: samples/s
+      required: true
+      minimum: 1
+    output_rate:
+      type: number
+      unit: samples/s
+      required: true
+      minimum: 1
+    noise_voltage:
+      type: number
+      unit: linear
+      required: true
+      minimum: 0
+    seed:
+      type: integer
+      unit: ''
+      required: false
+      default: 0
+  constraints: []
+  operations:
+  - add_awgn
+  implementation_candidates:
+  - id: channels_channel_model
+    module: gr-channels
+    gnuradio: 3.10.9.2
+  acceptance:
+  - metric: noise_power_error
+    op: lte
+    target: 1
+    unit: dB

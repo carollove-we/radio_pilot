@@ -1,0 +1,15 @@
+snapshot_id: stage0-example-full
+gnuradio_version: 3.10.9.2
+python_version: '3.12'
+modules:
+  - gr-analog
+  - gr-audio
+  - gr-blocks
+  - gr-channels
+  - gr-digital
+  - gr-filter
+  - gr-uhd
+devices:
+  - driver: uhd
+    model: B210
+    serial: example

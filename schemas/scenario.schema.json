@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gnu-radio-agent.local/schemas/scenario.schema.json",
+  "title": "Phase-0 Executable Scenario",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["api_version", "kind", "metadata", "spec"],
+  "properties": {
+    "api_version": {"const": "stage0.gnu-radio-agent/v1"},
+    "kind": {"const": "Scenario"},
+    "metadata": {"$ref": "#/$defs/metadata"},
+    "spec": {
+      "type": "object", "additionalProperties": false,
+      "required": ["summary", "operation", "source", "fragments", "capabilities", "sink", "parameters", "required_parameters", "questions", "requires_hardware", "required_modules", "hardware_drivers", "alternatives", "acceptance", "utterances"],
+      "properties": {
+        "summary": {"type": "string", "minLength": 1},
+        "operation": {"enum": ["simulation", "receive", "transmit", "file_processing", "arbitrary_code"]},
+        "source": {"$ref": "#/$defs/ref"},
+        "fragments": {"type": "array", "items": {"$ref": "#/$defs/ref"}},
+        "capabilities": {"type": "array", "items": {"$ref": "#/$defs/ref"}},
+        "sink": {"$ref": "#/$defs/ref"},
+        "parameters": {"$ref": "#/$defs/parameters"},
+        "required_parameters": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "questions": {"type": "object", "additionalProperties": {"type": "string"}},
+        "requires_hardware": {"type": "boolean"},
+        "required_modules": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "hardware_drivers": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "alternatives": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "acceptance": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/acceptance"}},
+        "utterances": {"type": "array", "minItems": 5, "maxItems": 10, "items": {"type": "string", "minLength": 4}, "uniqueItems": true}
+      }
+    }
+  },
+  "$defs": {
+    "metadata": {
+      "type": "object", "additionalProperties": false, "required": ["id", "version", "labels"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^scenario(\\.[a-z0-9_]+)+$"},
+        "version": {"type": "integer", "minimum": 1},
+        "labels": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}
+      }
+    },
+    "ref": {
+      "type": "object", "additionalProperties": false, "required": ["ref"],
+      "properties": {"ref": {"type": "string"}, "parameters": {"type": "object"}}
+    },
+    "parameters": {
+      "type": "object", "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["type", "unit", "required"],
+        "properties": {"type": {"enum": ["number", "integer", "string", "boolean"]}, "unit": {"type": "string"}, "required": {"type": "boolean"}, "minimum": {"type": "number"}, "maximum": {"type": "number"}}
+      }
+    },
+    "acceptance": {
+      "type": "object", "additionalProperties": false, "required": ["metric", "op", "target"],
+      "properties": {"metric": {"type": "string"}, "op": {"enum": ["eq", "gt", "gte", "lt", "lte"]}, "target": {"type": "number"}, "unit": {"type": "string"}}
+    }
+  }
+}

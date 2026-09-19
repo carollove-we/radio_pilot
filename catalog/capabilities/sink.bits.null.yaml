@@ -1,0 +1,35 @@
+api_version: stage0.gnu-radio-agent/v1
+kind: Capability
+metadata:
+  id: sink.bits.null
+  version: 1
+  labels:
+  - sink
+  - simulation
+spec:
+  summary: 消费字节比特流而不产生外部副作用。
+  inputs:
+  - name: in
+    domain: stream
+    dtype: byte
+    semantic: bits
+    rate: symbol_rate
+  outputs: []
+  parameters:
+    symbol_rate:
+      type: number
+      unit: symbols/s
+      required: true
+      minimum: 1
+  constraints: []
+  operations:
+  - discard_bits
+  implementation_candidates:
+  - id: blocks_null_sink
+    module: gr-blocks
+    gnuradio: 3.10.9.2
+  acceptance:
+  - metric: consumed_bits
+    op: gt
+    target: 0
+    unit: bits
