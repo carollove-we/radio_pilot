@@ -26,6 +26,7 @@ spec:
       unit: Hz
       required: true
       minimum: 1
+  hardware_drivers: []
   constraints: []
   operations:
   - generate_sine

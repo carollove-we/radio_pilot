@@ -10,7 +10,8 @@ sequenceDiagram
     participant V as ContractValidator
     participant J as ScopeJudge
 
-    U->>A: 自然语言 + 可信环境快照
+    U->>A: 自然语言
+    A->>A: 扫描本机环境或读取显式快照
     A->>V: environment-snapshot.schema.json
     A->>D: 用户文本 + 只读三级目录摘要
     D-->>A: JSON 语义建议
@@ -82,6 +83,17 @@ JSON Output 只保证可解析 JSON，不保证符合业务 Schema。`DeepSeekIn
 
 环境快照不会发送给 DeepSeek。发送到外部 API 的内容只有用户原文和目录摘要，因此调用方应在提交前按自身隐私政策处理用户文本。
 
+生产 CLI 默认运行 `EnvironmentScanner`：
+
+- `gnuradio-config-info --version` 获取 GNU Radio 版本。
+- 动态库查询确认 `gr-analog`、`gr-blocks` 等模块。
+- `uhd_find_devices` 探测 UHD 设备。
+- `SoapySDRUtil --find` 探测 SoapySDR 设备。
+- 所有外部探针均无 shell、有限时、禁用 core dump，并在临时目录运行。
+- 命令缺失、超时、非零退出或无设备错误均按“无设备”关闭处理。
+
+扫描快照带有 `source: scanned`、时间、探针状态和设备证据。`--environment` 只接受扫描快照；测试 fixture 必须使用 `--fixture-environment` 明确启用。
+
 ## 5. 独立接口
 
 | 组件 | 接口 | 独立检验 |
@@ -101,6 +113,12 @@ PYTHONPATH=src /usr/bin/python3 -m gnu_radio_agent_stage0.cli agent-check \
   '把 AM IQ 文件解调成 WAV'
 ```
 
+只扫描环境、不调用 LLM：
+
+```bash
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_agent_stage0.cli scan-environment
+```
+
 每个场景抽一条，共八次调用：
 
 ```bash
@@ -111,6 +129,13 @@ PYTHONPATH=src /usr/bin/python3 -m gnu_radio_agent_stage0.cli agent-suite
 
 ```bash
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_agent_stage0.cli agent-suite --all-utterances
+```
+
+测试专用模拟硬件必须显式指定：
+
+```bash
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_agent_stage0.cli agent-suite \
+  --fixture-environment examples/environment-full.yaml
 ```
 
 离线、无费用的全链路测试：

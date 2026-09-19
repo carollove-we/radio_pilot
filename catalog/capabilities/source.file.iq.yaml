@@ -25,6 +25,7 @@ spec:
       unit: Hz
       required: true
       minimum: 1
+  hardware_drivers: []
   constraints: []
   operations:
   - read_iq_file

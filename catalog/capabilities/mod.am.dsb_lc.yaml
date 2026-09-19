@@ -37,6 +37,7 @@ spec:
       required: true
       minimum: 0
       maximum: 1
+  hardware_drivers: []
   constraints: []
   operations:
   - am_dsb_lc

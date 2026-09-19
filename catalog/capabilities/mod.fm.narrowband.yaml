@@ -37,6 +37,7 @@ spec:
       unit: Hz
       required: true
       minimum: 100
+  hardware_drivers: []
   constraints: []
   operations:
   - frequency_modulate

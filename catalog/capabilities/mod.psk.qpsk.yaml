@@ -32,6 +32,7 @@ spec:
       unit: samples/s
       required: true
       minimum: 1
+  hardware_drivers: []
   constraints: []
   operations:
   - map_qpsk

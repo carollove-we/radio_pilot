@@ -32,6 +32,7 @@ spec:
       unit: Hz
       required: true
       minimum: 32000
+  hardware_drivers: []
   constraints: []
   operations:
   - wideband_fm_receive

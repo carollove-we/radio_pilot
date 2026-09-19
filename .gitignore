@@ -8,3 +8,6 @@ build/
 .env.*
 !.env.example
 /api
+catalog/scenarios/*/gnuradio-*/*.py
+catalog/scenarios/*/gnuradio-*/output.wav
+environment.local.yaml

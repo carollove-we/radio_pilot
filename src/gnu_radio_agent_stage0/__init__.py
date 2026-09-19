@@ -3,10 +3,11 @@
 from .catalog import Catalog, CatalogLoader
 from .agent import Stage0Agent
 from .deepseek import DeepSeekChatClient, DeepSeekConfig
+from .environment import EnvironmentScanner
 from .intent import DeepSeekIntentAnalyzer
 from .scope import ScopeJudge
 
 __all__ = [
     "Catalog", "CatalogLoader", "DeepSeekChatClient", "DeepSeekConfig",
-    "DeepSeekIntentAnalyzer", "ScopeJudge", "Stage0Agent",
+    "DeepSeekIntentAnalyzer", "EnvironmentScanner", "ScopeJudge", "Stage0Agent",
 ]

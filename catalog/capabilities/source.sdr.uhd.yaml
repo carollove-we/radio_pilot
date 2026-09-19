@@ -32,6 +32,8 @@ spec:
       unit: dB
       required: false
       default: 20
+  hardware_drivers:
+  - uhd
   constraints: []
   operations:
   - receive_rf

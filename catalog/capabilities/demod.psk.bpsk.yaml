@@ -32,6 +32,7 @@ spec:
       unit: symbols/s
       required: true
       minimum: 1
+  hardware_drivers: []
   constraints: []
   operations:
   - decide_bpsk

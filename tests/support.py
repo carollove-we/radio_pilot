@@ -36,8 +36,15 @@ def judge(base: Catalog | None = None) -> ScopeJudge:
 def environment(*modules: str, devices: list[dict] | None = None) -> dict:
     return {
         "snapshot_id": "test-snapshot",
+        "source": "fixture",
+        "captured_at": "2026-09-19T00:00:00Z",
         "gnuradio_version": "3.10.9.2",
         "python_version": "3.12",
         "modules": list(modules),
         "devices": devices or [],
+        "probes": [{
+            "name": "fixture", "command": ["fixture"], "available": True,
+            "success": True, "return_code": 0,
+            "device_count": len(devices or []), "error": None,
+        }],
     }

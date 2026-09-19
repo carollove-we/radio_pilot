@@ -104,6 +104,13 @@ class ScopeJudge:
             return self._unsupported("unsupported_version", "GNU Radio 版本不在首版兼容矩阵中。")
         if environment.get("python_version") not in self.version_matrix["supported"]["python"]:
             return self._unsupported("unsupported_python_version", "Python 版本不在首版兼容矩阵中。")
+        hardware_drivers = sorted({
+            driver
+            for capability_id in capabilities
+            for driver in self.catalog.get(capability_id).document["spec"].get("hardware_drivers", [])
+        })
+        if hardware_drivers and not self._drivers_available(hardware_drivers, environment):
+            return self._unsupported("missing_hardware", "环境中没有组合要求的硬件。")
         return {
             "status": "supported",
             "matched_scenario": None,
@@ -151,9 +158,23 @@ class ScopeJudge:
 
     @staticmethod
     def _hardware_available(spec: dict[str, Any], environment: dict[str, Any]) -> bool:
-        required = set(spec.get("hardware_drivers", []))
+        return ScopeJudge._drivers_available(spec.get("hardware_drivers", []), environment)
+
+    @staticmethod
+    def _drivers_available(required_drivers: list[str], environment: dict[str, Any]) -> bool:
+        required = set(required_drivers)
         available = {device.get("driver") for device in environment.get("devices", [])}
-        return required <= available
+        if not required <= available:
+            return False
+        if environment.get("source") == "fixture":
+            return True
+        probes = {probe.get("name"): probe for probe in environment.get("probes", [])}
+        for driver in required:
+            probe_name = "uhd" if driver == "uhd" else "soapy"
+            probe = probes.get(probe_name, {})
+            if not probe.get("success") or probe.get("device_count", 0) < 1:
+                return False
+        return True
 
     @staticmethod
     def _unsupported(code: str, reason: str, **extra: Any) -> dict[str, Any]:

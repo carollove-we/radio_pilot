@@ -41,6 +41,7 @@ spec:
       unit: ''
       required: true
       minimum: 1
+  hardware_drivers: []
   constraints: []
   operations:
   - rational_resample

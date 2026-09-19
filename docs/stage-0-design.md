@@ -157,4 +157,4 @@ CLI 的 `--approve-operation transmit` 代表可信操作者输入，不属于 `
 
 ## 9. 后续阶段接口
 
-阶段 1 只需按 `environment-snapshot.schema.json` 提供版本、模块和设备快照；无需修改 `ScopeJudge`。阶段 2 可在不改变 Capability 语义接口的前提下扩展实现候选。阶段 3 应消费判定通过后的场景/组合和已规范化参数，生成独立 Flowgraph IR，不应把阶段 0 YAML 当作 GRC 序列化模型。
+阶段 1 的最小扫描适配器现已实现：按 `environment-snapshot.schema.json` 提供版本、模块、探针证据和设备快照。生产 CLI 默认实时扫描，fixture 必须显式选择；完整的设备能力范围、通道、天线和增益扫描仍属于阶段 1 后续工作。阶段 2 可在不改变 Capability 语义接口的前提下扩展实现候选。阶段 3 应消费判定通过后的场景/组合和已规范化参数，生成独立 Flowgraph IR，不应把阶段 0 YAML 当作 GRC 序列化模型。

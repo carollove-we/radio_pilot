@@ -41,6 +41,7 @@ spec:
       unit: ''
       required: false
       default: 0
+  hardware_drivers: []
   constraints: []
   operations:
   - add_awgn

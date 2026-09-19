@@ -40,6 +40,7 @@ def capability(
     metric: dict,
     labels: list[str],
     constraints: list[dict] | None = None,
+    hardware_drivers: list[str] | None = None,
 ) -> dict:
     return {
         "api_version": API,
@@ -50,6 +51,7 @@ def capability(
             "inputs": inputs,
             "outputs": outputs,
             "parameters": parameters,
+            "hardware_drivers": hardware_drivers or [],
             "constraints": constraints or [],
             "operations": operations,
             "implementation_candidates": [{"id": block_id, "module": module, "gnuradio": "3.10.9.2"}],
@@ -70,7 +72,7 @@ CAPABILITIES = [
     capability("source.tone.audio", "生成确定性音频单音。", [], [AUDIO_OUT], {"output_rate": parameter("number", "Hz", True, minimum=8000), "tone_frequency": parameter("number", "Hz", True, minimum=1)}, ["generate_sine"], "analog_sig_source_x", "gr-analog", acceptance("frequency_error", "lte", 0.1, "Hz"), ["source", "simulation"]),
     capability("source.file.iq", "从交错复数 IQ 文件读取基带样本。", [], [BB_OUT], {"path": parameter("string", "path", True), "output_rate": parameter("number", "Hz", True, minimum=1)}, ["read_iq_file"], "blocks_file_source", "gr-blocks", acceptance("sample_count", "gt", 0, "samples"), ["source", "file"]),
     capability("source.file.wav", "从 WAV 文件读取单声道音频。", [], [AUDIO_OUT], {"path": parameter("string", "path", True), "output_rate": parameter("number", "Hz", True, minimum=8000)}, ["read_wav"], "blocks_wavfile_source", "gr-blocks", acceptance("sample_count", "gt", 0, "samples"), ["source", "file"]),
-    capability("source.sdr.uhd", "通过 UHD 设备接收复数基带样本。", [], [BB_OUT], {"center_frequency": parameter("number", "Hz", True, minimum=100000), "output_rate": parameter("number", "Hz", True, minimum=1000), "gain": parameter("number", "dB", False, default=20)}, ["receive_rf"], "uhd_usrp_source", "gr-uhd", acceptance("overflow_count", "eq", 0, "events"), ["source", "hardware", "receive"]),
+    capability("source.sdr.uhd", "通过 UHD 设备接收复数基带样本。", [], [BB_OUT], {"center_frequency": parameter("number", "Hz", True, minimum=100000), "output_rate": parameter("number", "Hz", True, minimum=1000), "gain": parameter("number", "dB", False, default=20)}, ["receive_rf"], "uhd_usrp_source", "gr-uhd", acceptance("overflow_count", "eq", 0, "events"), ["source", "hardware", "receive"], hardware_drivers=["uhd"]),
     capability("source.bits.random", "生成可复现的伪随机比特。", [], [BITS_OUT], {"symbol_rate": parameter("number", "symbols/s", True, minimum=1), "seed": parameter("integer", "", False, default=0)}, ["generate_bits"], "blocks_vector_source_x", "gr-blocks", acceptance("bit_balance_error", "lte", 0.1, "ratio"), ["source", "simulation"]),
     capability("sink.audio", "将单声道浮点音频输出到音频设备。", [AUDIO_IN], [], {"input_rate": parameter("number", "Hz", True, minimum=8000)}, ["play_audio"], "audio_sink", "gr-audio", acceptance("underrun_count", "eq", 0, "events"), ["sink", "audio"]),
     capability("sink.file.wav", "将浮点音频写入 WAV 文件。", [AUDIO_IN], [], {"path": parameter("string", "path", True), "input_rate": parameter("number", "Hz", True, minimum=8000)}, ["write_wav"], "blocks_wavfile_sink", "gr-blocks", acceptance("file_samples", "gt", 0, "samples"), ["sink", "file"]),

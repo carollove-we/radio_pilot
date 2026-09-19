@@ -31,6 +31,17 @@ PYTHONPATH=src /usr/bin/python3 -m gnu_radio_agent_stage0.cli agent-check \
   '用 USRP 收听 99.3 MHz 调频广播'
 ```
 
+`agent-check` 默认先扫描本机 GNU Radio、UHD 和 SoapySDR 环境，不再使用模拟 B210。也可先保存扫描快照：
+
+```bash
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_agent_stage0.cli \
+  scan-environment --output environment.local.yaml
+
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_agent_stage0.cli agent-check \
+  '用 USRP 收听 99.3 MHz 调频广播' \
+  --environment environment.local.yaml
+```
+
 默认使用官方 `https://api.deepseek.com/chat/completions` 和 `deepseek-flash`。可用 `DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL` 覆盖。完整目录检验默认每个场景调用一次 API：
 
 ```bash
@@ -41,6 +52,13 @@ make deepseek-suite
 
 ```bash
 DEEPSEEK_API_KEY='...' make deepseek-live
+```
+
+如需让回归测试显式使用模拟 B210，而不是本机扫描结果：
+
+```bash
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_agent_stage0.cli agent-suite \
+  --fixture-environment examples/environment-full.yaml
 ```
 
 详细的信任边界、失败处理和报告结构见 [`docs/deepseek-agent.md`](docs/deepseek-agent.md)。

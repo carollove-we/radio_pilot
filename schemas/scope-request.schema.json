@@ -34,11 +34,13 @@
     },
     "environment": {
       "type": "object", "additionalProperties": false,
-      "required": ["snapshot_id", "gnuradio_version", "python_version", "modules", "devices"],
+      "required": ["snapshot_id", "source", "captured_at", "gnuradio_version", "python_version", "modules", "devices", "probes"],
       "properties": {
-        "snapshot_id": {"type": "string"}, "gnuradio_version": {"type": "string"}, "python_version": {"type": "string"},
+        "snapshot_id": {"type": "string"}, "source": {"enum": ["scanned", "fixture"]}, "captured_at": {"type": "string", "format": "date-time"},
+        "gnuradio_version": {"type": "string"}, "python_version": {"type": "string"},
         "modules": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
-        "devices": {"type": "array", "items": {"type": "object", "required": ["driver"], "properties": {"driver": {"type": "string"}}}}
+        "devices": {"type": "array", "items": {"type": "object", "required": ["driver"], "properties": {"driver": {"type": "string"}}}},
+        "probes": {"type": "array", "items": {"type": "object"}}
       }
     }
   }

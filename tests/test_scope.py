@@ -51,6 +51,21 @@ class ScopeJudgeTests(unittest.TestCase):
         self.assertEqual("missing_hardware", decision["reason_code"])
         self.assertEqual(["scenario.file.wbfm_iq_decode"], decision["alternatives"])
 
+    def test_scanned_hardware_requires_successful_probe_evidence(self) -> None:
+        scanned = environment("gr-uhd", "gr-analog", "gr-blocks", "gr-filter", "gr-audio", devices=[{"driver": "uhd"}])
+        scanned["source"] = "scanned"
+        scanned["probes"] = [{
+            "name": "uhd", "command": ["uhd_find_devices"], "available": False,
+            "success": False, "return_code": None, "device_count": 0,
+            "error": "command_not_found",
+        }]
+        request = {
+            "scenario_candidates": [{"scenario": "scenario.usrp.wbfm_receiver", "confidence": 1.0, "rationale": "test"}],
+            "parameters": {"center_frequency": {"value": 99_300_000, "unit": "Hz"}},
+            "environment": scanned,
+        }
+        self.assertEqual("missing_hardware", judge().decide(request)["reason_code"])
+
     def test_valid_whitelisted_composition_is_supported(self) -> None:
         request = {
             "scenario_candidates": [],

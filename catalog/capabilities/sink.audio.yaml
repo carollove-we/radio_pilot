@@ -21,6 +21,7 @@ spec:
       unit: Hz
       required: true
       minimum: 8000
+  hardware_drivers: []
   constraints: []
   operations:
   - play_audio

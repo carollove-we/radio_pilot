@@ -12,6 +12,7 @@ from .catalog import CatalogLoader
 from .agent import Stage0Agent, Stage0InspectionError
 from .contract_validation import ContractValidator
 from .deepseek import DeepSeekChatClient, DeepSeekConfig, DeepSeekError
+from .environment import EnvironmentScanner
 from .intent import DeepSeekIntentAnalyzer, IntentAnalysisError
 from .scope import ScopeJudge
 from .validation import validate_catalog
@@ -25,6 +26,20 @@ def _load_yaml(path: str | Path) -> dict[str, Any]:
     return value
 
 
+def _environment_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    if getattr(args, "fixture_environment", None):
+        environment = _load_yaml(args.fixture_environment)
+        if environment.get("source") != "fixture":
+            raise Stage0InspectionError("--fixture-environment requires source: fixture")
+        return environment
+    if getattr(args, "environment", None):
+        environment = _load_yaml(args.environment)
+        if environment.get("source") != "scanned":
+            raise Stage0InspectionError("--environment requires a scanner-produced source: scanned snapshot")
+        return environment
+    return EnvironmentScanner().scan()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gra-stage0")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -35,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     config_parser.add_argument("--schemas", default="schemas")
     config_parser.add_argument("--version-matrix", default="config/version_matrix.yaml")
     config_parser.add_argument("--safety-policy", default="config/safety_policy.yaml")
+    scan_parser = subparsers.add_parser("scan-environment", help="scan local GNU Radio modules and SDR hardware")
+    scan_parser.add_argument("--output", help="write the snapshot as YAML instead of stdout")
     decide_parser = subparsers.add_parser("decide")
     decide_parser.add_argument("request")
     decide_parser.add_argument("--catalog", default="catalog")
@@ -43,14 +60,18 @@ def main(argv: list[str] | None = None) -> int:
     decide_parser.add_argument("--approve-operation", action="append", default=[], choices=["transmit"], help="trusted operator approval; never sourced from the semantic agent")
     agent_parser = subparsers.add_parser("agent-check", help="run text -> DeepSeek -> deterministic scope decision")
     agent_parser.add_argument("text")
-    agent_parser.add_argument("--environment", default="examples/environment-full.yaml")
+    agent_environment = agent_parser.add_mutually_exclusive_group()
+    agent_environment.add_argument("--environment", help="scanner-produced environment snapshot")
+    agent_environment.add_argument("--fixture-environment", help="explicit test-only fixture snapshot")
     agent_parser.add_argument("--catalog", default="catalog")
     agent_parser.add_argument("--schemas", default="schemas")
     agent_parser.add_argument("--version-matrix", default="config/version_matrix.yaml")
     agent_parser.add_argument("--safety-policy", default="config/safety_policy.yaml")
     agent_parser.add_argument("--approve-operation", action="append", default=[], choices=["transmit"])
     suite_parser = subparsers.add_parser("agent-suite", help="run DeepSeek over every catalog scenario (uses paid API calls)")
-    suite_parser.add_argument("--environment", default="examples/environment-full.yaml")
+    suite_environment = suite_parser.add_mutually_exclusive_group()
+    suite_environment.add_argument("--environment", help="scanner-produced environment snapshot")
+    suite_environment.add_argument("--fixture-environment", help="explicit test-only fixture snapshot")
     suite_parser.add_argument("--catalog", default="catalog")
     suite_parser.add_argument("--schemas", default="schemas")
     suite_parser.add_argument("--version-matrix", default="config/version_matrix.yaml")
@@ -69,6 +90,14 @@ def main(argv: list[str] | None = None) -> int:
         diagnostics.extend(validator.validate("safety-policy.schema.json", _load_yaml(args.safety_policy), args.safety_policy))
         print(json.dumps([item.as_dict() for item in sorted(diagnostics)], ensure_ascii=False, indent=2))
         return 1 if diagnostics else 0
+    if args.command == "scan-environment":
+        snapshot = EnvironmentScanner().scan()
+        rendered = yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False)
+        if args.output:
+            Path(args.output).write_text(rendered, encoding="utf-8")
+        else:
+            print(rendered, end="")
+        return 0
     catalog = CatalogLoader().load(args.catalog)
     if args.command in {"agent-check", "agent-suite"}:
         try:
@@ -76,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
             analyzer = DeepSeekIntentAnalyzer(client, catalog, args.schemas)
             judge = ScopeJudge(catalog, _load_yaml(args.version_matrix), _load_yaml(args.safety_policy))
             agent = Stage0Agent(analyzer, catalog, judge, Path(args.schemas))
-            environment = _load_yaml(args.environment)
+            environment = _environment_from_args(args)
             if args.command == "agent-check":
                 report = agent.inspect(args.text, environment, frozenset(args.approve_operation))
                 print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))

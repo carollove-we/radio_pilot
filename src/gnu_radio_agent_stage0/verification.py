@@ -25,6 +25,10 @@ def run_catalog_agent_suite(
                 decision_consistent = (
                     decision["status"] == "need_more_information"
                     or decision.get("matched_scenario") == scenario.id
+                    or decision.get("reason_code") in {
+                        "missing_hardware", "missing_dependency", "unsupported_version",
+                        "unsupported_python_version",
+                    }
                 )
                 passed = top_candidate == scenario.id and decision_consistent
                 cases.append({
