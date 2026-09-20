@@ -2,6 +2,11 @@
 
 本仓库目前实现技术路线第 4 节的阶段 0：三级能力目录、确定性目录校验、白名单范围判定，以及 GNU Radio 3.10.9.2 基准流图。
 
+`experiment/block-search-agent` 分支另行提供一个更开放的实验：直接扫描本机
+`*.block.yml`，建立带中英文 DSP 语义的 Block 搜索索引，并通过只读自定义工具接入
+OpenCode。该实验不生成 IR、不执行旧的 Scenario 范围判定，也不探测硬件。入口见
+[`docs/block-search-agent.md`](docs/block-search-agent.md)。
+
 ## 快速验收
 
 本机 GNU Radio 使用系统 Python，因此默认以 `/usr/bin/python3` 运行：

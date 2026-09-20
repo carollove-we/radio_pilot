@@ -11,3 +11,4 @@ build/
 catalog/scenarios/*/gnuradio-*/*.py
 catalog/scenarios/*/gnuradio-*/output.wav
 environment.local.yaml
+.cache/

@@ -10,6 +10,7 @@ dependencies = [
 
 [project.scripts]
 gra-stage0 = "gnu_radio_agent_stage0.cli:main"
+gra-blocks = "gnu_radio_block_search.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

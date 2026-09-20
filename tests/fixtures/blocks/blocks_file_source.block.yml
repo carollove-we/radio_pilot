@@ -1,0 +1,18 @@
+id: blocks_file_source
+label: File Source
+parameters:
+  - id: file
+    label: File
+    dtype: file_open
+  - id: type
+    label: Output Type
+    dtype: enum
+    options: [complex, float]
+inputs: []
+outputs:
+  - domain: stream
+    dtype: ${ type }
+templates:
+  imports: from gnuradio import blocks
+  make: blocks.file_source(gr.sizeof_gr_complex, ${file})
+file_format: 1

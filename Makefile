@@ -1,7 +1,7 @@
 PYTHON ?= /usr/bin/python3
 PYTHONPATH := src
 
-.PHONY: catalog config test grcc check regenerate deepseek-live deepseek-suite
+.PHONY: catalog config test grcc check regenerate deepseek-live deepseek-suite block-index
 
 catalog:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m gnu_radio_agent_stage0.cli validate-catalog catalog --schemas schemas
@@ -26,3 +26,6 @@ deepseek-live:
 
 deepseek-suite:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m gnu_radio_agent_stage0.cli agent-suite
+
+block-index:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m gnu_radio_block_search build-index

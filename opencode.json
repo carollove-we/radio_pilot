@@ -1,0 +1,10 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "gnu-radio-block-planner",
+  "share": "disabled",
+  "permission": {
+    "*": "deny",
+    "question": "allow",
+    "gnu-radio-blocks_*": "allow"
+  }
+}

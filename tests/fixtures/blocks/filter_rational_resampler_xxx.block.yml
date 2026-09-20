@@ -1,0 +1,29 @@
+id: rational_resampler_xxx
+label: Rational Resampler
+parameters:
+  - id: type
+    label: Type
+    dtype: enum
+    options: [ccc, fff]
+    option_attributes:
+      input: [complex, float]
+      output: [complex, float]
+  - id: interp
+    label: Interpolation
+    dtype: int
+    default: '1'
+  - id: decim
+    label: Decimation
+    dtype: int
+    default: '1'
+inputs:
+  - domain: stream
+    dtype: ${ type.input }
+outputs:
+  - domain: stream
+    dtype: ${ type.output }
+templates:
+  imports: from gnuradio import filter
+  make: filter.rational_resampler_${type}(${interp}, ${decim})
+documentation: Rational resampling polyphase FIR filter.
+file_format: 1

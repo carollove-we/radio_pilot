@@ -1,0 +1,119 @@
+version: "1.0"
+
+# This profile enriches installed block descriptions. It is a search aid, not a
+# block allowlist and not an implementation plan.
+concepts:
+  - id: source.signal
+    aliases: [signal source, waveform source, 信号源, 波形源]
+    search_terms: [source, signal, waveform, generator]
+    match_terms: [signal source, noise source, vector source, random source]
+
+  - id: source.file
+    aliases: [file source, read samples, IQ file source, 文件输入, 读取文件, 读取采样文件, 读取 IQ 文件, IQ 文件输入]
+    search_terms: [file, source, read, samples, iq]
+    match_terms: [file source, wavfile source, file meta source]
+
+  - id: sink.file
+    aliases: [file sink, write samples, WAV file output, 文件输出, 写入文件, 写入采样文件, 写 WAV 文件, WAV 文件输出]
+    search_terms: [file, sink, write, samples, wav]
+    match_terms: [file sink, wavfile sink, file meta sink]
+
+  - id: source.audio
+    aliases: [audio input, microphone input, 音频输入, 麦克风输入]
+    search_terms: [audio, source, microphone, input]
+    match_terms: [audio source]
+
+  - id: sink.audio
+    aliases: [audio output, speaker output, 音频输出, 扬声器输出]
+    search_terms: [audio, sink, speaker, output]
+    match_terms: [audio sink]
+
+  - id: filter.low_pass
+    aliases: [low pass filter, LPF, 低通滤波, 低通滤波器]
+    search_terms: [low, pass, filter, fir]
+    match_terms: [low pass, lowpass]
+
+  - id: filter.high_pass
+    aliases: [high pass filter, HPF, 高通滤波, 高通滤波器]
+    search_terms: [high, pass, filter, fir]
+    match_terms: [high pass, highpass]
+
+  - id: filter.band_pass
+    aliases: [band pass filter, BPF, 带通滤波, 带通滤波器]
+    search_terms: [band, pass, filter, fir]
+    match_terms: [band pass, bandpass]
+
+  - id: rate.resample
+    aliases: [resample, sample rate conversion, 重采样, 采样率转换]
+    search_terms: [resampler, interpolation, decimation, sample, rate]
+    match_terms: [resampler, resampling, interpolation, decimation]
+
+  - id: translate.frequency
+    aliases: [frequency translate, frequency shift, mixer, 频移, 变频, 混频]
+    search_terms: [frequency, translating, rotator, mixer]
+    match_terms: [frequency translating, frequency xlating, rotator, complex mixer]
+
+  - id: modulation.am
+    aliases: [AM modulation, amplitude modulation, 调幅, AM调制]
+    search_terms: [am, amplitude, modulator, modulation]
+    match_terms: [am mod, amplitude mod]
+
+  - id: demodulation.am
+    aliases: [AM demodulation, amplitude demodulation, AM demod, 调幅解调, AM解调]
+    search_terms: [am, amplitude, demod, demodulation, envelope]
+    match_terms: [am demod, amplitude demod, envelope detector]
+
+  - id: modulation.fm
+    aliases: [FM modulation, frequency modulation, FM mod, 调频, FM调制]
+    search_terms: [fm, frequency, modulator, modulation, nbfm, wbfm]
+    match_terms: [fm mod, nbfm transmit, wbfm transmit, frequency mod]
+
+  - id: demodulation.fm
+    aliases: [FM demodulation, frequency demodulation, FM demod, 调频解调, FM解调]
+    search_terms: [fm, frequency, demod, demodulation, quadrature, nbfm, wbfm]
+    match_terms: [fm demod, nbfm receive, wbfm receive, quadrature demod, frequency demod]
+
+  - id: modulation.psk
+    aliases: [PSK modulation, phase shift keying, PSK调制, 相移键控调制]
+    search_terms: [psk, bpsk, qpsk, constellation, modulator]
+    match_terms: [psk mod, bpsk mod, qpsk mod, constellation modulator]
+
+  - id: demodulation.psk
+    aliases: [PSK demodulation, phase shift keying receiver, PSK解调, 相移键控解调]
+    search_terms: [psk, bpsk, qpsk, constellation, receiver, decoder]
+    match_terms: [psk demod, bpsk demod, qpsk demod, constellation receiver]
+
+  - id: synchronization.timing
+    aliases: [symbol timing recovery, clock recovery, timing sync, 符号同步, 定时恢复]
+    search_terms: [symbol, timing, clock, sync, recovery]
+    match_terms: [symbol sync, clock recovery, timing recovery]
+
+  - id: synchronization.carrier
+    aliases: [carrier recovery, phase recovery, carrier sync, 载波同步, 载波恢复]
+    search_terms: [carrier, phase, costas, sync, recovery]
+    match_terms: [costas loop, carrier recovery, phase tracking]
+
+  - id: measurement.spectrum
+    aliases: [spectrum display, FFT display, frequency spectrum, 频谱, 频谱显示]
+    search_terms: [fft, spectrum, frequency, sink]
+    match_terms: [frequency sink, fft sink, spectrum]
+
+  - id: measurement.time
+    aliases: [time display, oscilloscope, waveform display, 时域显示, 示波器]
+    search_terms: [time, sink, display, waveform]
+    match_terms: [time sink, time raster]
+
+  - id: channel.noise
+    aliases: [noise channel, AWGN channel, 加性白噪声, 噪声信道]
+    search_terms: [noise, awgn, channel, model]
+    match_terms: [channel model, noise source, additive white gaussian]
+
+  - id: message.pdu
+    aliases: [PDU processing, packet message, message block, PDU处理, 消息块]
+    search_terms: [pdu, packet, message]
+    match_terms: [pdu, protocol data unit]
+
+  - id: convert.complex_magnitude
+    aliases: [complex magnitude, envelope detector, 复数取模, 包络检波]
+    search_terms: [complex, magnitude, mag, abs, envelope]
+    match_terms: [complex to mag, complex magnitude]
