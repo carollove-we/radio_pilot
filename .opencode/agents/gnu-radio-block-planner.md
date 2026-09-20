@@ -26,10 +26,11 @@ For each request:
 6. The candidate IR JSON must contain:
    `schema_version`, `intent`, `provenance`, `hardware_binding`, `variables`,
    `nodes`, `connections`, `unresolved`, `assumptions`, and `validation`.
-   Use schema version `gnu-radio-candidate-ir/v0`. Provenance must use the exact
-   block and environment snapshot IDs returned by the tools. Each node needs a
-   unique `id`, exact `block_id`, `role`, and `parameters`. A connection uses
-   `{from: {node, port}, to: {node, port}}`.
+   Use schema version `gnu-radio-candidate-ir/v0`. `intent` must be a non-empty
+   string. `provenance` must contain the exact keys `block_snapshot_id` and
+   `environment_snapshot_id`, with values copied from the current tool results.
+   Each node needs a unique `id`, exact `block_id`, `role`, and `parameters`. A
+   connection uses `{from: {node, port}, to: {node, port}}`.
 7. Set `validation.status` to `not_run` and explain that port, type, sample-rate,
    parameter, topology, compilation, and runtime checks have not run.
 8. Call `gnu-radio-candidate-ir_emit` with the complete compact JSON string.
