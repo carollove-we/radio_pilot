@@ -1,6 +1,22 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "gnu-radio-block-planner",
+  "model": "deepseek-stage0/deepseek-flash",
+  "provider": {
+    "deepseek-stage0": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "DeepSeek Stage 0",
+      "options": {
+        "baseURL": "https://api.deepseek.com/v1",
+        "apiKey": "{env:DEEPSEEK_API_KEY}"
+      },
+      "models": {
+        "deepseek-flash": {
+          "name": "DeepSeek Flash"
+        }
+      }
+    }
+  },
   "share": "disabled",
   "permission": {
     "*": "deny",

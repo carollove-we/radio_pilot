@@ -58,8 +58,17 @@ Block 时会保留诊断，并以靠后的目录为准。`parameters_without_def
 - `.opencode/agents/gnu-radio-block-planner.md`：只负责 Block 发现的主 Agent；
 - `opencode.json`：默认启用该 Agent，并拒绝无关工具。
 
-安装 OpenCode 后，在仓库根目录启动，使用 `/connect` 配置 DeepSeek，再通过
-`/models` 选择所需 DeepSeek 模型。API 密钥不写入仓库。首次搜索会自动建立索引。
+本实验已下载并校验 OpenCode `v1.18.31`，二进制仅放在被 Git 忽略的
+`.cache/tools/opencode-v1.18.31/opencode`，不修改系统安装。项目配置通过
+`DEEPSEEK_API_KEY` 读取密钥，并固定使用 `deepseek-stage0/deepseek-flash`；密钥不写入
+仓库或 Agent 输出。启动方式：
 
-当前开发机没有安装 OpenCode、Bun 或 Node，因此 Python 核心能够在本机完整验证，
-TypeScript 适配器只能做静态审阅；真实 Agent smoke test 必须在安装 OpenCode 后进行。
+```bash
+export DEEPSEEK_API_KEY='...'
+.cache/tools/opencode-v1.18.31/opencode
+```
+
+首次搜索会自动建立索引。OpenCode 的本地服务烟雾测试已确认项目配置、主 Agent 和
+TypeScript 适配器能够加载，并注册工具 `gnu-radio-blocks_search` 与
+`gnu-radio-blocks_describe`。该检查不调用模型；只有实际发出 Agent 请求时才会访问
+DeepSeek API 并产生相应费用。
