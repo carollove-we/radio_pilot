@@ -1,6 +1,0 @@
-{
-  "status": "supported",
-  "matched_scenario": "scenario.simulation.bpsk_link",
-  "requires_hardware": false,
-  "missing_parameters": []
-}

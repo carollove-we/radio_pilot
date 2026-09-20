@@ -1,6 +1,0 @@
-{
-  "status": "supported",
-  "matched_scenario": "scenario.file.wbfm_iq_decode",
-  "requires_hardware": false,
-  "missing_parameters": []
-}

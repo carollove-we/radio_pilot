@@ -1,6 +1,0 @@
-{
-  "status": "supported",
-  "matched_scenario": "scenario.file.am_iq_to_wav",
-  "requires_hardware": false,
-  "missing_parameters": []
-}

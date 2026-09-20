@@ -1,6 +1,0 @@
-{
-  "status": "supported",
-  "matched_scenario": "scenario.file.audio_filter_resample",
-  "requires_hardware": false,
-  "missing_parameters": []
-}

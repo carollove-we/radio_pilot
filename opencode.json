@@ -21,6 +21,6 @@
   "permission": {
     "*": "deny",
     "question": "allow",
-    "gnu-radio-blocks_*": "allow"
+    "gnu-radio-*": "allow"
   }
 }

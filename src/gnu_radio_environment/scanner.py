@@ -1,0 +1,245 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable, Protocol
+
+
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+ALSA_CARD = re.compile(r"^card\s+(\d+):\s+([^\[]+)\[([^\]]+)\],\s+device\s+(\d+):\s+([^\[]+)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    return_code: int | None
+    stdout: str
+    stderr: str
+    error: str | None = None
+
+
+class CommandRunner(Protocol):
+    def run(self, command: list[str], timeout_seconds: float) -> CommandResult: ...
+
+
+class SubprocessCommandRunner:
+    """Run read-only probes without a shell, from the system temporary directory."""
+
+    def run(self, command: list[str], timeout_seconds: float) -> CommandResult:
+        environment = dict(os.environ)
+        environment.update({"LC_ALL": "C", "LANG": "C"})
+        try:
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+                cwd=tempfile.gettempdir(),
+                env=environment,
+            )
+            return CommandResult(completed.returncode, completed.stdout, completed.stderr)
+        except subprocess.TimeoutExpired as error:
+            return CommandResult(None, self._text(error.stdout), self._text(error.stderr), "timeout")
+        except OSError as error:
+            return CommandResult(None, "", "", type(error).__name__)
+
+    @staticmethod
+    def _text(value: str | bytes | None) -> str:
+        if isinstance(value, bytes):
+            return value.decode("utf-8", errors="replace")
+        return value or ""
+
+
+class EnvironmentScanner:
+    """Create a privacy-preserving snapshot from bounded, read-only probes."""
+
+    def __init__(
+        self,
+        runner: CommandRunner | None = None,
+        command_finder: Callable[[str], str | None] = shutil.which,
+        clock: Callable[[], datetime] | None = None,
+        timeout_seconds: float = 10.0,
+    ):
+        self.runner = runner or SubprocessCommandRunner()
+        self.command_finder = command_finder
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.timeout_seconds = timeout_seconds
+
+    def scan(self) -> dict[str, Any]:
+        version, version_probe = self._version()
+        probes = [version_probe]
+        devices: list[dict[str, Any]] = []
+        definitions = (
+            ("uhd", ["uhd_find_devices"], self._parse_uhd),
+            ("soapy", ["SoapySDRUtil", "--find"], self._parse_soapy),
+            ("alsa_capture", ["arecord", "-l"], lambda output: self._parse_alsa(output, "input")),
+            ("alsa_playback", ["aplay", "-l"], lambda output: self._parse_alsa(output, "output")),
+        )
+        for name, command, parser in definitions:
+            found, probe = self._probe_hardware(name, command, parser)
+            devices.extend(found)
+            probes.append(probe)
+        devices = self._merge_devices(devices)
+
+        fingerprint = {
+            "gnuradio_version": version,
+            "python_version": f"{sys.version_info.major}.{sys.version_info.minor}",
+            "devices": devices,
+            "probes": probes,
+        }
+        digest = hashlib.sha256(
+            json.dumps(fingerprint, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:16]
+        return {
+            "schema_version": "gnu-radio-environment/v1",
+            "snapshot_id": f"environment-{digest}",
+            "captured_at": self.clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            **fingerprint,
+        }
+
+    def _version(self) -> tuple[str, dict[str, Any]]:
+        command = ["gnuradio-config-info", "--version"]
+        executable = self.command_finder(command[0])
+        if not executable:
+            return "unknown", self._probe_record("gnuradio", command, False, False, None, 0, "command_not_found")
+        result = self.runner.run([executable, *command[1:]], self.timeout_seconds)
+        version = result.stdout.strip().splitlines()[0] if result.return_code == 0 and result.stdout.strip() else "unknown"
+        success = version != "unknown"
+        error = result.error if not success else None
+        if not success and error is None:
+            error = f"exit_{result.return_code}"
+        return version, self._probe_record("gnuradio", command, True, success, result.return_code, 0, error)
+
+    def _probe_hardware(
+        self,
+        name: str,
+        command: list[str],
+        parser: Callable[[str], list[dict[str, Any]]],
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        executable = self.command_finder(command[0])
+        if not executable:
+            return [], self._probe_record(name, command, False, False, None, 0, "command_not_found")
+        result = self.runner.run([executable, *command[1:]], self.timeout_seconds)
+        combined = ANSI.sub("", f"{result.stdout}\n{result.stderr}")
+        success = result.return_code == 0
+        error = result.error
+        if not success and error is None:
+            error = f"exit_{result.return_code}"
+        devices = parser(combined) if success else []
+        if success and "[ERROR]" in combined and not devices:
+            success = False
+            error = "probe_reported_errors"
+        if not success:
+            devices = []
+        return devices, self._probe_record(name, command, True, success, result.return_code, len(devices), error)
+
+    @classmethod
+    def _parse_uhd(cls, output: str) -> list[dict[str, Any]]:
+        devices: list[dict[str, Any]] = []
+        current: dict[str, str] | None = None
+        for raw_line in output.splitlines():
+            line = raw_line.strip()
+            if re.match(r"-- UHD Device \d+", line):
+                if current is not None:
+                    devices.append(cls._radio_device("uhd", current))
+                current = {}
+            elif current is not None and ":" in line:
+                key, value = line.split(":", 1)
+                current[key.strip().lower()] = value.strip()
+        if current is not None:
+            devices.append(cls._radio_device("uhd", current))
+        return devices
+
+    @classmethod
+    def _parse_soapy(cls, output: str) -> list[dict[str, Any]]:
+        devices: list[dict[str, Any]] = []
+        current: dict[str, str] | None = None
+        for raw_line in output.splitlines():
+            line = raw_line.strip()
+            if re.match(r"Found device \d+", line, re.IGNORECASE):
+                if current and current.get("driver"):
+                    devices.append(cls._radio_device(current["driver"], current))
+                current = {}
+            elif current is not None and "=" in line:
+                key, value = line.split("=", 1)
+                current[key.strip().lower()] = value.strip()
+        if current and current.get("driver"):
+            devices.append(cls._radio_device(current["driver"], current))
+        return devices
+
+    @staticmethod
+    def _parse_alsa(output: str, capability: str) -> list[dict[str, Any]]:
+        devices: list[dict[str, Any]] = []
+        for raw_line in output.splitlines():
+            match = ALSA_CARD.match(raw_line.strip())
+            if not match:
+                continue
+            card_number, _card_id, card_label, device_number, device_label = match.groups()
+            devices.append({
+                "kind": "audio",
+                "driver": "alsa",
+                "model": f"{card_label.strip()} / {device_label.strip()}",
+                "address": f"hw:{card_number},{device_number}",
+                "capabilities": [capability],
+            })
+        return devices
+
+    @classmethod
+    def _radio_device(cls, driver: str, values: dict[str, str]) -> dict[str, Any]:
+        is_audio = driver.lower() == "audio"
+        device: dict[str, Any] = {
+            "kind": "audio" if is_audio else "sdr",
+            "driver": driver,
+            "capabilities": ["input", "output"] if is_audio else ["rx", "tx"],
+        }
+        model = values.get("hardware") or values.get("product") or values.get("type") or values.get("label") or values.get("name")
+        if model:
+            device["model"] = model
+        serial = values.get("serial")
+        if serial:
+            device["serial_fingerprint"] = hashlib.sha256(serial.encode("utf-8")).hexdigest()[:12]
+        return device
+
+    @staticmethod
+    def _merge_devices(devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        merged: dict[str, dict[str, Any]] = {}
+        for device in devices:
+            identity = json.dumps(
+                {key: device.get(key) for key in ("kind", "driver", "model", "address", "serial_fingerprint")},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+            if key not in merged:
+                merged[key] = {"device_id": f"device-{key}", **device}
+            else:
+                merged[key]["capabilities"] = sorted(set(merged[key]["capabilities"] + device["capabilities"]))
+        return [merged[key] for key in sorted(merged)]
+
+    @staticmethod
+    def _probe_record(
+        name: str,
+        command: list[str],
+        available: bool,
+        success: bool,
+        return_code: int | None,
+        device_count: int,
+        error: str | None,
+    ) -> dict[str, Any]:
+        return {
+            "name": name,
+            "command": command,
+            "available": available,
+            "success": success,
+            "return_code": return_code,
+            "device_count": device_count,
+            "error": error,
+        }

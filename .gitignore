@@ -8,7 +8,8 @@ build/
 .env.*
 !.env.example
 /api
-catalog/scenarios/*/gnuradio-*/*.py
-catalog/scenarios/*/gnuradio-*/output.wav
-environment.local.yaml
 .cache/
+.opencode/node_modules/
+.opencode/package.json
+.opencode/package-lock.json
+.opencode/bun.lock

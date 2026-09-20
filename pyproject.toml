@@ -1,16 +1,16 @@
 [project]
-name = "gnu-radio-agent-stage0"
+name = "gnu-radio-open-agent-experiment"
 version = "0.1.0"
-description = "Deterministic phase-0 capability catalog and scope decision core"
+description = "OpenCode experiment for GNU Radio environment discovery, block search, and candidate IR generation"
 requires-python = ">=3.10"
 dependencies = [
-  "jsonschema>=4.10,<5",
   "PyYAML>=6,<7",
 ]
 
 [project.scripts]
-gra-stage0 = "gnu_radio_agent_stage0.cli:main"
 gra-blocks = "gnu_radio_block_search.cli:main"
+gra-environment = "gnu_radio_environment.cli:main"
+gra-candidate-ir = "gnu_radio_candidate_ir.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
