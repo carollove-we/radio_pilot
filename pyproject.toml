@@ -11,6 +11,7 @@ dependencies = [
 gra-blocks = "gnu_radio_block_search.cli:main"
 gra-environment = "gnu_radio_environment.cli:main"
 gra-candidate-ir = "gnu_radio_candidate_ir.cli:main"
+gra-review = "gnu_radio_review.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

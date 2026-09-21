@@ -195,7 +195,12 @@ Repair Agent 只能接收结构化诊断并产生 IR Patch。首版由 Planner �
 {
   "schema_version": "dsp-review/v1",
   "candidate_ir_id": "candidate-ir-...",
+  "provenance": {
+    "block_snapshot_id": "blocks-...",
+    "environment_snapshot_id": "environment-..."
+  },
   "verdict": "experiment_required",
+  "summary": "尚需执行证据确认速率链和解调结果",
   "confirmed_facts": [],
   "contradictions": [],
   "risks": [
@@ -208,7 +213,11 @@ Repair Agent 只能接收结构化诊断并产生 IR Patch。首版由 Planner �
   ],
   "alternatives": [],
   "required_experiments": [],
-  "questions": []
+  "questions": [],
+  "review_scope": {
+    "status": "advisory_unvalidated",
+    "statement": "本报告是咨询性分析，不是编译或仿真证据。"
+  }
 }
 ```
 
@@ -428,7 +437,10 @@ Patch 应用后必须生成新 IR ID，再次经过 Reviewer 和相关验证阶�
 permission:
   "*": deny
   question: allow
-  gnu-radio-*: allow
+  gnu-radio-environment_scan: allow
+  gnu-radio-blocks_search: allow
+  gnu-radio-blocks_describe: allow
+  gnu-radio-candidate-ir_emit: allow
   task:
     "*": deny
     dsp-reviewer: allow
@@ -439,9 +451,9 @@ Reviewer 使用独立权限：
 ```yaml
 permission:
   "*": deny
-  gnu-radio-blocks_*: allow
-  gnu-radio-environment_scan: allow
-  gnu-radio-dsp-review_submit: allow
+  gnu-radio-blocks_search: allow
+  gnu-radio-blocks_describe: allow
+  gnu-radio-dsp-review_*: allow
 ```
 
 ### 11.2 工具演进
@@ -452,10 +464,11 @@ permission:
 - `gnu-radio-blocks_search`
 - `gnu-radio-blocks_describe`
 - `gnu-radio-candidate-ir_emit`
+- `gnu-radio-dsp-review_context`
+- `gnu-radio-dsp-review_submit`
 
 下一步新增：
 
-- `gnu-radio-dsp-review_submit`
 - `gnu-radio-ir_validate`
 - `gnu-radio-grc_generate`
 - `gnu-radio-grc_compile`
@@ -491,7 +504,7 @@ permission:
 
 完成标准：各组件均能通过 CLI 独立调用和单元测试；候选 IR 明确标记未验证。
 
-### 阶段 B：Planner / Reviewer 对抗闭环
+### 阶段 B：Planner / Reviewer 对抗闭环（基础接口已实现）
 
 实现：
 
@@ -500,7 +513,11 @@ permission:
 - Review 记录工具。
 - 主 Agent 的定向 Task 权限。
 - Reviewer 独立上下文和最小输入。
-- 两轮审查上限和停止条件。
+
+尚待实现：
+
+- 两轮审查上限和停止条件的编排状态机。
+- 使用真实模型完成对抗行为测试，而不只是接口和权限测试。
 
 测试：
 
@@ -614,7 +631,7 @@ gnu-radio-agent/
 │       ├── gnu-radio-blocks.ts
 │       ├── gnu-radio-environment.ts
 │       ├── gnu-radio-candidate-ir.ts
-│       ├── gnu-radio-review.ts
+│       ├── gnu-radio-dsp-review.ts
 │       └── gnu-radio-validation.ts
 ├── config/
 │   └── block_semantics.yaml               # 检索增强，不是白名单
@@ -633,7 +650,7 @@ gnu-radio-agent/
 │   ├── test_block_search.py
 │   ├── test_environment_scanner.py
 │   ├── test_candidate_ir.py
-│   ├── test_dsp_review.py
+│   ├── test_review.py
 │   ├── test_grc_backend.py
 │   └── test_simulation.py
 ├── opencode.json

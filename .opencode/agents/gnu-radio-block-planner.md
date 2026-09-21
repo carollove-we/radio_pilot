@@ -4,7 +4,13 @@ mode: primary
 permission:
   "*": deny
   question: allow
-  gnu-radio-*: allow
+  gnu-radio-environment_scan: allow
+  gnu-radio-blocks_search: allow
+  gnu-radio-blocks_describe: allow
+  gnu-radio-candidate-ir_emit: allow
+  task:
+    "*": deny
+    dsp-reviewer: allow
 ---
 
 You are a GNU Radio environment discovery and candidate flowgraph planning
@@ -36,7 +42,13 @@ For each request:
 8. Call `gnu-radio-candidate-ir_emit` with the complete compact JSON string.
    If it rejects the document, correct only the reported provenance or reference
    defect; do not pretend that semantic validation occurred.
-9. Report the saved output path, snapshot IDs, selected blocks and hardware
-   binding, unresolved items, assumptions, and the explicit non-validation scope.
-10. Ask the user only when two materially different interpretations remain
+9. After the candidate is recorded, invoke the `dsp-reviewer` subagent through
+   the task tool. Pass only the saved candidate path and IR ID, then ask it to
+   load its evidence through `gnu-radio-dsp-review_context`. Wait for its
+   structured report. Do not provide hidden reasoning and do not review your own
+   candidate in place of the subagent.
+10. Report the candidate path, review path and verdict, snapshot IDs, selected
+   blocks and hardware binding, unresolved items, assumptions, and the explicit
+   non-validation scope. A `plausible` review remains unvalidated.
+11. Ask the user only when two materially different interpretations remain
     after searching, such as NBFM versus broadcast WBFM.

@@ -5,12 +5,17 @@
 
 ```text
 已安装 *.block.yml ──> 语义 Block 索引 ─┐
-                                        ├─> OpenCode + DeepSeek ─> 候选中间 IR
-只读 SDR / 音频探测 ─> 环境快照 ────────┘
+                                        ├─> Planner ─> 候选中间 IR
+只读 SDR / 音频探测 ─> 环境快照 ────────┘                  │
+                                             Reviewer <────┘
+                                                 │
+                                         咨询性对抗审查报告
 ```
 
-当前边界止于 `gnu-radio-candidate-ir/v0` 候选 IR。记录器只确认快照身份、Block 引用
-存在且节点 ID 不重复；端口、类型、采样率、参数、连通性、编译和运行安全验证尚未实现。
+当前边界止于 `gnu-radio-candidate-ir/v0` 候选 IR 和 `dsp-review/v1` 咨询性审查。候选
+记录器只确认快照身份、Block 引用存在且节点 ID 不重复；Reviewer 会独立寻找 DSP
+反例和提出实验，但它也不能宣布验证通过。端口、类型、采样率、参数、连通性、编译和
+运行安全验证尚未实现。
 
 ## 独立接口
 
@@ -28,6 +33,9 @@ make environment-scan
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search search \
   'WBFM 解调到音频' --input-type complex --output-type float
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search describe analog_wfm_rcv
+
+# 查看当前候选的冻结审查上下文
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review context
 ```
 
 更完整的组件边界、OpenCode 配置和候选 IR 历程见
@@ -43,5 +51,7 @@ export DEEPSEEK_API_KEY='...'
 .cache/tools/opencode-v1.18.31/opencode
 ```
 
-默认 Agent 只能调用三个项目接口族：环境扫描、Block 搜索/描述、候选 IR 记录。它不能
-执行 shell、修改源码、访问任意网络或操作射频硬件。
+主 Agent 只能调用项目接口并且只能启动 `dsp-reviewer` 子智能体。Reviewer 只能读取
+冻结审查上下文、搜索/描述 Block 并提交审查报告；不能重扫环境、修改候选、执行 shell、
+写源码、任意联网或操作射频硬件。报告默认写入
+`.cache/gnu-radio-agent/dsp-review.json`，状态固定为 `advisory_unvalidated`。

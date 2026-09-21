@@ -1,0 +1,46 @@
+import path from "node:path"
+import { tool } from "@opencode-ai/plugin"
+
+async function runReviewTool(args: string[], worktree: string): Promise<string> {
+  const child = Bun.spawn(
+    ["/usr/bin/python3", "-m", "gnu_radio_review", ...args],
+    {
+      cwd: worktree,
+      env: {
+        ...process.env,
+        PYTHONPATH: path.join(worktree, "src"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ])
+  if (exitCode !== 0) {
+    throw new Error(stderr.trim() || `gra-review exited with ${exitCode}`)
+  }
+  return stdout.trim()
+}
+
+export const context = tool({
+  description:
+    "Load the current candidate IR, selected block descriptions, and environment snapshot for independent DSP review. Fails if the candidate was changed or is bound to stale evidence.",
+  args: {},
+  async execute(_args, context) {
+    return runReviewTool(["context"], context.worktree)
+  },
+})
+
+export const submit = tool({
+  description:
+    "Record one provenance-bound dsp-review/v1 advisory report. This does not approve the candidate or validate DSP correctness, compilation, simulation, or runtime behavior.",
+  args: {
+    document_json: tool.schema.string().describe("Complete dsp-review/v1 JSON object"),
+  },
+  async execute(args, context) {
+    return runReviewTool(["submit", "--document", args.document_json], context.worktree)
+  },
+})
