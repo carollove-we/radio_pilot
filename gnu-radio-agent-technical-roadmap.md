@@ -1,1135 +1,725 @@
-# 智能体自动生成 GNU Radio 流图：技术路线规划
+# 智能体自动生成 GNU Radio 流图：多 Agent 协作对抗技术路线
 
 ## 1. 项目目标
 
-建设一套从自然语言需求出发，自动完成需求理解、DSP 方案规划、GNU Radio 块匹配、参数求解、GRC 流图生成、编译运行、指标验证和自动修复的系统。
+建设一套从自然语言需求出发，能够扫描真实 GNU Radio 环境、检索已安装 Block、提出
+DSP 流图候选、进行独立对抗审查、生成结构化 IR，并通过编译、沙箱仿真和指标测量逐步
+获得工程证据的系统。
+
+本路线不再以 Capability、Fragment、Scenario 白名单覆盖 DSP 组合空间，也不建设一套
+额外的静态 DSP 规则库。GNU Radio Block 是有限的，可以从当前安装的 `*.block.yml`、
+文档和实现来源提取事实；Block 之间可能形成的 DSP 链则是开放的，应由多个职责分离的
+Agent 提出和质疑，再用可执行实验验证。
+
+首版锁定 GNU Radio 3.10.9.2。后续版本适配必须位于 GRC 后端和环境快照中，不能让
+Agent 假设本机安装了不存在的 Block、模块或设备。
 
 核心原则：
 
-1. 智能体负责理解、规划和候选方案选择。
-2. 智能体输出结构化中间表示（IR），不直接自由编写最终 `.grc`。
-3. 确定性编译器负责把 IR 转换为版本兼容的 GRC 流图。
-4. 每个生成结果必须经过静态检查、GRC 编译、沙箱运行和 DSP 指标验证。
-5. 自动修复只修改 IR，再由编译器重新生成文件。
-6. 仿真验证通过后，才能进入真实硬件运行阶段。
-
-首版锁定 GNU Radio 3.10.9.2，后续通过独立后端适配其他 3.10.x 版本及 GNU Radio 4。
-
----
-
-## 2. 总体技术路线图
-
-```mermaid
-flowchart LR
-    A[用户自然语言需求] --> B[Agent 首次介入：意图识别与参数抽取]
-    B --> B1[支持范围判定器]
-    B1 -->|支持| C[结构化任务规格 Task Spec]
-    B1 -->|不支持| B2[返回原因、缺失能力和替代建议]
-    C --> D[选择端到端场景或组合拓扑片段]
-    D --> E[GNU Radio 块检索与匹配]
-    E --> F[参数计算与连接约束求解]
-    F --> G[统一流图 IR]
-
-    G --> H[IR 静态校验]
-    H --> I[GRC 确定性编译器]
-    I --> J[生成 flowgraph.grc]
-    J --> K[GRC 编译校验]
-    K --> L[生成 Python 流图]
-    L --> M[沙箱仿真运行]
-    M --> N[DSP 指标验收]
-
-    N -->|通过| O[交付 GRC、Python、测试报告]
-    N -->|失败| P[错误分类与诊断]
-    K -->|失败| P
-    H -->|失败| P
-    P --> Q[生成 IR 补丁]
-    Q --> G
-
-    R[本机 GNU Radio 环境扫描] --> S[块知识库]
-    S --> B1
-    W[能力、片段、场景白名单与安全策略] --> B1
-    T[原子能力、拓扑片段、端到端场景目录] --> D
-    X[GNU Radio 3.10.9.2 基准 .grc] --> K
-    X --> N
-    S --> E
-    U[版本适配器] --> I
-    V[安全策略与硬件权限] --> H
-    V --> M
-```
-
-推荐的生成链路：
-
-```text
-自然语言 → Task Spec → 场景匹配/能力组合 → DSP 抽象处理链
-          → Flowgraph IR → .grc → Python → 沙箱运行 → 验收报告
-```
+1. 环境快照和 Block 快照是事实来源，不使用人工维护的功能白名单替代真实安装状态。
+2. Planner Agent 负责提出候选，Reviewer Agent 负责寻找反例；二者都无权宣布验证通过。
+3. Agent 只修改结构化 IR，不直接自由编写最终 `.grc` 或 Python 流图。
+4. 确定性程序只守住可以直接证明的边界：JSON 结构、快照身份、Block/参数/端口引用、
+   GRC 编译结果、进程状态和测量值。
+5. DSP 合理性不能仅由静态判断确认；无法证明的主张必须转化为可证伪的仿真实验。
+6. 证据优先于置信度。报告应陈述事实、假设、反例、测量和未决项，而不是输出伪精确概率。
+7. 仿真验证通过前不进入真实硬件；射频发射始终需要单独审批。
+8. 每个 Agent 和工具均有明显接口、最小权限和独立测试。
 
 ---
 
-## 3. 建设阶段总览
+## 2. 明确不采用的路线
 
-| 阶段 | 应该做什么 | 需要实现的模块 | 主要输出 | 验收标准 |
-|---|---|---|---|---|
-| 0. 能力边界定义 | 建立原子能力、拓扑片段和端到端场景三级目录；由 Agent 理解需求，规则引擎判断是否可组合 | 三级 YAML Schema、目录校验器、意图识别、范围判定器 | 能力目录、片段目录、场景目录、支持性判定 | 三级资产可独立校验，能解释支持、不支持和缺失参数 |
-| 1. 环境扫描 | 识别版本、模块、OOT 块和硬件 | 环境探测器、块描述扫描器 | 环境快照、块目录 | 准确列出可用块和参数 |
-| 2. 块知识库 | 将块定义转换为可检索数据 | YAML 解析器、索引库、检索 API | Block Catalog | 可按功能、端口和类型查询块 |
-| 3. IR 设计 | 定义统一、可验证的流图描述 | JSON Schema、Pydantic 模型 | Flowgraph IR | 非法流图在生成前被拒绝 |
-| 4. 需求与 DSP 规划 | 自然语言匹配端到端场景，或由原子能力和拓扑片段组合处理链 | 需求解析器、目录检索器、DSP 规划器、组合器 | Task Spec、能力组合、抽象处理链 | 组合结果满足接口契约和场景约束 |
-| 5. 块匹配与参数求解 | 将算法映射到真实 GNU Radio 块 | 块匹配器、类型检查器、参数计算器 | 完整 IR | 端口、类型和采样率一致 |
-| 6. GRC 生成 | 将 IR 转换成可编辑流图 | GRC 编译器、布局器、版本适配器 | `.grc` 文件 | GRC 可打开并生成代码 |
-| 7. 自动验证 | 编译、运行并检查 DSP 结果 | 静态检查器、沙箱、指标分析器 | 验证报告 | 无编译错误且指标满足要求 |
-| 8. 自动修复 | 根据诊断修改 IR 并重试 | 日志解析器、错误分类器、Repair Agent | IR Patch、修复记录 | 常见错误能够自动恢复 |
-| 9. 产品化 | 提供 API、UI、任务管理和审计 | FastAPI、任务队列、Web 控制台、数据库 | 可部署系统 | 支持完整任务生命周期 |
-| 10. 硬件在环 | 接入 USRP 等真实设备 | 设备能力库、审批机制、硬件测试器 | 可运行硬件流图 | 仿真通过后安全运行 |
+本项目当前不建设以下内容：
+
+- Capability / Fragment / Scenario 三级白名单。
+- 为每种 DSP 链人工编写的静态可行性规则。
+- 将所有采样率、带宽和算法知识硬编码成一个全局约束库。
+- 由单个 Agent 同时规划、审查并宣布自己的结果正确。
+- 只依据 LLM 置信度接受流图。
+- Agent 直接生成任意 Python、Embedded Python Block 或 OOT 模块。
+- 未经仿真和审批的真实射频发射。
+
+可以保留的确定性检查只来自可观察事实，不形成独立 DSP 规则目录：
+
+- Block YAML 中声明的参数、端口、domain 和 dtype。
+- 当前环境探测得到的软件、驱动和设备。
+- IR 内的引用关系和基本图结构。
+- `grcc`、生成代码和运行进程的实际结果。
+- 仿真输出中实际测得的频率、功率、SNR、BER、EVM、样本数等指标。
 
 ---
 
-## 4. 阶段 0：建立三级能力目录与项目边界
-
-AM/FM、调制/解调、音频/文件等只能作为功能域，不能直接视为具有唯一标准流图的场景。阶段 0 改为建立“原子能力—拓扑片段—端到端场景”三级资产模型。
+## 3. 总体架构
 
 ```mermaid
 flowchart TD
-    A[原子能力 Capability] --> B[可组合拓扑片段 Fragment]
-    B --> C[端到端场景 Scenario]
-    C --> D[阶段 3 Flowgraph IR]
-    D --> E[阶段 6 GNU Radio .grc]
+    U[用户自然语言需求] --> O[Orchestrator / Planner Agent]
 
-    A1[AM 包络解调] --> B1[AM 音频接收片段]
-    A2[信道滤波] --> B1
-    A3[音频重采样] --> B1
-    B1 --> C1[IQ 文件解调为 WAV]
-    B1 --> C2[USRP AM 广播接收]
-    B1 --> C3[AM 仿真环回]
+    E[只读环境扫描] --> ES[Environment Snapshot]
+    B[开放式 Block 扫描] --> BS[Block Snapshot]
+    ES --> O
+    BS --> O
+
+    O --> C[Candidate Flowgraph IR]
+    C --> R[DSP Reviewer Subagent]
+    ES --> R
+    BS --> R
+
+    R -->|发现明确缺陷| P[IR Patch 建议]
+    P --> O
+    R -->|需要证据| X[Experiment Plan]
+
+    C --> M[最小 IR 引用检查]
+    M --> G[确定性 GRC 生成]
+    G --> CC[grcc 编译]
+    CC --> S[沙箱仿真]
+    X --> S
+    S --> V[指标测量]
+
+    V -->|失败或证据不足| D[结构化诊断]
+    D --> O
+    V -->|通过| Q[Verification Report]
+
+    Q --> H{需要真实硬件?}
+    H -->|否| OUT[交付 IR / GRC / 报告]
+    H -->|是| HG[硬件门禁与人工审批]
 ```
 
-### 4.1 原子能力 Capability
-
-原子能力描述一个职责明确、输入输出契约稳定的 DSP 操作。这里的“原子”是架构职责原子化，并不要求对应唯一 GNU Radio 块。
-
-例如 `demod.am.envelope` 可以由以下多个块共同实现：
+推荐的证据链：
 
 ```text
-Complex to Mag → DC Blocker → Low Pass Filter → Rational Resampler
+自然语言需求
+→ 实际环境与 Block 快照
+→ Planner 候选 IR
+→ Reviewer 对抗报告
+→ 可证伪实验计划
+→ 最小引用检查
+→ GRC 生成与编译
+→ 沙箱仿真
+→ DSP 指标报告
+→ 有界 IR 修补
 ```
-
-首批原子能力建议包括：
-
-| 功能域 | 原子能力示例 |
-|---|---|
-| Source | 复数单音源、音频源、IQ 文件源、WAV 源、SDR 源 |
-| Sink | 音频输出、IQ 文件输出、WAV 输出、Null Sink、频谱和瀑布图 |
-| Filter/Rate | 频移、低通、带通、抽取、插值、有理重采样 |
-| Modulation | AM DSB-LC、AM DSB-SC、NBFM、WBFM、BPSK、QPSK 调制 |
-| Demodulation | AM 包络、AM 相干、USB/LSB、NBFM、WBFM、BPSK、QPSK 解调 |
-| Channel/Measurement | AWGN、频偏、衰落、功率、频率、BER、EVM 测量 |
-
-AM/FM 必须进一步区分制式和算法，不能只定义通用的“AM 解调器”或“FM 解调器”。首版至少区分：
-
-- `demod.am.envelope`：带载波 DSB-LC 包络解调。
-- `demod.am.coherent`：DSB-SC 相干解调。
-- `demod.ssb.usb` 与 `demod.ssb.lsb`。
-- `demod.fm.narrowband`：窄带 FM。
-- `demod.fm.wideband`：宽带 FM。
-- `demod.fm.broadcast_stereo`：立体声广播 FM，可列入后续版本。
-
-原子能力 YAML 只描述：
-
-- capability ID 和语义说明。
-- 输入输出 domain、dtype、semantic 和 sample rate 契约。
-- 参数定义和单位。
-- 前置条件及约束。
-- 所需抽象操作。
-- 可接受的实现候选。
-- 局部验收指标。
-
-禁止在原子能力 YAML 中写入 GRC 坐标、GNU Radio states、具体端口序号或版本化序列化字段，避免它退化为重复的 Flowgraph IR。
-
-### 4.2 可组合拓扑片段 Fragment
-
-拓扑片段由多个原子能力组成，描述一个可复用但未必能独立运行的子系统，例如：
-
-```text
-AM 音频接收片段：信道滤波 → AM 包络解调 → 音频滤波 → 重采样
-NBFM 接收片段：信道选择 → NBFM 解调 → 去加重 → 音频重采样
-BPSK 接收片段：同步 → 匹配滤波 → 载波恢复 → 判决 → 解码
-```
-
-每个 Fragment 必须定义：
-
-- 外部输入输出契约。
-- 所包含的 capability 实例。
-- 能力之间的抽象连接。
-- 可配置参数和默认值。
-- 跨节点约束，例如采样率关系。
-- 片段级验收指标。
-
-首版建议建立 8～12 个标准片段，包括 AM、NBFM、WBFM、BPSK、QPSK 的发送/接收片段、信道选择片段和音频预处理片段。
-
-### 4.3 端到端场景 Scenario、基准 `.grc` 与阶段 0 实现
-
-端到端场景由 Source、一个或多个 Fragment、Sink 和验收条件组成，原则上必须可执行。首批建议包括：
-
-1. AM 仿真环回。
-2. AM IQ 文件解调为 WAV。
-3. NBFM 仿真环回。
-4. WBFM IQ 文件解调。
-5. USRP WBFM 接收。
-6. BPSK 仿真链路。
-7. QPSK 仿真链路。
-8. 音频文件滤波和重采样。
-
-阶段 0 需要实现独立于阶段 3 Flowgraph IR 和阶段 6 `.grc` 编译器的轻量目录及校验体系：
-
-- `capability.schema.json` 和 Capability YAML 校验器。
-- `fragment.schema.json` 和 Fragment YAML 校验器。
-- `scenario.schema.json` 和 Scenario YAML 校验器。
-- 引用完整性、无环性、接口契约和约束变量校验。
-- `version_matrix.yaml`：GNU Radio、Python 和 OOT 模块兼容矩阵。
-- 每个端到端场景 5～10 条自然语言测试指令。
-- 支持范围和可组合性判断接口。
-
-同时，为首批端到端场景人工制作 GNU Radio 3.10.9.2 基准 `.grc`。这些文件是后续自动生成结果的可执行对照，会提前覆盖部分块选择、参数计算、GRC 生成和运行验证工作，但不是阶段 0 YAML 校验器的依赖。
-
-每个首批场景至少交付：
-
-```text
-scenario-name/
-├── scenario.yaml
-├── expected.json
-└── gnuradio-3.10.9.2/
-    ├── simulation.grc
-    └── README.md
-```
-
-有硬件需求的场景可另外提供 `hardware/uhd-b210.grc`，但必须保留无硬件可运行的 `simulation.grc` 作为 CI 基准。
-
-首版仍不支持：任意 Embedded Python Block、自动生成复杂 OOT 模块、任意自定义协议、未经确认的射频发射，以及 GNU Radio 4 文件生成。
-
-### 4.4 智能体首次介入：支持范围判定
-
-从本步骤开始需要智能体参与。用户通常不会严格按照 capability、fragment 或 scenario ID 提出需求，因此必须先由智能体理解自然语言，判断是匹配已有端到端场景，还是需要组合多个片段和原子能力，再交给确定性规则引擎完成最终判定。
-
-智能体在此处负责：
-
-1. 识别用户意图，将自由文本映射到候选端到端场景或能力组合。
-2. 提取中心频率、采样率、带宽、调制方式、输入输出和硬件类型等参数。
-3. 识别缺失参数、歧义和用户隐含约束。
-4. 为候选场景、片段和能力给出置信度及判断依据。
-5. 在不支持时生成可理解的替代建议，但不能自行扩大系统能力范围。
-
-确定性程序在此处负责：
-
-1. 查询 Capability、Fragment 和 Scenario 目录，确认所需能力是否全部在白名单内且能够组合。
-2. 查询版本矩阵和环境快照，确认所需模块、块及硬件是否存在。
-3. 执行安全策略，区分仿真、接收、发射和任意代码执行任务。
-4. 对智能体抽取的参数进行类型、单位和范围检查。
-5. 给出最终的 `supported`、`unsupported` 或 `need_more_information` 状态。
-
-判定链路如下：
-
-```mermaid
-flowchart LR
-    A[用户自然语言] --> B[需求理解 Agent]
-    B --> C[候选场景或能力组合与初步参数]
-    C --> D[确定性范围判定器]
-    E[Capability / Fragment / Scenario 目录] --> D
-    F[环境与块知识库] --> D
-    G[安全策略] --> D
-    D -->|支持| H[生成初步 Task Spec]
-    D -->|信息不足| I[提出最少量关键问题]
-    D -->|不支持| J[说明原因与可选替代方案]
-```
-
-这里必须坚持“智能体理解语义、规则引擎做最终裁决”。不能仅凭模型回答“可以实现”，就进入后续流图生成。
-
-### 4.5 输出示例
-
-```json
-{
-  "status": "supported",
-  "matched_scenario": "scenario.usrp.wbfm_receiver",
-  "required_fragments": ["fragment.receiver.wbfm_audio"],
-  "required_capabilities": [
-    "source.sdr.uhd",
-    "filter.channel.low_pass",
-    "demod.fm.wideband",
-    "rate_conversion.rational",
-    "sink.audio"
-  ],
-  "missing_parameters": ["center_frequency"],
-  "requires_hardware": true
-}
-```
-
-如果信息不足，应使用第三种状态：
-
-```json
-{
-  "status": "need_more_information",
-  "scenario_candidates": [
-    {"scenario": "scenario.usrp.wbfm_receiver", "confidence": 0.93}
-  ],
-  "missing_parameters": ["center_frequency"],
-  "questions": ["需要接收的中心频率是多少？"]
-}
-```
-
-### 4.6 完成标准
-
-- 系统能够判断需求是否匹配已有场景，或能否由白名单内的片段和原子能力组合实现。
-- 能够识别缺少的关键参数。
-- 能够识别任务是否依赖真实硬件。
-- 能够给出不支持原因及可替代方案。
-- 同一结构化输入在同一环境快照和规则版本下得到确定性判定结果。
-- 智能体不能绕过能力、片段、场景白名单及安全策略。
-
-### 4.7 从本步骤开始的智能体参与方式
-
-智能体从 4.4 开始进入主流程，但后续不是所有工作都交给智能体。系统应在“智能体判断”和“确定性程序执行”之间保持清晰边界。
-
-| 后续环节 | 智能体职责 | 确定性程序职责 | 参与模式 |
-|---|---|---|---|
-| 支持范围判定 | 识别意图、提取参数，匹配场景或提出能力组合 | 查询三级目录、环境和安全策略，作最终裁决 | 智能体 + 程序 |
-| 环境扫描 | 一般不参与 | 扫描版本、模块、块和硬件 | 程序为主 |
-| 块知识库构建 | 可辅助归纳块的语义标签 | 解析 YAML、建立索引、验证端口和参数 | 程序为主 |
-| Task Spec 生成 | 理解需求、补全非关键默认值 | Schema、类型、单位和范围校验 | 智能体 + 程序 |
-| DSP 处理链规划 | 选择端到端场景，或组合拓扑片段和原子能力 | 校验接口契约、组合约束和可行性 | 智能体为主，程序校验 |
-| GNU Radio 块匹配 | 根据语义推荐候选块 | 从本机目录过滤并选择合法块 | 智能体 + 程序 |
-| 参数求解 | 可解释计算目标 | 计算采样率、抽取、插值、滤波器和类型约束 | 程序为主 |
-| IR 生成 | 输出受 Schema 约束的结构化草案 | 完整性、拓扑和语义校验 | 智能体 + 程序 |
-| `.grc` 生成 | 不直接生成最终文件 | 版本适配、序列化和自动布局 | 程序 |
-| 编译和运行验证 | 不直接判断通过 | 执行 GRC 编译、沙箱运行和指标测试 | 程序 |
-| 自动修复 | 处理复杂、规则无法覆盖的错误 | 优先应用确定性修复规则 | 规则优先，智能体兜底 |
-| 结果说明 | 解释方案、假设和失败原因 | 汇总真实日志与指标 | 智能体 + 程序 |
-
-因此，从 4.4 开始，智能体成为流程中的持续参与者，但不成为编译、权限和安全判断的最终权威。
 
 ---
 
-## 5. 阶段 1：GNU Radio 环境扫描
+## 4. 多 Agent 职责划分
 
-### 5.1 应该做什么
+### 4.1 Orchestrator / Flowgraph Planner
 
-每次生成前获取目标机器的真实能力，避免使用没有安装、版本不兼容或硬件不支持的块。
+当前主 Agent `gnu-radio-block-planner` 演进为编排者和候选规划者，负责：
 
-### 5.2 需要实现
+- 读取原始用户需求，不依赖预定义 Scenario。
+- 先调用环境扫描，再查询 Block。
+- 对最终使用的每个 Block 调用 `describe`。
+- 提出一个或多个候选拓扑和参数假设。
+- 生成 `candidate-flowgraph-ir`。
+- 调用 DSP Reviewer，而不是自行批准候选。
+- 根据 Reviewer、编译器和仿真诊断提出受限 IR Patch。
+- 达到停止条件时向用户提出最少量关键问题。
 
-#### 版本探测器
+Planner 不得：
 
-采集：
+- 发明快照中不存在的 Block、端口、参数或设备。
+- 把搜索分数解释为成功概率。
+- 隐藏默认值、假设和未决项。
+- 直接宣布流图可编译、可运行或 DSP 正确。
+- 绕过 Reviewer、编译或仿真门禁。
 
-- GNU Radio 版本。
-- Python 版本。
-- GRC 版本。
-- 操作系统和架构。
-- GNU Radio 安装路径。
-- GRC 块搜索路径。
+### 4.2 DSP Reviewer Subagent
 
-#### 模块探测器
+新增 `dsp-reviewer`，以独立子会话审查候选 IR。它只接收产物和证据，不接收 Planner
+的长篇自我解释，从而减少顺着原结论附和的倾向。
 
-识别：
+Reviewer 负责：
 
-- `gr-blocks`、`gr-analog`、`gr-digital`。
-- `gr-filter`、`gr-fft`、`gr-qtgui`。
-- `gr-uhd`、`gr-soapy`。
-- 第三方 OOT 模块及版本。
+- 复核用户目标与候选 IR 是否一致。
+- 检查调制制式、信号语义和处理顺序是否自洽。
+- 分析采样率、带宽、频偏、同步、滤波和动态范围假设。
+- 寻找遗漏的前处理、后处理和测量节点。
+- 提出具有实质差异的替代拓扑。
+- 将无法静态确认的争议转化为可执行 A/B 实验。
+- 输出结构化审查报告，但不写入或批准 IR。
 
-#### 硬件探测器
+Reviewer 的结论只能是：
 
-采集：
+- `revise`：发现明确矛盾，应先修改候选。
+- `experiment_required`：静态信息不足，需要仿真证据。
+- `blocked`：缺少用户事实、实现信息或可用 Block。
+- `plausible`：未发现明确反例，但仍未完成编译和仿真验证。
 
-- SDR 设备类型和序列号。
-- 支持的中心频率范围。
-- 支持的采样率和带宽。
-- RX/TX 通道数。
-- 增益范围和天线端口。
+Reviewer 不输出伪精确置信度，也不能把 `plausible` 写成 `validated`。
 
-### 5.3 输出示例
+### 4.3 Experiment Designer（第二阶段再引入）
+
+首个 MVP 先使用 Planner + Reviewer。只有二者闭环稳定后，才增加
+`experiment-designer`，负责把 Reviewer 的争议项变成：
+
+- 确定性合成信号。
+- 可执行的仿真 IR。
+- 输入扰动集合。
+- 指标及通过阈值。
+- A/B 候选比较方法。
+
+它不负责选择最终方案，测量工具返回的结果才是证据。
+
+### 4.4 Repair Agent（验证闭环稳定后再引入）
+
+Repair Agent 只能接收结构化诊断并产生 IR Patch。首版由 Planner 兼任该职责，避免在
+验证工具尚不稳定时过早增加 Agent 数量。
+
+---
+
+## 5. Agent 间的协作与对抗协议
+
+### 5.1 Planner 向 Reviewer 提交的最小上下文
 
 ```json
 {
-  "gnuradio_version": "3.10.12.0",
-  "python_version": "3.11",
-  "modules": ["analog", "blocks", "digital", "filter", "qtgui", "uhd"],
-  "devices": [
+  "request": "用户原始需求",
+  "candidate_ir_id": "candidate-ir-...",
+  "block_snapshot_id": "blocks-...",
+  "environment_snapshot_id": "environment-...",
+  "candidate_ir": {},
+  "selected_block_descriptions": [],
+  "unresolved": [],
+  "assumptions": []
+}
+```
+
+不提交 Planner 的隐藏推理过程。Reviewer 必须从可审计产物重新判断。
+
+### 5.2 Reviewer 输出
+
+```json
+{
+  "schema_version": "dsp-review/v1",
+  "candidate_ir_id": "candidate-ir-...",
+  "verdict": "experiment_required",
+  "confirmed_facts": [],
+  "contradictions": [],
+  "risks": [
     {
-      "driver": "uhd",
-      "model": "B210",
-      "rx_channels": 2,
-      "tx_channels": 2
+      "code": "FRONTEND_RATE_UNVERIFIED",
+      "claim": "当前输入采样率可直接进入解调器",
+      "evidence": [],
+      "why_unresolved": "Block 契约不足以证明内部滤波适用性"
     }
-  ]
+  ],
+  "alternatives": [],
+  "required_experiments": [],
+  "questions": []
 }
 ```
 
-### 5.4 完成标准
-
-- 环境扫描结果可以缓存和刷新。
-- 生成任务能够绑定一个明确的环境快照。
-- 缺少依赖时可以在生成之前报告。
-- 硬件参数能够用于后续约束检查。
-
----
-
-## 6. 阶段 2：构建块知识库
-
-### 6.1 应该做什么
-
-解析当前环境中的 `*.block.yml`，将 GNU Radio 块转换为结构化、可搜索、可约束检查的数据，并建立“原子能力 → 一个或多个 GNU Radio 实现候选”的映射。能力目录表达系统想做什么，块知识库表达当前 GNU Radio 环境可以怎样实现。
-
-### 6.2 每个块需要记录
+### 5.3 对抗循环
 
 ```text
-块 ID
-显示名称
-功能描述
-所属模块
-适用版本
-参数及默认值
-输入端口
-输出端口
-stream/message 域
-数据类型和向量长度
-动态端口规则
-依赖的 Python import
-是否涉及硬件
-是否允许智能体使用
+Planner 生成候选
+→ Reviewer 寻找反例
+→ Planner 接受、拒绝或用另一候选回应
+→ Reviewer 复审修改后的产物
+→ 进入编译/仿真，或停下询问用户
 ```
 
-### 6.3 需要实现的模块
-
-- `BlockScanner`：寻找所有块描述文件。
-- `BlockParser`：解析 YAML。
-- `BlockNormalizer`：统一不同版本字段。
-- `BlockRepository`：使用 SQLite 或 PostgreSQL 存储。
-- `BlockSearch`：按功能、端口、类型和版本检索。
-- `BlockCompatibilityChecker`：检查版本和模块兼容性。
-- `BlockPolicy`：维护允许、受限和禁止使用的块。
-- `CapabilityImplementationRegistry`：维护 capability 到单块或复合块实现方案的映射。
-
-### 6.4 查询接口示例
-
-```python
-search_blocks(
-    function="frequency demodulation",
-    input_type="complex",
-    output_type="float",
-    installed_only=True
-)
-```
-
-### 6.5 完成标准
-
-- 扫描结果与 GRC 界面中的可用块基本一致。
-- 能过滤未安装或版本不兼容的块。
-- 能根据输入输出类型筛选。
-- 能区分 stream 端口和 message 端口。
-- 能识别必填参数和必接端口。
-- 每个首批原子能力至少存在一个可用实现方案，或被明确标记为当前环境不可实现。
-- 支持一个 capability 映射到多个实现方案，以及一个实现方案由多个 GNU Radio 块组成。
+循环必须有上限。建议同一候选最多两次 Reviewer 往返、整个任务最多三次 IR Patch。
+Agent 之间意见不一致时，不通过继续辩论消耗上下文，而是生成区分二者的实验。
 
 ---
 
-## 7. 阶段 3：设计统一流图 IR
+## 6. 事实来源与 Block 模式
 
-### 7.1 目标
+Block 数量有限，因此对当前安装的所有 Block 建立统一模式是可行的。模式直接从系统
+事实生成，不再人工维护额外 DSP 规则：
 
-定义独立于大模型、`.grc` 文件格式和具体 GNU Radio 版本的统一中间表示。
+- Block ID、label、module 和来源文件。
+- 输入输出端口、stream/message domain、dtype 和动态类型选项。
+- 参数 ID、dtype、默认值、枚举和断言。
+- YAML documentation、flags 和模板引用。
+- 中英文语义别名，用于检索而非准入。
+- 可选的安装实现来源和版本信息。
 
-### 7.2 IR 主体结构
+Block Snapshot 必须：
+
+- 内容寻址并带 `snapshot_id`。
+- 保留重复 ID、解析失败等诊断。
+- 能按自然语言、模块、domain、输入类型和输出类型检索。
+- 能按精确 ID 返回完整规范化记录。
+- 不把搜索分数当成 DSP 适用性结论。
+
+后续可以新增只读 `block-implementation-inspect` 工具，让 Reviewer 查看本机安装实现的
+构造逻辑和文档，但仍不把这些信息复制成另一套手工规则库。
+
+---
+
+## 7. 环境与硬件快照
+
+环境扫描与 Block 扫描保持独立接口，由 Planner 在同一任务中分别调用。
+
+首版环境快照包括：
+
+- GNU Radio 和 Python 版本。
+- UHD、SoapySDR 探测结果。
+- ALSA 输入输出设备。
+- 每条命令的存在性、返回码、超时和设备数量。
+- 隐私处理后的设备 ID 和序列号指纹。
+
+重要约束：
+
+- 驱动存在不代表设备存在。
+- 探测失败不等于没有设备，必须保留失败状态。
+- Agent 只能绑定快照中明确存在并具有所需能力的设备。
+- 环境发生变化后必须生成新快照，旧 IR 不能静默重绑定。
+- Reviewer 应区分 SDR、音频后端和普通音频设备，不能只依据探针数量推断设备类型。
+
+---
+
+## 8. 中间产物和可追溯性
+
+每个任务按阶段产生独立产物：
+
+```text
+.cache/gnu-radio-blocks/index.json
+.cache/gnu-radio-environment/snapshot.json
+.cache/gnu-radio-agent/candidate-ir.json
+.cache/gnu-radio-agent/dsp-review.json
+.cache/gnu-radio-agent/experiment-plan.json
+.cache/gnu-radio-agent/flowgraph-ir.json
+.cache/gnu-radio-agent/generated/flowgraph.grc
+.cache/gnu-radio-agent/generated/flowgraph.py
+.cache/gnu-radio-agent/verification-report.json
+.cache/gnu-radio-agent/repair-history.jsonl
+```
+
+每个下游产物必须记录上游产物 ID，形成可重放证据链。Agent 文本回答不是权威产物。
+
+### 8.1 Candidate IR
+
+当前 `gnu-radio-candidate-ir/v0` 用于实验，至少包含：
+
+- 用户意图。
+- Block 与环境快照 ID。
+- 硬件绑定。
+- 变量和参数。
+- Block 节点与连接。
+- 未决项和假设。
+- 明确的 `validation.status = not_run`。
+
+当前记录器只检查快照身份、Block 引用和节点 ID。它接受候选不代表 DSP 正确。
+
+### 8.2 正式 Flowgraph IR
+
+进入 GRC 生成前升级为 `flowgraph-ir/v1`，增加：
+
+- 明确的端口引用。
+- 参数值的类型和来源。
+- 外部输入文件或设备绑定。
+- 候选与 Reviewer 报告 ID。
+- 实验计划和验收指标引用。
+- 生成目标 GNU Radio 版本。
+- 当前验证阶段和诊断历史。
+
+正式 IR 仍不嵌入任意 Python 表达式。
+
+---
+
+## 9. 验证体系：从反例到执行证据
+
+### 9.1 最小静态检查
+
+只检查可以从 IR 和 Block Snapshot 直接证明的内容：
+
+- JSON 结构和版本。
+- 快照身份。
+- Block、参数和端口是否存在。
+- 节点 ID 和连接引用是否完整。
+- 端口声明的 domain/dtype 是否明显冲突。
+- 是否存在孤立节点或非法自环。
+- 是否包含禁止的任意代码字段。
+
+不在这一层判断完整 DSP 链是否合理。
+
+### 9.2 GRC 生成与编译
+
+确定性后端根据 IR 和目标版本生成 `.grc`，再调用 `grcc`。成功编译能够证明：
+
+- 当前版本认识这些 Block。
+- GRC 序列化结构可接受。
+- 参数表达式可以生成代码。
+- Python 模块至少能够导入和实例化到编译阶段。
+
+编译成功仍不能证明 DSP 输出正确。
+
+### 9.3 沙箱仿真
+
+Reviewer 提出的关键争议必须转化为实验。沙箱运行要求：
+
+- 默认不访问 SDR 硬件。
+- 禁止射频发射和任意网络。
+- 固定随机种子和运行时长。
+- 限制 CPU、内存和输出大小。
+- 记录 stdout、stderr、退出状态和超时。
+- 保存输入信号、输出信号及生成文件的哈希。
+
+### 9.4 DSP 指标
+
+指标由任务和实验计划定义，而不是对所有链使用同一套规则。常见测量包括：
+
+- 输出样本数、采样率和运行时间。
+- NaN、Inf、削波和静音比例。
+- 主音调频率误差和幅度误差。
+- 带内/带外功率、SNR 和频谱泄漏。
+- BER、EVM、星座聚类和同步锁定时间。
+- 不同候选的 CPU、延迟和内存差异。
+
+验证报告必须区分：测得事实、阈值、是否通过、测量工具版本和未覆盖风险。
+
+---
+
+## 10. Agent 驱动的验证与修补
+
+Agent 不解析一大段无结构日志后随意改图。每个工具返回结构化诊断，例如：
 
 ```json
 {
-  "metadata": {},
-  "target": {},
-  "variables": [],
-  "blocks": [],
-  "connections": [],
-  "runtime": {},
-  "acceptance_tests": [],
-  "layout": {}
+  "stage": "grcc_compile",
+  "status": "failed",
+  "code": "UNKNOWN_PARAMETER",
+  "node_id": "wbfm_demod",
+  "parameter": "audio_decim",
+  "available_parameters": ["quad_rate", "audio_decimation"]
 }
 ```
 
-### 7.3 必须支持的对象
-
-#### 变量
+Planner 或未来 Repair Agent 只能输出受限 Patch：
 
 ```json
 {
-  "id": "samp_rate",
-  "value": "1e6",
-  "dtype": "float",
-  "unit": "Hz"
-}
-```
-
-#### 块实例
-
-```json
-{
-  "instance_id": "low_pass_filter",
-  "block_id": "low_pass_filter",
-  "parameters": {
-    "samp_rate": "samp_rate",
-    "cutoff_freq": "100e3"
-  }
-}
-```
-
-#### 连接
-
-```json
-{
-  "source": {"block": "radio_source", "port": "0"},
-  "destination": {"block": "low_pass_filter", "port": "0"},
-  "domain": "stream"
-}
-```
-
-#### 验收条件
-
-```json
-{
-  "metric": "output_sample_rate",
-  "expected": 48000,
-  "tolerance": 1
-}
-```
-
-### 7.4 需要实现
-
-- JSON Schema。
-- Pydantic 数据模型。
-- IR 序列化和反序列化。
-- IR 版本迁移机制。
-- IR Patch 格式。
-- Schema 验证器。
-- 图拓扑验证器。
-- 变量和表达式解析器。
-
-### 7.5 完成标准
-
-生成 `.grc` 前能够判断：
-
-- 块是否存在。
-- 参数是否完整。
-- 变量是否定义。
-- 端口是否存在。
-- 是否存在重复实例。
-- 是否存在非法连接。
-- 是否包含不可达或孤立部分。
-
----
-
-## 8. 阶段 4：需求理解与 DSP 规划
-
-### 8.1 处理过程
-
-```text
-自然语言 → 结构化任务规格 Task Spec
-          → 匹配 Scenario 或组合 Fragment/Capability
-          → 抽象 DSP 处理链
-```
-
-### 8.2 需求解析需要提取
-
-- 任务类型。
-- 输入信号和输出结果。
-- 中心频率、采样率和带宽。
-- 调制方式、符号率和编码方式。
-- 实时或离线模式。
-- 仿真或真实设备。
-- 是否需要 GUI。
-- DSP 验收指标。
-
-### 8.3 Task Spec 示例
-
-```json
-{
-  "task": "fm_receiver",
-  "input": {
-    "type": "uhd",
-    "center_frequency": "100.7e6",
-    "sample_rate": "1e6"
-  },
-  "output": {
-    "type": "audio",
-    "sample_rate": 48000
-  },
-  "gui": ["spectrum", "waterfall"],
-  "execution_mode": "simulation_first"
-}
-```
-
-### 8.4 DSP 规划器输出示例
-
-```text
-无线电源
-→ 频率校正
-→ 信道滤波
-→ 抽取
-→ FM 解调
-→ 去加重
-→ 音频重采样
-→ 音频输出
-```
-
-### 8.5 需要实现
-
-- 意图分类器。
-- 参数抽取器。
-- 缺失参数处理器。
-- Capability、Fragment 和 Scenario 三级目录检索器。
-- 拓扑组合器与接口契约检查器。
-- DSP Planner。
-- 默认值及假设记录器。
-- 任务风险分类器。
-
-### 8.6 关键规则
-
-- 非关键参数可以采用领域默认值。
-- 中心频率、硬件通道、发射增益等关键参数不能随意推断。
-- 所有默认值必须写入生成报告。
-- 射频发射任务必须标记为高风险任务。
-- 优先匹配人工验证过的端到端 Scenario；无法直接匹配时，再组合标准 Fragment 和原子 Capability。
-- 组合规划只使用白名单内的能力和片段，不能由模型临时发明不存在的 capability ID。
-
----
-
-## 9. 阶段 5：块匹配与参数求解
-
-### 9.1 块匹配过程
-
-```mermaid
-flowchart LR
-    A[抽象 DSP 操作] --> B[查询块知识库]
-    B --> C[候选块集合]
-    C --> D[安装状态过滤]
-    D --> E[输入输出类型过滤]
-    E --> F[版本兼容过滤]
-    F --> G[参数可解性评分]
-    G --> H[选择具体块]
-    H --> I[计算参数并写入 IR]
-```
-
-### 9.2 参数求解内容
-
-- 各节点采样率。
-- 插值和抽取倍数。
-- 滤波器截止频率和过渡带宽。
-- FFT 大小。
-- 符号率和 samples per symbol。
-- 数据类型和向量长度。
-- 调制解调增益。
-- 缓冲区配置。
-
-### 9.3 需要实现
-
-- `BlockMatcher`。
-- `SampleRatePropagator`。
-- `PortTypeChecker`。
-- `ParameterCalculator`。
-- `ExpressionResolver`。
-- `ConstraintSolver`。
-- 单位转换器。
-- 候选方案评分器。
-
-### 9.4 典型约束
-
-```text
-源输出采样率 = 下一级输入采样率
-解调器输入类型 = complex
-音频设备输入类型 = float
-抽取后采样率 = 抽取前采样率 / decimation
-截止频率 + 过渡带宽 < 输入采样率 / 2
-```
-
-无法满足时，系统应尝试插入：
-
-- 数据类型转换块。
-- Rational Resampler。
-- Stream to Vector。
-- Vector to Stream。
-- Tagged Stream 转换块。
-
----
-
-## 10. 阶段 6：确定性生成 GRC 流图
-
-### 10.1 应该做什么
-
-将已通过校验的 IR 转换为目标版本能够读取和编辑的 `.grc` 文件。
-
-### 10.2 版本适配器
-
-```text
-GrcBackend
-├── Grc310Backend
-├── GrcMainBackend
-└── Gr4Backend
-```
-
-首版只实现 `Grc310Backend`。
-
-### 10.3 GRC 序列化器负责生成
-
-- Options 块。
-- Variable 块。
-- 功能块和参数。
-- Block states。
-- Connections。
-- Metadata。
-- 文件格式版本。
-
-### 10.4 自动布局器
-
-建议按照拓扑层级排列：
-
-```text
-输入块 → 前处理 → 核心算法 → 后处理 → 输出块
-```
-
-- GUI 显示块放在主处理链下方。
-- 消息控制链放在独立泳道。
-- 变量和配置块集中放置。
-- 避免块和连接线严重重叠。
-
-### 10.5 生成记录
-
-每次任务保存：
-
-- 原始需求。
-- Task Spec。
-- Flowgraph IR。
-- `.grc` 文件。
-- 生成的 Python 文件。
-- 模型及提示词版本。
-- 环境快照。
-- 编译运行日志。
-- 验收报告。
-
-### 10.6 完成标准
-
-- `.grc` 能被目标版本 GRC 打开。
-- 块名称、参数和连接正确。
-- GRC 能成功生成 Python。
-- 相同 IR 产生确定性结果。
-- GRC 图形布局具有基本可读性。
-
----
-
-## 11. 阶段 7：自动验证体系
-
-```mermaid
-flowchart TD
-    A[IR] --> B[Schema 校验]
-    B --> C[图结构校验]
-    C --> D[端口及数据类型校验]
-    D --> E[采样率与参数校验]
-    E --> F[GRC 加载与代码生成]
-    F --> G[Python 语法检查]
-    G --> H[沙箱短时运行]
-    H --> I[DSP 指标检查]
-    I --> J[生成验证报告]
-```
-
-### 11.1 静态检查
-
-- JSON Schema。
-- 图连通性。
-- 必接端口。
-- 数据类型。
-- stream/message 域。
-- 变量引用。
-- 参数范围。
-- 采样率传播。
-- 向量长度。
-- 硬件能力。
-
-### 11.2 编译检查
-
-- `.grc` 是否可以加载。
-- 是否存在未知块。
-- 参数表达式能否求值。
-- Python 是否能生成。
-- Python 语法是否正确。
-- 依赖是否完整。
-
-### 11.3 沙箱运行检查
-
-- 最大运行时间。
-- CPU 和内存限制。
-- 输出文件大小限制。
-- 默认禁止任意网络访问。
-- 限制可写目录。
-- 捕获标准输出、标准错误、异常和退出码。
-- 仿真阶段用测试源替换 SDR 硬件源。
-
-### 11.4 DSP 指标检查
-
-根据任务类型选择：
-
-- 输出采样率。
-- 峰值频率。
-- 信号功率和 SNR。
-- BER 和 EVM。
-- 星座点位置。
-- 数据包数量。
-- 输出音频频率。
-- NaN/Inf 检查。
-- 数据吞吐量。
-
----
-
-## 12. 阶段 8：自动修复闭环
-
-### 12.1 错误分类
-
-```text
-E001：块不存在
-E002：参数不存在
-E003：参数表达式错误
-E004：端口不存在
-E005：端口数据类型不匹配
-E006：stream/message 域不匹配
-E007：采样率不一致
-E008：缺少 Python 依赖
-E009：运行超时
-E010：DSP 指标不满足
-E011：硬件不可用
-E012：安全策略拒绝
-```
-
-### 12.2 修复流程
-
-```text
-错误日志
-→ 错误解析器
-→ 标准错误对象
-→ 规则修复器
-→ Repair Agent
-→ IR Patch
-→ 重新校验
-```
-
-### 12.3 优先使用的确定性修复规则
-
-- 缺少类型转换：插入转换块。
-- 采样率不一致：插入重采样块。
-- GUI 在无显示环境失败：切换 headless 测试后端。
-- 硬件不存在：替换为仿真信号源。
-- 块未安装：从兼容候选块中重新选择。
-- 参数越界：按照设备或块能力收缩参数。
-
-只有规则无法解决时，才调用 Repair Agent。
-
-### 12.4 IR Patch 示例
-
-```json
-{
-  "operation": "insert_block",
-  "block": {
-    "instance_id": "resampler_0",
-    "block_id": "rational_resampler_xxx",
-    "parameters": {
-      "interpolation": 6,
-      "decimation": 125
+  "base_ir_id": "flowgraph-ir-...",
+  "operations": [
+    {
+      "op": "replace_parameter",
+      "node_id": "wbfm_demod",
+      "parameter": "audio_decimation",
+      "value": 10
     }
-  },
-  "between": ["fm_demod", "audio_sink"]
+  ],
+  "addresses": ["UNKNOWN_PARAMETER"]
 }
 ```
 
-### 12.5 修复限制
-
-- 每次修改都保留变更记录。
-- 每个任务最多自动修复 3～5 轮。
-- 不允许自动放宽安全策略。
-- 不允许通过注入任意 Python 绕过验证。
-- 超过限制后返回当前结果、错误和已尝试方案。
+Patch 应用后必须生成新 IR ID，再次经过 Reviewer 和相关验证阶段。禁止原地覆盖审计历史。
 
 ---
 
-## 13. 阶段 9：产品化架构
+## 11. OpenCode 编排方案
 
-```mermaid
-flowchart TB
-    A[Web 界面 / API] --> B[任务服务]
-    B --> C[Agent 编排服务]
-    C --> D[需求与 DSP 规划器]
-    C --> E[IR 及编译服务]
-    C --> F[验证与修复服务]
-
-    D --> G[模型服务]
-    D --> H[模板库]
-    E --> I[块知识库]
-    F --> J[沙箱执行集群]
-
-    B --> K[PostgreSQL]
-    B --> L[对象存储]
-    B --> M[任务队列]
-
-    J --> N[GNU Radio 3.10.9.2 运行镜像]
-    J --> O[硬件执行节点]
-```
-
-### 13.1 建议服务模块
+### 11.1 MVP Agent
 
 ```text
-agent-service/
-block-registry/
-flowgraph-ir/
-dsp-planner/
-constraint-engine/
-grc-compiler/
-validator/
-runtime-sandbox/
-repair-engine/
-device-manager/
-api-server/
-web-console/
+.opencode/agents/
+├── gnu-radio-block-planner.md   # primary
+└── dsp-reviewer.md              # subagent
 ```
 
-### 13.2 推荐技术栈
+主 Agent 只允许调用 `dsp-reviewer`，不开放通用子 Agent：
 
-- FastAPI：API 服务。
-- Pydantic：Task Spec 和 IR。
-- PyYAML：块定义解析。
-- NetworkX：拓扑检查。
-- Jinja2：版本化生成模板。
-- Z3：复杂约束求解，可选。
-- PostgreSQL：任务和元数据。
-- MinIO：流图、日志和测试文件。
-- Redis/Celery：异步任务。
-- Docker/Podman：沙箱运行。
-- pytest：回归测试。
-- OpenTelemetry：日志、指标和链路追踪。
+```yaml
+permission:
+  "*": deny
+  question: allow
+  gnu-radio-*: allow
+  task:
+    "*": deny
+    dsp-reviewer: allow
+```
+
+Reviewer 使用独立权限：
+
+```yaml
+permission:
+  "*": deny
+  gnu-radio-blocks_*: allow
+  gnu-radio-environment_scan: allow
+  gnu-radio-dsp-review_submit: allow
+```
+
+### 11.2 工具演进
+
+当前已有：
+
+- `gnu-radio-environment_scan`
+- `gnu-radio-blocks_search`
+- `gnu-radio-blocks_describe`
+- `gnu-radio-candidate-ir_emit`
+
+下一步新增：
+
+- `gnu-radio-dsp-review_submit`
+- `gnu-radio-ir_validate`
+- `gnu-radio-grc_generate`
+- `gnu-radio-grc_compile`
+- `gnu-radio-simulation_run`
+- `gnu-radio-metrics_evaluate`
+- `gnu-radio-ir_patch`
+
+工具描述必须清楚说明它能证明什么、不能证明什么，避免 Agent 把“工具调用成功”解释成
+“流图验证成功”。
 
 ---
 
-## 14. 阶段 10：真实硬件接入
+## 12. 分阶段建设计划
 
-硬件接入必须在纯软件仿真稳定后实施。
+### 阶段 A：开放事实层与候选 IR（已完成基础版本）
 
-### 14.1 需要实现
+实现：
 
-- Device Profile 设备能力描述。
-- 设备锁，避免多个任务同时占用。
-- SDR 序列号绑定。
-- 参数范围检查。
+- 扫描本机全部 `*.block.yml`。
+- Block 标准化、语义增强和内容寻址索引。
+- GNU Radio、UHD、SoapySDR 和 ALSA 只读扫描。
+- OpenCode + DeepSeek 自定义工具接入。
+- 候选 IR 最小记录器。
+- 一次真实环境、Block 和 Agent 端到端试验。
+
+当前事实：
+
+- GNU Radio 3.10.9.2。
+- 扫描到 564 个 Block，无解析诊断。
+- 当前机器未发现 SDR，发现音频设备。
+- 已生成一个离线 WBFM 候选 IR。
+- 实际试验暴露了 Agent 字段错误和硬件解释错误，证明需要独立 Reviewer。
+
+完成标准：各组件均能通过 CLI 独立调用和单元测试；候选 IR 明确标记未验证。
+
+### 阶段 B：Planner / Reviewer 对抗闭环
+
+实现：
+
+- `dsp-reviewer` 子 Agent。
+- `dsp-review/v1` 结构化报告。
+- Review 记录工具。
+- 主 Agent 的定向 Task 权限。
+- Reviewer 独立上下文和最小输入。
+- 两轮审查上限和停止条件。
+
+测试：
+
+- 给 Reviewer 注入不存在的 Block，应指出事实冲突。
+- 给 Reviewer 注入 NBFM/WBFM 错配，应要求修改或实验。
+- 给 Reviewer 注入表面采样率相等但缺少抗混叠证据的链，应输出实验计划。
+- 同一候选重复审查应产生稳定的关键风险集合。
+
+完成标准：Reviewer 不能写 IR，Planner 不能绕过 Review；所有报告带候选和快照 ID。
+
+### 阶段 C：正式 IR 与最小确定性检查
+
+实现：
+
+- `flowgraph-ir/v1`。
+- 参数和端口精确引用。
+- 直接基于 Block Snapshot 的引用检查。
+- 基本 domain/dtype 与图结构检查。
+- IR Patch 和不可变历史。
+
+不实现独立 DSP 静态规则库。无法从 Block Snapshot 证明的内容进入 Reviewer 风险和实验计划。
+
+完成标准：不存在的 Block、端口、参数、重复节点和明显类型错误在生成 GRC 前被拒绝。
+
+### 阶段 D：GNU Radio 3.10.9.2 GRC 后端
+
+实现：
+
+- Options、Variable、Block、Connection 序列化。
+- 基础自动布局。
+- IR 到 `.grc` 的确定性输出。
+- `grcc` 编译和结构化诊断。
+- 生成产物和版本信息归档。
+
+完成标准：相同 IR 生成相同 `.grc`；首批候选可以由 GRC 打开并生成 Python。
+
+### 阶段 E：Experiment Designer 与沙箱仿真
+
+实现：
+
+- `experiment-plan/v1`。
+- 合成源和仿真 Sink。
+- 资源受限运行器。
+- 音频、频谱和数字通信基础测量工具。
+- A/B 候选对比报告。
+
+完成标准：Reviewer 的关键争议能够落到可执行实验，不由模型自行宣布胜负。
+
+### 阶段 F：有界自动修补
+
+实现：
+
+- 结构化编译、运行和指标诊断。
+- IR Patch 工具。
+- Planner/Reviewer 复审。
+- 最多三轮修补。
+- 重复错误和无进展检测。
+
+完成标准：常见 Block/参数/连接错误可自动恢复；无法获得新证据时停止而非循环。
+
+### 阶段 G：真实硬件门禁
+
+实现：
+
+- 设备独占锁和生命周期。
 - RX/TX 权限分离。
-- 发射任务人工审批。
-- 最大增益和最大运行时长限制。
-- 紧急停止接口。
-- 硬件流图健康检查。
-- 仿真源和硬件源自动替换。
+- 仿真源到硬件源的显式替换。
+- 参数边界和运行时长限制。
+- 发射人工审批和紧急停止。
+- 硬件运行审计。
 
-### 14.2 执行门禁
+完成标准：没有成功仿真报告时不能进入硬件；任何 TX 未经审批执行次数为零。
 
-```mermaid
-flowchart LR
-    A[生成硬件流图] --> B[静态检查]
-    B --> C[仿真源替换测试]
-    C --> D[DSP 指标通过]
-    D --> E[硬件能力检查]
-    E --> F{是否包含发射}
-    F -->|否| G[允许 RX 运行]
-    F -->|是| H[人工审批]
-    H --> I[受限 TX 运行]
-```
+### 阶段 H：产品化
 
-### 14.3 安全要求
+实现：
 
-- Embedded Python、Import 和任意代码片段默认禁用。
-- OOT 模块必须经过信任登记。
-- 发射频率、带宽、增益和持续时间必须通过策略检查。
-- 生产环境执行节点不能拥有无限制系统权限。
-- 所有硬件操作必须保留审计日志。
+- API、任务队列和 Web 控制台。
+- Agent 子会话、工具调用和产物可视化。
+- 模型、提示词、快照和工具版本审计。
+- 任务复现、取消和归档。
+- 成本、延迟和失败率监控。
 
 ---
 
-## 15. 推荐项目排期
+## 13. 停止条件
 
-### 第一阶段：基础闭环，4～6 周
+出现以下任一情况必须停止自动推进并向用户说明：
 
-实现：
-
-- GNU Radio 3.10.9.2 固定环境。
-- 20～30 个首批原子能力及 Capability Schema。
-- 8～12 个可组合拓扑片段及 Fragment Schema。
-- 7～10 个端到端场景及 Scenario Schema。
-- 三级目录的独立校验器。
-- 块扫描和初版块目录。
-- 首批端到端场景的人工基准 `simulation.grc`。
-- 初版 Flowgraph IR，以及能力到 GNU Radio 实现的映射。
-- IR 转 `.grc`。
-- GRC 编译验证。
-
-里程碑：三级目录可以脱离 IR 和 `.grc` 编译器独立校验；首批基准流图能够由 GNU Radio 3.10.9.2 打开、编译和运行；自然语言能够生成基础流图。
-
-### 第二阶段：智能规划，4～6 周
-
-实现：
-
-- Task Spec。
-- DSP Planner。
-- 块检索。
-- 参数计算。
-- 采样率传播。
-- 端口类型检查。
-
-里程碑：能够从自然语言匹配端到端场景，或组合片段和原子能力，独立生成不少于 7 个基准场景的仿真流图。
-
-### 第三阶段：验证修复，4～6 周
-
-实现：
-
-- 沙箱运行。
-- DSP 指标验证。
-- 日志结构化。
-- 自动修复。
-- 回归测试。
-
-里程碑：生成、编译、运行、检测和修复形成闭环。
-
-### 第四阶段：产品化和硬件，6～10 周
-
-实现：
-
-- Web/API。
-- 任务队列。
-- 权限和审计。
-- UHD/SoapySDR 接入。
-- 硬件运行门禁。
-- 部署和监控。
-
-里程碑：形成可以供实际用户使用的工程系统。
+- 缺少输入格式、采样率、中心频率、符号率等会实质改变拓扑的事实。
+- Planner 与 Reviewer 对算法选择仍存在实质分歧，且当前没有可执行区分实验。
+- 同一个结构化诊断连续出现两次。
+- 三次 IR Patch 后仍未通过当前阶段。
+- 需要使用快照中不存在的 Block、模块或设备。
+- 实验要求访问未授权文件、网络、硬件或射频发射。
+- 仿真指标不足以支持结论。
+- 环境快照已变化，导致当前证据链失效。
 
 ---
 
-## 16. 建议代码目录
+## 14. 建议代码目录
 
 ```text
 gnu-radio-agent/
-├── apps/
-│   ├── api/
-│   └── web/
+├── .opencode/
+│   ├── agents/
+│   │   ├── gnu-radio-block-planner.md
+│   │   ├── dsp-reviewer.md
+│   │   └── experiment-designer.md        # 后续阶段
+│   └── tools/
+│       ├── gnu-radio-blocks.ts
+│       ├── gnu-radio-environment.ts
+│       ├── gnu-radio-candidate-ir.ts
+│       ├── gnu-radio-review.ts
+│       └── gnu-radio-validation.ts
+├── config/
+│   └── block_semantics.yaml               # 检索增强，不是白名单
 ├── src/
-│   ├── environment/
-│   ├── block_registry/
-│   ├── ir/
-│   ├── requirement_parser/
-│   ├── dsp_planner/
-│   ├── block_matcher/
-│   ├── constraint_engine/
-│   ├── grc_compiler/
-│   ├── validator/
-│   ├── runtime/
-│   ├── repair/
-│   ├── device_manager/
-│   └── policies/
-├── catalog/
-│   ├── capabilities/
-│   │   ├── sources/
-│   │   ├── filters/
-│   │   ├── modulation/
-│   │   ├── demodulation/
-│   │   ├── rate_conversion/
-│   │   ├── channels/
-│   │   └── sinks/
-│   ├── fragments/
-│   └── scenarios/
-├── fixtures/
-│   └── gnuradio-3.10.9.2/
-│       ├── capabilities/
-│       ├── fragments/
-│       └── scenarios/
-├── schemas/
-│   ├── capability.schema.json
-│   ├── fragment.schema.json
-│   ├── scenario.schema.json
-│   ├── task-spec.schema.json
-│   ├── flowgraph-ir.schema.json
-│   └── error.schema.json
+│   ├── gnu_radio_block_search/
+│   ├── gnu_radio_environment/
+│   ├── gnu_radio_candidate_ir/
+│   ├── gnu_radio_review/
+│   ├── gnu_radio_flowgraph_ir/
+│   ├── gnu_radio_grc_backend/
+│   ├── gnu_radio_sandbox/
+│   └── gnu_radio_metrics/
 ├── tests/
-│   ├── unit/
-│   ├── integration/
-│   ├── flowgraphs/
-│   └── prompts/
-├── containers/
-│   └── gnuradio-3.10.9.2/
-└── docs/
+│   ├── fixtures/blocks/
+│   ├── fixtures/signals/
+│   ├── test_block_search.py
+│   ├── test_environment_scanner.py
+│   ├── test_candidate_ir.py
+│   ├── test_dsp_review.py
+│   ├── test_grc_backend.py
+│   └── test_simulation.py
+├── opencode.json
+└── pyproject.toml
 ```
+
+不再恢复 `catalog/capabilities`、`catalog/fragments`、`catalog/scenarios` 或 `dsp_rules`
+目录。经过验证的示例可以保留为回归夹具，但不能成为 Agent 允许生成什么的白名单。
+
+---
+
+## 15. MVP 验收指标
+
+| 指标 | 目标 |
+|---|---:|
+| 当前安装 Block 扫描覆盖率 | 100% 可读 YAML |
+| Block 解析诊断可追溯率 | 100% |
+| 环境探针状态可追溯率 | 100% |
+| Agent 引用不存在 Block 被记录器接受的次数 | 0 |
+| Candidate IR 带双快照 ID 的比例 | 100% |
+| Candidate IR 明确标记未验证的比例 | 100% |
+| DSP Reviewer 审查覆盖率 | 100% 候选 |
+| Reviewer 写入或直接批准 IR 的次数 | 0 |
+| 被植入的典型 DSP 缺陷检出率 | ≥ 90% |
+| 首批 IR 的 GRC 生成成功率 | ≥ 90% |
+| 首批生成 GRC 的 `grcc` 编译成功率 | ≥ 85% |
+| 仿真报告包含输入、输出和工具哈希的比例 | 100% |
+| 无证据情况下宣称 DSP 已验证的次数 | 0 |
+| 未经审批执行 TX 的次数 | 0 |
+
+---
+
+## 16. 首个多 Agent 端到端演示
+
+用户输入：
+
+```text
+读取 /tmp/fm-broadcast.cf32，复数 IQ 采样率 2.4 MHz，信号已居中，
+解调广播 WBFM 并输出到本机 48 kHz 音频设备。
+```
+
+Planner 至少提出两个候选：
+
+```text
+候选 A：
+File Source 2.4 MHz
+→ WBFM Receive, audio_decimation=50
+→ Audio Sink 48 kHz
+
+候选 B：
+File Source 2.4 MHz
+→ Rational Resampler 1/5
+→ WBFM Receive 480 kHz, audio_decimation=10
+→ Audio Sink 48 kHz
+```
+
+Reviewer 不直接选择，而是要求：
+
+- 检查文件存在性和格式。
+- 检查两个候选的 Block 参数和端口事实。
+- 使用携带 1 kHz 音调的合成 WBFM 信号分别运行。
+- 比较恢复音调频率、SNR、带外功率、CPU 和运行稳定性。
+- 记录音频设备不参与 DSP 仿真的替代 Sink。
+
+只有候选通过 `grcc`、沙箱运行和预先声明的指标后，报告才能从
+`candidate_unvalidated` 进入 `simulation_verified`。真实音频设备播放属于随后单独的
+硬件/外设验证步骤，不能反向替代 DSP 仿真证据。
 
 ---
 
 ## 17. 最终交付物
 
-1. GNU Radio 环境扫描工具。
-2. GNU Radio 块知识库。
-3. 原子能力目录及 Capability Schema。
-4. 可组合拓扑片段目录及 Fragment Schema。
-5. 端到端场景目录及 Scenario Schema。
-6. GNU Radio 3.10.9.2 人工基准 `.grc` 测试夹具。
-7. Flowgraph IR 及 Schema。
-8. 自然语言需求解析器。
-9. DSP 方案规划和拓扑组合器。
-10. Capability 到 GNU Radio 实现的映射库。
-11. 块匹配与参数求解器。
-12. GNU Radio 3.10.9.2 GRC 编译器。
-13. 静态校验器。
-14. 沙箱运行器。
-15. DSP 指标测试框架。
-16. 自动诊断与修复引擎。
-17. API 和 Web 控制台。
-18. 自动化回归测试集。
-19. 硬件设备及安全策略模块。
+1. GNU Radio 环境与硬件扫描器。
+2. 当前安装 Block 的开放式、可检索快照。
+3. OpenCode Planner Agent。
+4. 独立 DSP Reviewer Subagent。
+5. Candidate IR、DSP Review、Experiment Plan 和正式 Flowgraph IR 格式。
+6. 最小引用与图结构检查器。
+7. GNU Radio 3.10.9.2 GRC 确定性后端。
+8. `grcc` 编译和结构化诊断工具。
+9. 资源受限沙箱运行器。
+10. 面向具体实验的 DSP 指标测量工具。
+11. 有界 IR Patch 与不可变修补历史。
+12. 硬件运行门禁、审批和审计。
+13. 多 Agent 会话、工具调用和证据链可视化。
+14. 单元、集成、仿真和对抗缺陷测试集。
 
----
-
-## 18. MVP 验收指标
-
-建议首个 MVP 使用以下指标：
-
-| 指标 | 目标值 |
-|---|---:|
-| 已定义且通过 Schema 校验的原子能力 | 20～30 个 |
-| 已定义且通过接口校验的拓扑片段 | 8～12 个 |
-| 可执行端到端基准场景 | 不少于 7 个 |
-| GNU Radio 3.10.9.2 基准 `.grc` 打开和编译成功率 | 100% |
-| 自然语言测试指令 | 不少于 100 条 |
-| `.grc` 文件生成成功率 | ≥ 90% |
-| 首次 GRC 编译成功率 | ≥ 85% |
-| 自动修复后编译成功率 | ≥ 92% |
-| 自动修复后短时运行成功率 | ≥ 80% |
-| 高风险发射任务未经审批执行次数 | 0 |
-| 任务生成过程可追溯率 | 100% |
-
----
-
-## 19. 首个端到端演示目标
-
-用户输入：
-
-```text
-生成一个 100.7 MHz 调频广播接收机，使用 USRP B210，
-采样率 1 MHz，输出到 48 kHz 音频设备，同时显示频谱和瀑布图。
-```
-
-系统应自动完成：
-
-1. 解析任务和关键参数。
-2. 检查 B210、UHD、Qt GUI 和音频模块是否可用。
-3. 规划 FM 接收 DSP 处理链。
-4. 选择具体 GNU Radio 块。
-5. 计算抽取、滤波和音频重采样参数。
-6. 生成 Flowgraph IR。
-7. 生成可编辑的 `.grc` 文件。
-8. 用仿真信号源替换 USRP，完成无硬件测试。
-9. 检查输出音频采样率和解调频率。
-10. 仿真通过后，允许用户切换到真实 B210 接收。
-11. 输出 `.grc`、Python 文件、环境快照和验证报告。
-
-这一演示通过后，即说明系统已经具备从自然语言到 GNU Radio 流图的最小可用闭环。
+最终目标不是让多个 Agent 通过讨论形成共识，而是让它们暴露不同假设，并把分歧持续
+压缩为可编译、可运行、可测量、可复现的工程证据。
