@@ -9,7 +9,7 @@
 只读环境探测 ───────> Environment ────┘                    │
                                                  Reviewer <─┘
                                                      │
-                                      reviewer-cleared-flowgraph/v1
+                                        reviewer-clearance/v1
                                                      │
                                              后续 GRC/仿真阶段
 ```
@@ -39,13 +39,14 @@ PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search describe analog_wfm_rc
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review context
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review status
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review get
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review resolve
 ```
 
 默认权威产物为：
 
 - `.cache/gnu-radio-agent/flowgraph-ir.json`
 - `.cache/gnu-radio-agent/dsp-review.json`
-- `.cache/gnu-radio-agent/reviewer-cleared-flowgraph-ir.json`
+- `.cache/gnu-radio-agent/reviewer-clearance.json`
 
 详细组件边界见 [`docs/block-search-agent.md`](docs/block-search-agent.md)，工具到 Python
 入口以及各 JSON 产物的连接见
@@ -69,4 +70,4 @@ Agent 和系统产物的契约位于 `src/gnu_radio_artifact_schema/schemas/`：
 
 - `flowgraph-ir-v1.schema.json`：Planner 直接生成的正式流图；
 - `dsp-review-v1.schema.json`：Reviewer 咨询性审查；
-- `reviewer-cleared-flowgraph-v1.schema.json`：系统生成的精确仿真交接产物。
+- `reviewer-clearance-v1.schema.json`：系统生成的薄许可清单，只引用精确 IR 和 Review。

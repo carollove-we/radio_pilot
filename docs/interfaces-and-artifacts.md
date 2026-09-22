@@ -1,7 +1,7 @@
 # OpenCode 工具、Python 接口与 Agent 产物连接
 
 本文描述当前 `experiment/block-search-agent` 分支的实际接口连接。权威链路是
-`flowgraph-ir/v1 → dsp-review/v1 → reviewer-cleared-flowgraph/v1`；旧 Candidate 文件只
+`flowgraph-ir/v1 → dsp-review/v1 → reviewer-clearance/v1 → resolved flowgraph-ir/v1`；旧 Candidate 文件只
 是迁移前的缓存，不再参与运行。
 
 ## 1. OpenCode 工具名如何产生
@@ -58,6 +58,7 @@ src/gnu_radio_flowgraph_ir/__main__.py
 | `gnu-radio-dsp-review_status` | 同文件的 `status` | `python -m gnu_radio_review status` | 同上 | 返回是否需要审查及已有 Review receipt |
 | `gnu-radio-dsp-review_submit` | 同文件的 `submit` | `python -m gnu_radio_review submit` | Reviewer document、当前 IR、两个快照 | 写 Review；`plausible` 时同时写 Clearance |
 | `gnu-radio-dsp-review_get` | 同文件的 `get` | `python -m gnu_radio_review get` | 当前 IR、快照、Review/ Clearance | 返回当前证据状态的权威 Review |
+| `gnu-radio-dsp-review_resolve` | 同文件的 `resolve` | `python -m gnu_radio_review resolve` | 薄 Clearance、两个不可变历史目录和两个快照 | 复核身份后返回获批的精确 IR，不写文件 |
 
 `pyproject.toml` 还提供 `gra-blocks`、`gra-environment`、`gra-flowgraph-ir` 和 `gra-review`
 四个安装后命令别名。OpenCode 工具不依赖这些别名是否安装，而是固定使用
@@ -79,6 +80,7 @@ sequenceDiagram
     participant FS as Flowgraph Recorder
     participant R as Reviewer Subagent
     participant RV as dsp-review tools
+    participant CR as Clearance Resolver
 
     P->>ENV: 扫描当前环境
     ENV-->>P: Environment Snapshot ID
@@ -97,11 +99,14 @@ sequenceDiagram
         R->>RV: submit(dsp-review/v1)
         RV->>RV: 绑定 flowgraph_ir_id 和 review_state_id
         opt verdict = plausible
-            RV->>RV: 生成 reviewer-cleared-flowgraph/v1
+            RV->>RV: 生成 reviewer-clearance/v1 薄许可
         end
     end
     P->>RV: get
     RV-->>P: 权威 Review + 可选 Clearance 路径
+    P->>RV: resolve
+    RV->>CR: Clearance + 内容寻址历史 + 快照
+    CR-->>P: 获批的精确 flowgraph-ir/v1
 ```
 
 若 verdict 为 `revise`，Reviewer 只提交问题和反例。Planner 读取当前 Review 后重新生成
@@ -130,12 +135,18 @@ flowchart LR
     RS --> DR[gnu-radio-agent/dsp-review.json]
     RD[Reviewer dsp-review/v1 draft] --> DR
 
-    FI --> CL[reviewer-cleared-flowgraph-ir.json]
+    FI --> CL[reviewer-clearance.json]
     DR --> CL
 
     FI --> FH[flowgraphs/flowgraph-ir-ID.json]
     DR --> RH[reviews/dsp-review-ID.json]
     CL --> CH[clearances/review-clearance-ID.json]
+    CL -. flowgraph_ir_id .-> FH
+    CL -. review_id .-> RH
+    FH --> RR[ReviewerClearanceResolver]
+    RH --> RR
+    CL --> RR
+    RR --> RI[resolved flowgraph-ir/v1]
 ```
 
 内容 ID 不包含系统后来附加的 `artifact` 字段。这样可以校验记录后的文件是否被修改，
@@ -178,7 +189,7 @@ Flowgraph IR 的内容寻址版本历史。每次成功 emit 都写一份；切�
 Review 的内容寻址历史。`dsp-review.json` 是“最新指针”，该目录保存可重放版本。旧版本
 可能属于旧 Flowgraph 或旧快照，不能仅因为文件存在就作为当前结论。
 
-### `reviewer-cleared-flowgraph-ir.json`
+### `reviewer-clearance.json`
 
 当前 Reviewer 许可交接文件，只在 Review 满足以下条件时由确定性程序生成：
 
@@ -187,8 +198,14 @@ Review 的内容寻址历史。`dsp-review.json` 是“最新指针”，该目�
 - `questions` 为空；
 - Review ID、Review State、Flowgraph IR 和快照身份一致。
 
-它嵌入 Reviewer 实际看到的完整 `flowgraph_ir`，状态为
-`reviewer_cleared_for_simulation`。该文件不是编译或仿真通过证明。
+它是 `reviewer-clearance/v1` 薄许可，不嵌入 `flowgraph_ir`，只保存
+`flowgraph_ir_id`、`review_id`、`review_state_id`、两个 Snapshot ID 以及许可状态。
+`ReviewerClearanceResolver` 以这些 ID 精确读取 `flowgraphs/` 与 `reviews/` 中的历史文件，
+重新检查 Schema、内容 ID、Review verdict、Review State、Snapshot 和引用，然后返回 IR。
+任何后续受门禁的 GRC 入口都应先调用 Resolver；转换器自身只接收 Resolver 返回的正式
+IR。若迁移或缓存清理后存在匹配的 `plausible` Review、但当前薄许可缺失，`get` 会调用
+同一 `ReviewerClearanceRecorder` 补发许可；这不会重新调用 Agent、改变 Review 或修改
+IR。该文件不是编译或仿真通过证明。
 
 ### `clearances/review-clearance-<id>.json`
 
@@ -204,12 +221,13 @@ Clearance 的内容寻址历史，与当前 Clearance 内容相同但文件名�
 | `candidate-ir.json` | 迁移前 `gnu-radio-candidate-ir/v0` 的当前指针 | 否 |
 | `candidates/candidate-ir-*.json` | 迁移前 Candidate 历史 | 否 |
 | `reviewer-cleared-candidate-ir.json` | 迁移前 Candidate Clearance | 否 |
+| `reviewer-cleared-flowgraph-ir.json` | 曾经嵌入完整 IR 的旧 Clearance | 否 |
 | 带 `candidate_ir_id` 的旧 `reviews/dsp-review-*.json` | 迁移前 Reviewer 历史 | 不会匹配现行 Review State |
 | 旧 Schema 的 `clearances/review-clearance-*.json` | 迁移前 Clearance 历史 | 不会成为现行当前 Clearance |
 | `flowgraph-ir.local-validation.json` | 本次真实 Agent 测试前保留的人工本地验证备份 | 否 |
 | `flowgraphs/flowgraph-ir-61f4aadf30fb6b50.json` | 人工构造并通过确定性检查的本地样例 | 只作为历史文件存在 |
 
-现行真实 DeepSeek 测试对应：
+薄许可改造前的真实 DeepSeek 测试对应：
 
 ```text
 flowgraphs/flowgraph-ir-5ebaed2cea703276.json
@@ -226,8 +244,7 @@ clearances/review-clearance-80c0d44562ac64de.json
 Agent 自己提供系统拥有的 `artifact`、`ir_id`、`review_id` 或 `review_state_id`。Recorder
 验证草稿后再增加这些字段。
 
-`reviewer-cleared-flowgraph-v1.schema.json` 约束的是系统生成的完整 Clearance，因为
-Clearance 不是 Agent 草稿。
+`reviewer-clearance-v1.schema.json` 约束系统生成的薄 Clearance；它不允许嵌入 IR。
 
 对应关系：
 
@@ -235,4 +252,7 @@ Clearance 不是 Agent 草稿。
 |---|---|---|---|
 | Planner | `flowgraph-ir-v1.schema.json` | `FlowgraphIrRecorder` | `flowgraph-ir.json` |
 | Reviewer | `dsp-review-v1.schema.json` | `DspReviewRecorder` | `dsp-review.json` |
-| 系统 | `reviewer-cleared-flowgraph-v1.schema.json` | `ReviewerClearanceRecorder` | `reviewer-cleared-flowgraph-ir.json` |
+| 系统 | `reviewer-clearance-v1.schema.json` | `ReviewerClearanceRecorder` | `reviewer-clearance.json` |
+
+`ReviewerClearanceResolver` 没有 Agent 草稿 Schema，也不会生成新的语义产物。它把薄许可
+视为授权索引，从不可变历史解析已有 IR；解析失败即拒绝进入后续阶段。

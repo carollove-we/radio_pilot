@@ -6,18 +6,22 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from gnu_radio_artifact_schema import validate_clearance_artifact
+
 from .context import ReviewContextBuilder
 from .clearance import ReviewerClearanceRecorder
 from .recorder import DspReviewRecorder
+from .resolver import ReviewerClearanceResolver
 from .store import ReviewArtifactStore
 
 
 DEFAULT_FLOWGRAPH = Path(".cache/gnu-radio-agent/flowgraph-ir.json")
 DEFAULT_INDEX = Path(".cache/gnu-radio-blocks/index.json")
 DEFAULT_ENVIRONMENT = Path(".cache/gnu-radio-environment/snapshot.json")
+DEFAULT_FLOWGRAPH_HISTORY = Path(".cache/gnu-radio-agent/flowgraphs")
 DEFAULT_OUTPUT = Path(".cache/gnu-radio-agent/dsp-review.json")
 DEFAULT_HISTORY = Path(".cache/gnu-radio-agent/reviews")
-DEFAULT_CLEARANCE = Path(".cache/gnu-radio-agent/reviewer-cleared-flowgraph-ir.json")
+DEFAULT_CLEARANCE = Path(".cache/gnu-radio-agent/reviewer-clearance.json")
 DEFAULT_CLEARANCE_HISTORY = Path(".cache/gnu-radio-agent/clearances")
 
 
@@ -57,6 +61,18 @@ def _parser() -> argparse.ArgumentParser:
     _add_evidence_arguments(submit)
     _add_storage_arguments(submit)
     submit.add_argument("--document", required=True, help="dsp-review/v1 JSON object")
+
+    resolve = commands.add_parser(
+        "resolve",
+        help="resolve a clearance through immutable history to its exact flowgraph IR",
+    )
+    resolve.add_argument("--clearance", type=Path, default=DEFAULT_CLEARANCE)
+    resolve.add_argument(
+        "--flowgraph-history-dir", type=Path, default=DEFAULT_FLOWGRAPH_HISTORY
+    )
+    resolve.add_argument("--review-history-dir", type=Path, default=DEFAULT_HISTORY)
+    resolve.add_argument("--index", type=Path, default=DEFAULT_INDEX)
+    resolve.add_argument("--environment", type=Path, default=DEFAULT_ENVIRONMENT)
     return parser
 
 
@@ -97,20 +113,59 @@ def _clearance_path(args: argparse.Namespace, review: dict[str, Any]) -> str | N
     if review.get("verdict") != "plausible" or not args.clearance_output.exists():
         return None
     clearance = _read(args.clearance_output)
+    validate_clearance_artifact(clearance)
+    if clearance.get("artifact", {}).get(
+        "clearance_id"
+    ) != ReviewerClearanceRecorder.content_id(clearance):
+        return None
     if (
         clearance.get("flowgraph_ir_id") == review.get("flowgraph_ir_id")
         and clearance.get("review_id") == review.get("artifact", {}).get("review_id")
+        and clearance.get("review_state_id") == review.get("review_state_id")
     ):
         return str(args.clearance_output)
     return None
 
 
+def _ensure_clearance(
+    args: argparse.Namespace,
+    flowgraph: dict[str, Any],
+    review: dict[str, Any],
+    index: dict[str, Any],
+    environment: dict[str, Any],
+) -> str | None:
+    existing = _clearance_path(args, review)
+    if existing is not None or review.get("verdict") != "plausible":
+        return existing
+    clearance = ReviewerClearanceRecorder().record(
+        flowgraph, review, index, environment
+    )
+    path, _history_path = _write_clearance(
+        clearance,
+        args.clearance_output,
+        args.clearance_history_dir,
+    )
+    return str(path)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        flowgraph = _read(args.flowgraph)
         index = _read(args.index)
         environment = _read(args.environment)
+        if args.command == "resolve":
+            result = ReviewerClearanceResolver().resolve_from_history(
+                _read(args.clearance),
+                args.flowgraph_history_dir,
+                args.review_history_dir,
+                index,
+                environment,
+            )
+            json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
+            sys.stdout.write("\n")
+            return 0
+
+        flowgraph = _read(args.flowgraph)
         context = ReviewContextBuilder().build(flowgraph, index, environment)
         store = ReviewArtifactStore(args.output, args.history_dir)
         existing = store.find_for_state(
@@ -141,14 +196,18 @@ def main(argv: list[str] | None = None) -> int:
             result = {
                 **review,
                 "output": str(path),
-                "clearance_output": _clearance_path(args, review),
+                "clearance_output": _ensure_clearance(
+                    args, flowgraph, review, index, environment
+                ),
             }
         elif existing is not None:
             review, path = existing
             result = {
                 **review,
                 "output": str(path),
-                "clearance_output": _clearance_path(args, review),
+                "clearance_output": _ensure_clearance(
+                    args, flowgraph, review, index, environment
+                ),
                 "reused": True,
             }
         else:

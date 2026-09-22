@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from gnu_radio_review import (
     ReviewArtifactStore,
     ReviewContextBuilder,
     ReviewerClearanceRecorder,
+    ReviewerClearanceResolver,
 )
 
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
@@ -141,9 +143,67 @@ class DspReviewRecorderTests(unittest.TestCase):
             clock=lambda: datetime(2026, 9, 21, tzinfo=timezone.utc)
         ).record(self.flowgraph, review, BLOCK_INDEX, ENVIRONMENT)
 
+        self.assertEqual("reviewer-clearance/v1", clearance["schema_version"])
         self.assertEqual("reviewer_cleared_for_simulation", clearance["artifact"]["status"])
-        self.assertEqual(self.flowgraph, clearance["flowgraph_ir"])
+        self.assertEqual(self.flowgraph["artifact"]["ir_id"], clearance["flowgraph_ir_id"])
+        self.assertNotIn("flowgraph_ir", clearance)
         self.assertIn("simulation_metrics", clearance["artifact"]["not_checked"])
+
+    def test_clearance_resolves_exact_ir_from_immutable_history(self):
+        report = review_document(self.flowgraph["artifact"]["ir_id"])
+        report["verdict"] = "plausible"
+        review = self.recorder.record(report, self.flowgraph, BLOCK_INDEX, ENVIRONMENT)
+        clearance = ReviewerClearanceRecorder().record(
+            self.flowgraph, review, BLOCK_INDEX, ENVIRONMENT
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            flowgraphs = root / "flowgraphs"
+            reviews = root / "reviews"
+            flowgraphs.mkdir()
+            reviews.mkdir()
+            (flowgraphs / f"{clearance['flowgraph_ir_id']}.json").write_text(
+                json.dumps(self.flowgraph), encoding="utf-8"
+            )
+            (reviews / f"{clearance['review_id']}.json").write_text(
+                json.dumps(review), encoding="utf-8"
+            )
+            resolved = ReviewerClearanceResolver().resolve_from_history(
+                clearance, flowgraphs, reviews, BLOCK_INDEX, ENVIRONMENT
+            )
+
+        self.assertEqual(self.flowgraph, resolved)
+
+    def test_clearance_resolver_rejects_substituted_ir(self):
+        report = review_document(self.flowgraph["artifact"]["ir_id"])
+        report["verdict"] = "plausible"
+        review = self.recorder.record(report, self.flowgraph, BLOCK_INDEX, ENVIRONMENT)
+        clearance = ReviewerClearanceRecorder().record(
+            self.flowgraph, review, BLOCK_INDEX, ENVIRONMENT
+        )
+        substituted = copy.deepcopy(self.flowgraph)
+        substituted["assumptions"] = ["substituted after clearance"]
+
+        with self.assertRaisesRegex(ValueError, "content does not match its ir_id"):
+            ReviewerClearanceResolver().resolve(
+                clearance, substituted, review, BLOCK_INDEX, ENVIRONMENT
+            )
+
+    def test_clearance_resolver_rejects_substituted_review(self):
+        report = review_document(self.flowgraph["artifact"]["ir_id"])
+        report["verdict"] = "plausible"
+        review = self.recorder.record(report, self.flowgraph, BLOCK_INDEX, ENVIRONMENT)
+        clearance = ReviewerClearanceRecorder().record(
+            self.flowgraph, review, BLOCK_INDEX, ENVIRONMENT
+        )
+        substituted = copy.deepcopy(review)
+        substituted["summary"] = "substituted after clearance"
+
+        with self.assertRaisesRegex(ValueError, "content does not match its review_id"):
+            ReviewerClearanceResolver().resolve(
+                clearance, self.flowgraph, substituted, BLOCK_INDEX, ENVIRONMENT
+            )
 
 
 class ReviewArtifactStoreTests(unittest.TestCase):

@@ -27,7 +27,7 @@ FLOWGRAPH_SCHEMA_VERSION = _schema("flowgraph-ir-v1.schema.json")["properties"][
 REVIEW_SCHEMA_VERSION = _schema("dsp-review-v1.schema.json")["properties"]["schema_version"][
     "const"
 ]
-CLEARANCE_SCHEMA_VERSION = _schema("reviewer-cleared-flowgraph-v1.schema.json")["properties"][
+CLEARANCE_SCHEMA_VERSION = _schema("reviewer-clearance-v1.schema.json")["properties"][
     "schema_version"
 ]["const"]
 
@@ -55,6 +55,6 @@ def validate_review_draft(document: Any) -> None:
 def validate_clearance_artifact(document: Any) -> None:
     _validate(
         document,
-        "reviewer-cleared-flowgraph-v1.schema.json",
+        "reviewer-clearance-v1.schema.json",
         "reviewer clearance",
     )

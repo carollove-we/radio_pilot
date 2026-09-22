@@ -19,7 +19,8 @@ Block 目录取得事实，并直接设计 `flowgraph-ir/v1`；程序不会把�
 | `ReviewContextBuilder` | 当前 IR 和快照 | 冻结的最小审查上下文 | 内容身份和陈旧快照测试 |
 | `DspReviewRecorder` | Reviewer JSON、冻结证据 | `advisory_unvalidated` 报告 | Schema 和身份测试 |
 | `ReviewArtifactStore` | Flowgraph 与证据状态 | 已有 Review 或需送审 | 状态复用测试 |
-| `ReviewerClearanceRecorder` | `plausible` Review 与精确 IR | 仿真交接产物 | Review/IR 身份测试 |
+| `ReviewerClearanceRecorder` | `plausible` Review 与精确 IR | 只含内容 ID 的薄许可 | Review/IR 身份测试 |
+| `ReviewerClearanceResolver` | 薄许可、不可变历史和两个快照 | 被许可的精确 IR | 替换、篡改和陈旧证据拒绝测试 |
 
 `config/block_semantics.yaml` 只增强检索，不是准入白名单；搜索分数是确定性文本匹配分数，
 不是成功概率或模型置信度。
@@ -85,11 +86,13 @@ Reviewer 通过 `gnu-radio-dsp-review_context` 得到精确 IR、其实际引用
 `plausible` 且 `contradictions`、`questions` 为空，系统才生成：
 
 ```text
-.cache/gnu-radio-agent/reviewer-cleared-flowgraph-ir.json
+.cache/gnu-radio-agent/reviewer-clearance.json
 ```
 
-该产物嵌入 Reviewer 实际许可的同一份正式 IR，状态为
-`reviewer_cleared_for_simulation`。它仍未经过 GRC 生成、编译或仿真。
+该产物不复制 IR，只记录 `flowgraph_ir_id`、`review_id`、`review_state_id` 和两个快照 ID，
+状态为 `reviewer_cleared_for_simulation`。`ReviewerClearanceResolver` 必须据此从
+`flowgraphs/` 和 `reviews/` 的内容寻址历史解析并复核精确 IR；不得改读可变的
+`flowgraph-ir.json`。许可及解析出的 IR 仍未经过 GRC 生成、编译或仿真。
 
 ## OpenCode 接口
 
@@ -99,7 +102,7 @@ Reviewer 通过 `gnu-radio-dsp-review_context` 得到精确 IR、其实际引用
 - `.opencode/tools/gnu-radio-blocks.ts`：`search`、`describe`；
 - `.opencode/tools/gnu-radio-environment.ts`：只读环境扫描；
 - `.opencode/tools/gnu-radio-flowgraph-ir.ts`：记录正式 IR；
-- `.opencode/tools/gnu-radio-dsp-review.ts`：读取审查上下文、状态和提交报告；
+- `.opencode/tools/gnu-radio-dsp-review.ts`：读取审查上下文、状态、提交报告并解析许可；
 - `.opencode/lib/json-schema.ts`：把同一份 JSON Schema 转为模型可见工具参数；
 - `.opencode/agents/gnu-radio-block-planner.md`：设计和重设计完整 IR；
 - `.opencode/agents/dsp-reviewer.md`：独立对抗审查。
@@ -107,4 +110,5 @@ Reviewer 通过 `gnu-radio-dsp-review_context` 得到精确 IR、其实际引用
 应注册的工具是：`gnu-radio-environment_scan`、`gnu-radio-blocks_search`、
 `gnu-radio-blocks_describe`、`gnu-radio-flowgraph-ir_emit`、
 `gnu-radio-dsp-review_context`、`gnu-radio-dsp-review_status`、
-`gnu-radio-dsp-review_get` 和 `gnu-radio-dsp-review_submit`。
+`gnu-radio-dsp-review_get`、`gnu-radio-dsp-review_submit` 和
+`gnu-radio-dsp-review_resolve`。

@@ -180,10 +180,11 @@ Reviewer 输出 `dsp-review/v1`，并用 `flowgraph_ir_id` 绑定精确 IR。Age
 1. Review verdict 是 `plausible`；
 2. `contradictions` 和 `questions` 都为空；
 3. Review、Flowgraph IR 和两个 Snapshot 的内容身份一致；
-4. 系统成功生成 `reviewer-cleared-flowgraph/v1`。
+4. 系统成功生成 `reviewer-clearance/v1` 薄许可。
 
-此时 Planner 最终返回 Clearance 中嵌入的精确 `flowgraph_ir`。状态仍是
-`reviewer_cleared_for_simulation`，不是 `simulation_verified`。
+此时 `ReviewerClearanceResolver` 使用许可中的内容 ID，从不可变 Flowgraph/Review 历史
+解析并复核精确 `flowgraph_ir`，Planner 最终返回 Resolver 的结果。Resolver 不读取可变的
+当前 IR 指针。状态仍是 `reviewer_cleared_for_simulation`，不是 `simulation_verified`。
 
 `revise` 时 Planner 根据报告重新设计完整 IR。`blocked` 时只询问无法由现有工具获得的
 必要事实。若 IR、用户事实和证据均未改变，则复用已有 Review，不再次调用模型。
@@ -217,7 +218,7 @@ Environment Snapshot 与 Block Snapshot 是独立接口。环境探针只读，�
 .cache/gnu-radio-agent/flowgraphs/flowgraph-ir-<id>.json
 .cache/gnu-radio-agent/dsp-review.json
 .cache/gnu-radio-agent/reviews/dsp-review-<id>.json
-.cache/gnu-radio-agent/reviewer-cleared-flowgraph-ir.json
+.cache/gnu-radio-agent/reviewer-clearance.json
 .cache/gnu-radio-agent/generated/flowgraph.grc            # 后续
 .cache/gnu-radio-agent/generated/flowgraph.py             # 后续
 .cache/gnu-radio-agent/verification-report.json           # 后续
@@ -233,6 +234,7 @@ Environment Snapshot 与 Block Snapshot 是独立接口。环境探针只读，�
 - `gnu-radio-dsp-review_status`
 - `gnu-radio-dsp-review_get`
 - `gnu-radio-dsp-review_submit`
+- `gnu-radio-dsp-review_resolve`
 
 下一阶段新增 GRC 生成、编译、沙箱运行和指标工具。工具描述必须声明它能证明和不能证明
 什么。
@@ -279,7 +281,7 @@ Environment Snapshot 与 Block Snapshot 是独立接口。环境探针只读，�
 - 目录引用、身份、血缘和不可变历史检查；
 - 独立 Reviewer 和 `dsp-review/v1`；
 - 无固定次数的完整 IR 重设计循环；
-- `reviewer-cleared-flowgraph/v1` 仿真交接产物。
+- `reviewer-clearance/v1` 薄许可与不可变历史 Resolver。
 
 完成标准：Reviewer 审查的 IR 与最终返回 IR 内容一致；不存在 Candidate 降级/升级或
 程序语义补全过程；错误 Block、参数、端口和明显类型冲突在 GRC 生成前被拒绝。

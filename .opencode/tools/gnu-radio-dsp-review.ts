@@ -48,10 +48,19 @@ export const status = tool({
 
 export const get = tool({
   description:
-    "Return the provenance-bound review for the current flowgraph state and, when plausible, the reviewer-cleared flowgraph artifact path.",
+    "Return the provenance-bound review for the current flowgraph state and, when plausible, the thin reviewer-clearance manifest path.",
   args: {},
   async execute(_args, context) {
     return runReviewTool(["get"], context.worktree)
+  },
+})
+
+export const resolve = tool({
+  description:
+    "Resolve the current thin reviewer clearance through immutable flowgraph and review history, recheck all identities, and return the exact formal flowgraph IR authorized for the next stage.",
+  args: {},
+  async execute(_args, context) {
+    return runReviewTool(["resolve"], context.worktree)
   },
 })
 

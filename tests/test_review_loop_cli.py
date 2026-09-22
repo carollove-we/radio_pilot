@@ -31,7 +31,8 @@ class ReviewLoopCliTests(unittest.TestCase):
             environment_path = root / "environment.json"
             review_path = root / "dsp-review.json"
             review_history = root / "reviews"
-            clearance_path = root / "reviewer-cleared-flowgraph-ir.json"
+            flowgraph_history = root / "flowgraphs"
+            clearance_path = root / "reviewer-clearance.json"
             clearance_history = root / "clearances"
             for path, document in (
                 (flowgraph_path, flowgraph),
@@ -39,6 +40,10 @@ class ReviewLoopCliTests(unittest.TestCase):
                 (environment_path, ENVIRONMENT),
             ):
                 path.write_text(json.dumps(document), encoding="utf-8")
+            flowgraph_history.mkdir()
+            (flowgraph_history / f"{flowgraph['artifact']['ir_id']}.json").write_text(
+                json.dumps(flowgraph), encoding="utf-8"
+            )
 
             common = [
                 "--flowgraph",
@@ -66,14 +71,44 @@ class ReviewLoopCliTests(unittest.TestCase):
                 status_code = review_main(["status", *common])
             status_result = json.loads(stdout.getvalue())
 
+            clearance_path.unlink()
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                get_code = review_main(["get", *common])
+            get_result = json.loads(stdout.getvalue())
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                resolve_code = review_main(
+                    [
+                        "resolve",
+                        "--clearance",
+                        str(clearance_path),
+                        "--flowgraph-history-dir",
+                        str(flowgraph_history),
+                        "--review-history-dir",
+                        str(review_history),
+                        "--index",
+                        str(index_path),
+                        "--environment",
+                        str(environment_path),
+                    ]
+                )
+            resolved = json.loads(stdout.getvalue())
+
             clearance = json.loads(clearance_path.read_text(encoding="utf-8"))
 
         self.assertEqual(0, submit_code)
         self.assertEqual(0, status_code)
+        self.assertEqual(0, get_code)
+        self.assertEqual(0, resolve_code)
         self.assertFalse(status_result["review_required"])
         self.assertEqual(str(clearance_path), status_result["clearance_output"])
+        self.assertEqual(str(clearance_path), get_result["clearance_output"])
         self.assertEqual("reviewer_cleared_for_simulation", clearance["artifact"]["status"])
         self.assertEqual(submit_result["artifact"]["review_id"], clearance["review_id"])
+        self.assertNotIn("flowgraph_ir", clearance)
+        self.assertEqual(flowgraph, resolved)
 
 
 if __name__ == "__main__":

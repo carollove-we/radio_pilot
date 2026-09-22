@@ -3,6 +3,7 @@
 from .context import ReviewContextBuilder
 from .clearance import ReviewerClearanceRecorder
 from .recorder import DspReviewRecorder
+from .resolver import ReviewerClearanceResolver
 from .store import ReviewArtifactStore
 
 __all__ = [
@@ -10,4 +11,5 @@ __all__ = [
     "ReviewArtifactStore",
     "ReviewContextBuilder",
     "ReviewerClearanceRecorder",
+    "ReviewerClearanceResolver",
 ]

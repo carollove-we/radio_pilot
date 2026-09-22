@@ -12,7 +12,7 @@ from .context import ReviewContextBuilder
 
 
 class ReviewerClearanceRecorder:
-    """Bind a plausible review to its exact flowgraph for simulation handoff."""
+    """Issue a thin manifest binding a plausible review to one immutable IR."""
 
     def __init__(self, clock: Callable[[], datetime] | None = None):
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -56,16 +56,9 @@ class ReviewerClearanceRecorder:
                 "status": "reviewer_cleared_for_simulation",
                 "statement": "Reviewer found no blocking counterexample; compilation and simulation have not run.",
             },
-            "flowgraph_ir": copy.deepcopy(flowgraph_ir),
         }
-        fingerprint = json.dumps(
-            clearance,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
         clearance["artifact"] = {
-            "clearance_id": f"review-clearance-{hashlib.sha256(fingerprint).hexdigest()[:16]}",
+            "clearance_id": self.content_id(clearance),
             "recorded_at": self.clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
             "status": "reviewer_cleared_for_simulation",
             "checked": [
@@ -83,6 +76,18 @@ class ReviewerClearanceRecorder:
         }
         validate_clearance_artifact(clearance)
         return clearance
+
+    @staticmethod
+    def content_id(clearance: dict[str, Any]) -> str:
+        document = copy.deepcopy(clearance)
+        document.pop("artifact", None)
+        fingerprint = json.dumps(
+            document,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return f"review-clearance-{hashlib.sha256(fingerprint).hexdigest()[:16]}"
 
     @staticmethod
     def _review_id(review: dict[str, Any]) -> str:
