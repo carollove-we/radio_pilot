@@ -19,7 +19,6 @@ class ReviewLoopCliTests(unittest.TestCase):
         report = review_document(candidate["artifact"]["ir_id"])
         report["verdict"] = "plausible"
         report["contradictions"] = []
-        report["required_experiments"] = []
         report["questions"] = []
 
         with tempfile.TemporaryDirectory() as directory:

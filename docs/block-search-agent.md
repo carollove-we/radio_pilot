@@ -85,8 +85,8 @@ Reviewer 可以重新 `describe` 候选 Block，并用 `search` 寻找实质不�
 调用候选 IR 写入工具或环境重扫工具。
 
 Reviewer 通过 `gnu-radio-dsp-review_submit` 输出 `dsp-review/v1`。结论只能是 `revise`、
-`experiment_required`、`blocked` 或 `plausible`；其中 `plausible` 也只表示尚未发现明确
-反例。接口拒绝 `confidence`、`approved` 和 `validated`，并将结果固定标记为
+`blocked` 或 `plausible`；其中 `plausible` 只表示尚未发现阻止进入必经仿真阶段的明确
+反例。接口拒绝 `confidence`、`approved`、`validated` 和额外仿真实验要求，并将结果标记为
 `advisory_unvalidated`。报告默认保存到 `.cache/gnu-radio-agent/dsp-review.json`。
 
 Planner 通过 `gnu-radio-dsp-review_status` 判断当前 Candidate/快照状态是否已审查，通过
@@ -95,7 +95,7 @@ Planner 通过 `gnu-radio-dsp-review_status` 判断当前 Candidate/快照状态
 内容会被拒绝。Candidate 与 Review 都按内容 ID 保存版本历史。
 
 循环不限制次数，但状态不变时复用原 Review。只有 `plausible` 且 `contradictions`、
-`required_experiments`、`questions` 均为空时，记录器才生成
+`questions` 均为空时，记录器才生成
 `.cache/gnu-radio-agent/reviewer-cleared-candidate-ir.json`。该产物是 Planner 最终返回的
 Reviewer 许可 IR，许可范围只到后续仿真入口。
 

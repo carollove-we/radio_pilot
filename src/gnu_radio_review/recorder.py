@@ -13,16 +13,21 @@ class DspReviewRecorder:
     """Record a review opinion without treating it as DSP validation."""
 
     SCHEMA_VERSION = "dsp-review/v1"
-    VERDICTS = {"revise", "experiment_required", "blocked", "plausible"}
+    VERDICTS = {"revise", "blocked", "plausible"}
     LIST_FIELDS = (
         "confirmed_facts",
         "contradictions",
         "risks",
         "alternatives",
-        "required_experiments",
         "questions",
     )
-    FORBIDDEN_FIELDS = {"approved", "artifact", "confidence", "validated"}
+    FORBIDDEN_FIELDS = {
+        "approved",
+        "artifact",
+        "confidence",
+        "required_experiments",
+        "validated",
+    }
 
     def __init__(self, clock: Callable[[], datetime] | None = None):
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -64,7 +69,7 @@ class DspReviewRecorder:
             if not isinstance(document.get(field), list):
                 raise ValueError(f"{field} must be an array")
         if verdict == "plausible":
-            for field in ("contradictions", "required_experiments", "questions"):
+            for field in ("contradictions", "questions"):
                 if document[field]:
                     raise ValueError(f"plausible review requires an empty {field} array")
 

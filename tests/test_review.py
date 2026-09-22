@@ -60,19 +60,12 @@ def review_document(candidate_ir_id: str) -> dict:
             "block_snapshot_id": "blocks-real",
             "environment_snapshot_id": "environment-real",
         },
-        "verdict": "experiment_required",
+        "verdict": "revise",
         "summary": "The topology needs rate and spectrum measurements.",
         "confirmed_facts": [{"claim": "Both block IDs exist", "evidence": ["blocks-real"]}],
         "contradictions": [],
         "risks": [{"code": "RATE_UNKNOWN", "claim": "Input rate is unresolved"}],
         "alternatives": [],
-        "required_experiments": [
-            {
-                "setup": "Use deterministic AM IQ",
-                "measurement": "Measure recovered tone frequency",
-                "decision_rule": "Compare it with the injected tone",
-            }
-        ],
         "questions": [],
         "review_scope": {
             "status": "advisory_unvalidated",
@@ -155,15 +148,26 @@ class DspReviewRecorderTests(unittest.TestCase):
     def test_plausible_review_must_have_no_blocking_work(self):
         report = review_document(self.candidate["artifact"]["ir_id"])
         report["verdict"] = "plausible"
+        report["contradictions"] = [{"code": "BLOCKING", "claim": "Known defect"}]
 
-        with self.assertRaisesRegex(ValueError, "required_experiments"):
+        with self.assertRaisesRegex(ValueError, "contradictions"):
+            self.recorder.record(report, self.candidate, BLOCK_INDEX, ENVIRONMENT)
+
+    def test_rejects_experiment_verdict_and_requirements(self):
+        report = review_document(self.candidate["artifact"]["ir_id"])
+        report["verdict"] = "experiment_required"
+        with self.assertRaisesRegex(ValueError, "verdict must be one of"):
+            self.recorder.record(report, self.candidate, BLOCK_INDEX, ENVIRONMENT)
+
+        report = review_document(self.candidate["artifact"]["ir_id"])
+        report["required_experiments"] = []
+        with self.assertRaisesRegex(ValueError, "forbidden fields: required_experiments"):
             self.recorder.record(report, self.candidate, BLOCK_INDEX, ENVIRONMENT)
 
     def test_plausible_review_creates_simulation_clearance(self):
         report = review_document(self.candidate["artifact"]["ir_id"])
         report["verdict"] = "plausible"
         report["risks"] = [{"code": "NON_BLOCKING", "claim": "Still needs simulation"}]
-        report["required_experiments"] = []
         review = self.recorder.record(report, self.candidate, BLOCK_INDEX, ENVIRONMENT)
 
         clearance = ReviewerClearanceRecorder(

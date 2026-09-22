@@ -14,7 +14,7 @@
 
 当前边界止于 Planner/Reviewer 候选循环。Planner 每次修订都提交完整 Candidate，记录器
 保留父 IR 和来源 Review；相同 Candidate 与快照状态不会重复送审。只有 Reviewer 返回
-`plausible` 且没有矛盾、待实验和问题时，才产生
+`plausible` 且没有矛盾和阻塞问题时，才产生
 `reviewer-cleared-candidate/v1`，明确表示可交给后续仿真而非已经验证。
 
 ## 独立接口

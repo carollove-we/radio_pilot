@@ -138,22 +138,21 @@ Reviewer 负责：
 - 分析采样率、带宽、频偏、同步、滤波和动态范围假设。
 - 寻找遗漏的前处理、后处理和测量节点。
 - 提出具有实质差异的替代拓扑。
-- 将无法静态确认的争议转化为可执行 A/B 实验。
+- 记录无法静态确认但不构成明确矛盾的风险，不额外设计仿真要求。
 - 输出结构化审查报告，但不写入或批准 IR。
 
 Reviewer 的结论只能是：
 
 - `revise`：发现明确矛盾，应先修改候选。
-- `experiment_required`：静态信息不足，需要仿真证据。
 - `blocked`：缺少用户事实、实现信息或可用 Block。
-- `plausible`：未发现明确反例，但仍未完成编译和仿真验证。
+- `plausible`：未发现阻止进入必经仿真阶段的明确反例。
 
 Reviewer 不输出伪精确置信度，也不能把 `plausible` 写成 `validated`。
 
 ### 4.3 Experiment Designer（第二阶段再引入）
 
 首个 MVP 先使用 Planner + Reviewer。只有二者闭环稳定后，才增加
-`experiment-designer`，负责把 Reviewer 的争议项变成：
+`experiment-designer`，负责根据任务与许可 IR 生成必经仿真：
 
 - 确定性合成信号。
 - 可执行的仿真 IR。
@@ -199,8 +198,8 @@ Repair Agent 只能接收结构化诊断并产生 IR Patch。首版由 Planner �
     "block_snapshot_id": "blocks-...",
     "environment_snapshot_id": "environment-..."
   },
-  "verdict": "experiment_required",
-  "summary": "尚需执行证据确认速率链和解调结果",
+  "verdict": "plausible",
+  "summary": "未发现阻止该候选进入仿真的明确反例",
   "confirmed_facts": [],
   "contradictions": [],
   "risks": [
@@ -212,7 +211,6 @@ Repair Agent 只能接收结构化诊断并产生 IR Patch。首版由 Planner �
     }
   ],
   "alternatives": [],
-  "required_experiments": [],
   "questions": [],
   "review_scope": {
     "status": "advisory_unvalidated",
@@ -233,8 +231,8 @@ Planner 生成候选
 
 循环不设置固定次数。只有 Candidate、用户事实或执行证据发生变化时才重新审查；状态
 不变时复用原 Review，不通过重复采样等待 Reviewer 改口。Reviewer 返回 `plausible` 只
-允许进入下一验证阶段，不能替代编译和仿真。Agent 之间意见不一致时，生成区分二者的
-实验；没有新候选或新证据可产生时暂停并请求用户介入。
+允许进入下一验证阶段，不能替代编译和仿真。明确矛盾要求 Planner 修订，缺少必要事实
+则暂停并请求用户介入；其余未验证风险随许可 IR 进入统一的必经仿真阶段。
 
 ---
 
@@ -367,7 +365,8 @@ Planner 修订候选时提交完整新 Candidate，并记录父 Candidate 与来
 
 ### 9.3 沙箱仿真
 
-Reviewer 提出的关键争议必须转化为实验。沙箱运行要求：
+每个 Reviewer 许可 IR 都必须进入沙箱仿真；仿真计划由任务和 IR 统一生成，不依赖
+Reviewer 额外提出实验要求。沙箱运行要求：
 
 - 默认不访问 SDR 硬件。
 - 禁止射频发射和任意网络。
@@ -531,8 +530,8 @@ permission:
 测试：
 
 - 给 Reviewer 注入不存在的 Block，应指出事实冲突。
-- 给 Reviewer 注入 NBFM/WBFM 错配，应要求修改或实验。
-- 给 Reviewer 注入表面采样率相等但缺少抗混叠证据的链，应输出实验计划。
+- 给 Reviewer 注入 NBFM/WBFM 错配，应要求修改。
+- 给 Reviewer 注入无法静态确认但没有明确矛盾的链，应记录风险而不是阻塞仿真许可。
 - 同一 Candidate 与证据状态不会被重复送审。
 
 完成标准：Reviewer 不能写 IR，Planner 不能绕过 Review；所有报告带候选和快照 ID。
@@ -547,7 +546,8 @@ permission:
 - 基本 domain/dtype 与图结构检查。
 - IR Patch 和不可变历史。
 
-不实现独立 DSP 静态规则库。无法从 Block Snapshot 证明的内容进入 Reviewer 风险和实验计划。
+不实现独立 DSP 静态规则库。无法从 Block Snapshot 证明但不构成矛盾的内容进入
+Reviewer 风险，并随许可 IR 进入必经仿真。
 
 完成标准：不存在的 Block、端口、参数、重复节点和明显类型错误在生成 GRC 前被拒绝。
 
@@ -573,7 +573,7 @@ permission:
 - 音频、频谱和数字通信基础测量工具。
 - A/B 候选对比报告。
 
-完成标准：Reviewer 的关键争议能够落到可执行实验，不由模型自行宣布胜负。
+完成标准：每个许可 IR 都进入可执行仿真，不由 Reviewer 决定是否需要仿真。
 
 ### 阶段 F：证据驱动修补
 

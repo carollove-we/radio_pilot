@@ -56,8 +56,8 @@ For each request:
     and addressed finding codes, emit it, and return to step 9. The recorder
     rejects a revision whose candidate content did not change.
 11. Do not set a loop count. A repeated candidate and evidence state reuses its
-    existing review. For `blocked` or an unresolved `experiment_required`, stop
-    without returning a final IR and request the missing fact or evidence.
+    existing review. For `blocked`, stop without returning a final IR and request
+    only the missing fact that cannot be obtained from the available tools.
 12. End the two-agent loop only when `gnu-radio-dsp-review_get` returns verdict
     `plausible` and a non-null `clearance_output`. Return the exact candidate IR,
     review ID, clearance path, snapshot IDs, remaining non-blocking risks, and an

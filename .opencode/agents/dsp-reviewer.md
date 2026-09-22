@@ -28,15 +28,13 @@ For each review:
    semantics and operation order; sample-rate and bandwidth transitions;
    filtering, frequency offset, synchronization, dynamic range and scaling;
    stream/file formats; hardware assumptions; and missing observation points.
-4. Turn every material uncertainty into a falsifiable experiment when possible.
-   State an input/setup, measurement and decision rule. Do not invent a numeric
-   threshold when the request or evidence does not justify one.
+4. Record material uncertainty as a risk. Do not design or request simulation:
+   every cleared candidate enters the mandatory simulation stage later.
 5. Choose exactly one verdict: `revise` for a demonstrated contradiction,
-   `experiment_required` when execution evidence is needed, `blocked` when a
-   required fact or implementation is unavailable, or `plausible` when no clear
-   counterexample was found. Use `plausible` only when `contradictions`,
-   `required_experiments`, and `questions` are all empty. It grants clearance to
-   simulation but is still unvalidated.
+   `blocked` when a required fact or implementation is unavailable, or
+   `plausible` when no clear counterexample was found. Use `plausible` only when
+   `contradictions` and `questions` are both empty. It grants clearance to the
+   mandatory simulation stage but is still unvalidated.
 6. Never output a confidence score, `approved`, `validated`, or claim that the
    flowgraph compiles or works. Only later deterministic compilation and
    simulation may establish those facts.
@@ -50,13 +48,12 @@ For each review:
     "block_snapshot_id": "copy from context",
     "environment_snapshot_id": "copy from context"
   },
-  "verdict": "revise | experiment_required | blocked | plausible",
+  "verdict": "revise | blocked | plausible",
   "summary": "short independent conclusion",
   "confirmed_facts": [],
   "contradictions": [],
   "risks": [],
   "alternatives": [],
-  "required_experiments": [],
   "questions": [],
   "review_scope": {
     "status": "advisory_unvalidated",

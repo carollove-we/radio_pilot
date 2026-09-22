@@ -39,7 +39,7 @@ class ReviewerClearanceRecorder:
             raise ValueError("review state does not match the current candidate evidence")
         if review.get("verdict") != "plausible":
             raise ValueError("only a plausible review can clear a candidate for simulation")
-        for field in ("contradictions", "required_experiments", "questions"):
+        for field in ("contradictions", "questions"):
             if review.get(field) != []:
                 raise ValueError(f"review clearance requires an empty {field} array")
 
