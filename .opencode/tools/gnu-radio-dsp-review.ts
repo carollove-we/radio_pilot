@@ -1,5 +1,8 @@
 import path from "node:path"
 import { tool } from "@opencode-ai/plugin"
+import reviewSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-review-v1.schema.json"
+
+import { zodFromJsonSchema } from "../lib/json-schema"
 
 async function runReviewTool(args: string[], worktree: string): Promise<string> {
   const child = Bun.spawn(
@@ -56,9 +59,9 @@ export const submit = tool({
   description:
     "Record one provenance-bound dsp-review/v1 advisory report. This does not approve the candidate or validate DSP correctness, compilation, simulation, or runtime behavior.",
   args: {
-    document_json: tool.schema.string().describe("Complete dsp-review/v1 JSON object"),
+    document: zodFromJsonSchema(reviewSchema).describe("Complete dsp-review/v1 object"),
   },
   async execute(args, context) {
-    return runReviewTool(["submit", "--document", args.document_json], context.worktree)
+    return runReviewTool(["submit", "--document", JSON.stringify(args.document)], context.worktree)
   },
 })

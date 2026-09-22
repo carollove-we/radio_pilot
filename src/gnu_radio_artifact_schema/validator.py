@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from importlib.resources import files
+from typing import Any
+
+from jsonschema import Draft202012Validator, FormatChecker
+
+
+@lru_cache(maxsize=None)
+def _schema(filename: str) -> dict[str, Any]:
+    resource = files(__package__).joinpath("schemas", filename)
+    schema = json.loads(resource.read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(schema)
+    return schema
+
+
+@lru_cache(maxsize=None)
+def _validator(filename: str) -> Draft202012Validator:
+    return Draft202012Validator(_schema(filename), format_checker=FormatChecker())
+
+
+CANDIDATE_SCHEMA_VERSION = _schema("gnu-radio-candidate-ir-v0.schema.json")["properties"][
+    "schema_version"
+]["const"]
+REVIEW_SCHEMA_VERSION = _schema("dsp-review-v1.schema.json")["properties"]["schema_version"][
+    "const"
+]
+CLEARANCE_SCHEMA_VERSION = _schema("reviewer-cleared-candidate-v1.schema.json")["properties"][
+    "schema_version"
+]["const"]
+
+
+def _validate(document: Any, filename: str, label: str) -> None:
+    errors = sorted(
+        _validator(filename).iter_errors(document),
+        key=lambda error: [str(part) for part in error.absolute_path],
+    )
+    if not errors:
+        return
+    error = errors[0]
+    location = ".".join(str(part) for part in error.absolute_path) or "$"
+    raise ValueError(f"{label} schema violation at {location}: {error.message}")
+
+
+def validate_candidate_draft(document: Any) -> None:
+    _validate(document, "gnu-radio-candidate-ir-v0.schema.json", "candidate IR")
+
+
+def validate_review_draft(document: Any) -> None:
+    _validate(document, "dsp-review-v1.schema.json", "DSP review")
+
+
+def validate_clearance_artifact(document: Any) -> None:
+    _validate(
+        document,
+        "reviewer-cleared-candidate-v1.schema.json",
+        "reviewer clearance",
+    )

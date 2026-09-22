@@ -5,12 +5,13 @@ import hashlib
 import json
 from typing import Any
 
+from gnu_radio_artifact_schema import CANDIDATE_SCHEMA_VERSION
+
 
 class ReviewContextBuilder:
     """Build the reviewer's evidence bundle from recorded, current artifacts."""
 
     SCHEMA_VERSION = "dsp-review-context/v1"
-    CANDIDATE_SCHEMA_VERSION = "gnu-radio-candidate-ir/v0"
 
     def build(
         self,
@@ -20,8 +21,8 @@ class ReviewContextBuilder:
     ) -> dict[str, Any]:
         if not isinstance(candidate_ir, dict):
             raise ValueError("candidate IR must be a JSON object")
-        if candidate_ir.get("schema_version") != self.CANDIDATE_SCHEMA_VERSION:
-            raise ValueError(f"candidate schema_version must be {self.CANDIDATE_SCHEMA_VERSION}")
+        if candidate_ir.get("schema_version") != CANDIDATE_SCHEMA_VERSION:
+            raise ValueError(f"candidate schema_version must be {CANDIDATE_SCHEMA_VERSION}")
 
         artifact = candidate_ir.get("artifact")
         if not isinstance(artifact, dict):

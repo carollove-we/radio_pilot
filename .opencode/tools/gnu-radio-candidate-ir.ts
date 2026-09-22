@@ -1,13 +1,16 @@
 import path from "node:path"
 import { tool } from "@opencode-ai/plugin"
+import candidateSchema from "../../src/gnu_radio_artifact_schema/schemas/gnu-radio-candidate-ir-v0.schema.json"
+
+import { zodFromJsonSchema } from "../lib/json-schema"
 
 export const emit = tool({
   description:
     "Record a candidate GNU Radio flowgraph IR after block search and environment scan. This checks snapshot identity and block existence only; it deliberately does not validate ports, rates, parameters, connectivity, or runtime safety.",
   args: {
-    document_json: tool.schema
-      .string()
-      .describe("Complete JSON object using schema_version gnu-radio-candidate-ir/v0"),
+    document: zodFromJsonSchema(candidateSchema).describe(
+      "Complete candidate object using schema_version gnu-radio-candidate-ir/v0",
+    ),
   },
   async execute(args, context) {
     const child = Bun.spawn(
@@ -16,7 +19,7 @@ export const emit = tool({
         "-m",
         "gnu_radio_candidate_ir",
         "--document",
-        args.document_json,
+        JSON.stringify(args.document),
       ],
       {
         cwd: context.worktree,

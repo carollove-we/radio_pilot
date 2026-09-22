@@ -6,11 +6,11 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from gnu_radio_artifact_schema import validate_candidate_draft
+
 
 class CandidateIrRecorder:
     """Bind agent output to real snapshots without validating flowgraph semantics."""
-
-    SCHEMA_VERSION = "gnu-radio-candidate-ir/v0"
 
     def __init__(self, clock: Callable[[], datetime] | None = None):
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -23,18 +23,9 @@ class CandidateIrRecorder:
         parent_candidate: dict[str, Any] | None = None,
         source_review: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if not isinstance(document, dict):
-            raise ValueError("candidate IR must be a JSON object")
-        if "artifact" in document:
-            raise ValueError("candidate input must not contain artifact metadata")
-        if document.get("schema_version") != self.SCHEMA_VERSION:
-            raise ValueError(f"schema_version must be {self.SCHEMA_VERSION}")
-        if not isinstance(document.get("intent"), str) or not document["intent"].strip():
-            raise ValueError("intent must be a non-empty string")
+        validate_candidate_draft(document)
 
         provenance = document.get("provenance")
-        if not isinstance(provenance, dict):
-            raise ValueError("provenance must be an object")
         expected_block = block_index.get("snapshot_id")
         expected_environment = environment.get("snapshot_id")
         if provenance.get("block_snapshot_id") != expected_block:
@@ -43,17 +34,11 @@ class CandidateIrRecorder:
             raise ValueError("environment_snapshot_id does not match the current environment snapshot")
 
         nodes = document.get("nodes")
-        if not isinstance(nodes, list) or not nodes:
-            raise ValueError("nodes must be a non-empty array")
         known_blocks = {block.get("id") for block in block_index.get("blocks", [])}
         node_ids: set[str] = set()
         for node in nodes:
-            if not isinstance(node, dict):
-                raise ValueError("each node must be an object")
             node_id = node.get("id")
             block_id = node.get("block_id")
-            if not isinstance(node_id, str) or not node_id:
-                raise ValueError("each node needs a non-empty id")
             if node_id in node_ids:
                 raise ValueError(f"duplicate node id: {node_id}")
             node_ids.add(node_id)
@@ -94,8 +79,6 @@ class CandidateIrRecorder:
         lineage = document.get("lineage")
         if lineage is None:
             return False
-        if not isinstance(lineage, dict):
-            raise ValueError("lineage must be an object")
         if parent_candidate is None or source_review is None:
             raise ValueError("a revised candidate requires the current parent candidate and source review")
 
@@ -115,12 +98,6 @@ class CandidateIrRecorder:
             raise ValueError("lineage.source_review_id does not match the current review")
         if source_review.get("candidate_ir_id") != parent_ir_id:
             raise ValueError("source review does not belong to the parent candidate")
-
-        addressed = lineage.get("addressed_findings")
-        if not isinstance(addressed, list):
-            raise ValueError("lineage.addressed_findings must be an array")
-        if any(not isinstance(item, str) or not item for item in addressed):
-            raise ValueError("lineage.addressed_findings entries must be non-empty strings")
 
         revised_content = copy.deepcopy(document)
         revised_content.pop("lineage", None)

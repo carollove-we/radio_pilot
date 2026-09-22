@@ -60,11 +60,14 @@ PYTHONPATH=src /usr/bin/python3 -m gnu_radio_environment scan
 ## 候选 IR
 
 Agent 产生 `gnu-radio-candidate-ir/v0`，包含意图、Block/环境快照 ID、硬件绑定、变量、
-节点、连接、未决项、假设和验证状态。`CandidateIrRecorder` 只检查：
+节点、连接、未决项、假设和验证状态。静态结构由
+`src/gnu_radio_artifact_schema/schemas/gnu-radio-candidate-ir-v0.schema.json` 校验；Agent
+不能提交系统拥有的 `artifact` 元数据。`CandidateIrRecorder` 再检查运行时关系：
 
 - 两个快照 ID 是当前实际快照；
 - 所有 `block_id` 存在于当前 Block 索引；
-- 节点 ID 非空且不重复。
+- 节点 ID 不重复；
+- 修订 lineage 精确指向当前父 Candidate 和来源 Review，且候选内容确实改变。
 
 结果默认保存到 `.cache/gnu-radio-agent/candidate-ir.json`，且明确列出尚未检查的端口、
 类型、采样率、参数、连通性、运行安全等项目。因此它是后续 IR 设计和验证器的输入，
@@ -87,7 +90,10 @@ Reviewer 可以重新 `describe` 候选 Block，并用 `search` 寻找实质不�
 Reviewer 通过 `gnu-radio-dsp-review_submit` 输出 `dsp-review/v1`。结论只能是 `revise`、
 `blocked` 或 `plausible`；其中 `plausible` 只表示尚未发现阻止进入必经仿真阶段的明确
 反例。接口拒绝 `confidence`、`approved`、`validated` 和额外仿真实验要求，并将结果标记为
-`advisory_unvalidated`。报告默认保存到 `.cache/gnu-radio-agent/dsp-review.json`。
+`advisory_unvalidated`。其静态契约由
+`src/gnu_radio_artifact_schema/schemas/dsp-review-v1.schema.json` 校验；Recorder 仍负责
+Candidate、Review state 和两个快照的动态绑定。报告默认保存到
+`.cache/gnu-radio-agent/dsp-review.json`。
 
 Planner 通过 `gnu-radio-dsp-review_status` 判断当前 Candidate/快照状态是否已审查，通过
 `gnu-radio-dsp-review_get` 读取权威报告。`revise` 时 Planner 必须重新合成完整 Candidate，
@@ -108,6 +114,7 @@ Reviewer 许可 IR，许可范围只到后续仿真入口。
 - `.opencode/tools/gnu-radio-environment.ts`：只读环境扫描；
 - `.opencode/tools/gnu-radio-candidate-ir.ts`：候选 IR 记录；
 - `.opencode/tools/gnu-radio-dsp-review.ts`：冻结上下文读取和咨询性审查记录；
+- `.opencode/lib/json-schema.ts`：把仓库 JSON Schema 的结构子集转换为模型可见 Zod 参数；
 - `.opencode/agents/gnu-radio-block-planner.md`：环境发现和候选 IR 主 Agent；
 - `.opencode/agents/dsp-reviewer.md`：独立对抗审查子 Agent；
 - `opencode.json`：默认 DeepSeek 模型与最小工具权限。

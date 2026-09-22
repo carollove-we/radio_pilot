@@ -17,6 +17,11 @@
 `plausible` 且没有矛盾和阻塞问题时，才产生
 `reviewer-cleared-candidate/v1`，明确表示可交给后续仿真而非已经验证。
 
+Planner 与 Reviewer 的结构化输出由仓库内 JSON Schema 约束。OpenCode 工具把同一份
+Schema 转为模型可见的对象参数，Python 入口再次验证；Recorder 只继续负责当前快照、
+Block 引用、跨产物 lineage、状态转换、内容 ID 和版本持久化，不能把 Schema 合法等同于
+DSP 合法。
+
 ## 独立接口
 
 ```bash
@@ -62,3 +67,9 @@ export DEEPSEEK_API_KEY='...'
 Reviewer 许可后的最终循环产物写入
 `.cache/gnu-radio-agent/reviewer-cleared-candidate-ir.json`，状态为
 `reviewer_cleared_for_simulation`；它仍未经过 GRC 生成、编译或仿真。
+
+Agent 输出契约位于 `src/gnu_radio_artifact_schema/schemas/`：
+
+- `gnu-radio-candidate-ir-v0.schema.json`：Planner Candidate draft；
+- `dsp-review-v1.schema.json`：Reviewer advisory draft；
+- `reviewer-cleared-candidate-v1.schema.json`：确定性程序生成的仿真交接产物。

@@ -41,7 +41,9 @@ For each request:
    connection uses `{from: {node, port}, to: {node, port}}`.
 7. Set `validation.status` to `not_run` and explain that port, type, sample-rate,
    parameter, topology, compilation, and runtime checks have not run.
-8. Call `gnu-radio-candidate-ir_emit` with the complete compact JSON string.
+8. Call `gnu-radio-candidate-ir_emit` with the complete `document` object. The
+   tool exposes the checked-in JSON Schema to the model and the Python recorder
+   validates the same schema again before applying runtime provenance checks.
    If it rejects the document, correct only the reported provenance or reference
    defect; do not pretend that semantic validation occurred.
 9. After recording a candidate, call `gnu-radio-dsp-review_status`. If the state

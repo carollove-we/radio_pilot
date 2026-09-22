@@ -6,13 +6,13 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from gnu_radio_artifact_schema import CLEARANCE_SCHEMA_VERSION, validate_clearance_artifact
+
 from .context import ReviewContextBuilder
 
 
 class ReviewerClearanceRecorder:
     """Bind a plausible review to its exact candidate for simulation handoff."""
-
-    SCHEMA_VERSION = "reviewer-cleared-candidate/v1"
 
     def __init__(self, clock: Callable[[], datetime] | None = None):
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -44,7 +44,7 @@ class ReviewerClearanceRecorder:
                 raise ValueError(f"review clearance requires an empty {field} array")
 
         clearance: dict[str, Any] = {
-            "schema_version": self.SCHEMA_VERSION,
+            "schema_version": CLEARANCE_SCHEMA_VERSION,
             "candidate_ir_id": context["candidate_ir_id"],
             "review_id": review_id,
             "review_state_id": context["review_state_id"],
@@ -81,6 +81,7 @@ class ReviewerClearanceRecorder:
                 "runtime_safety",
             ],
         }
+        validate_clearance_artifact(clearance)
         return clearance
 
     @staticmethod

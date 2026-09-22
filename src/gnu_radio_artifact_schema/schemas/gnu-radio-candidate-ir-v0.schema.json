@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gnu-radio-agent.local/schemas/gnu-radio-candidate-ir-v0.schema.json",
+  "title": "GNU Radio candidate IR draft v0",
+  "description": "Planner-authored candidate only. System-owned artifact metadata is deliberately forbidden.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "intent",
+    "provenance",
+    "hardware_binding",
+    "variables",
+    "nodes",
+    "connections",
+    "unresolved",
+    "assumptions",
+    "validation"
+  ],
+  "properties": {
+    "schema_version": {"const": "gnu-radio-candidate-ir/v0"},
+    "intent": {"type": "string", "minLength": 1},
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block_snapshot_id", "environment_snapshot_id"],
+      "properties": {
+        "block_snapshot_id": {"type": "string", "minLength": 1},
+        "environment_snapshot_id": {"type": "string", "minLength": 1}
+      }
+    },
+    "hardware_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required", "devices"],
+      "properties": {
+        "required": {"type": "boolean"},
+        "devices": {"type": "array", "items": {"type": "object"}},
+        "notes": {"type": "string"}
+      }
+    },
+    "variables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "value"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "value": true,
+          "dtype": {"type": "string", "minLength": 1},
+          "note": {"type": "string"}
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "block_id", "role", "parameters"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "block_id": {"type": "string", "minLength": 1},
+          "role": {"type": "string", "minLength": 1},
+          "parameters": {"type": "object"},
+          "notes": {"type": "string"}
+        }
+      }
+    },
+    "connections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to"],
+        "properties": {
+          "from": {"$ref": "#/$defs/endpoint"},
+          "to": {"$ref": "#/$defs/endpoint"}
+        }
+      }
+    },
+    "unresolved": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "assumptions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {"const": "not_run"},
+        "checks_not_run": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "statement": {"type": "string", "minLength": 1}
+      }
+    },
+    "lineage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["parent_ir_id", "source_review_id", "addressed_findings"],
+      "properties": {
+        "parent_ir_id": {"type": "string", "pattern": "^candidate-ir-[0-9a-f]{16}$"},
+        "source_review_id": {"type": "string", "pattern": "^dsp-review-[0-9a-f]{16}$"},
+        "addressed_findings": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "uniqueItems": true
+        }
+      }
+    }
+  },
+  "$defs": {
+    "endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node", "port"],
+      "properties": {
+        "node": {"type": "string", "minLength": 1},
+        "port": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

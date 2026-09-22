@@ -6,29 +6,13 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from gnu_radio_artifact_schema import validate_review_draft
+
 from .context import ReviewContextBuilder
 
 
 class DspReviewRecorder:
     """Record a review opinion without treating it as DSP validation."""
-
-    SCHEMA_VERSION = "dsp-review/v1"
-    VERDICTS = {"revise", "blocked", "plausible"}
-    LIST_FIELDS = (
-        "confirmed_facts",
-        "contradictions",
-        "risks",
-        "alternatives",
-        "questions",
-    )
-    FORBIDDEN_FIELDS = {
-        "approved",
-        "artifact",
-        "confidence",
-        "required_experiments",
-        "validated",
-    }
-
     def __init__(self, clock: Callable[[], datetime] | None = None):
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -40,47 +24,15 @@ class DspReviewRecorder:
         environment: dict[str, Any],
     ) -> dict[str, Any]:
         context = ReviewContextBuilder().build(candidate_ir, block_index, environment)
-        if not isinstance(document, dict):
-            raise ValueError("DSP review must be a JSON object")
-        forbidden = sorted(self.FORBIDDEN_FIELDS.intersection(document))
-        if forbidden:
-            raise ValueError(f"DSP review contains forbidden fields: {', '.join(forbidden)}")
-        if document.get("schema_version") != self.SCHEMA_VERSION:
-            raise ValueError(f"schema_version must be {self.SCHEMA_VERSION}")
+        validate_review_draft(document)
         if document.get("candidate_ir_id") != context["candidate_ir_id"]:
             raise ValueError("candidate_ir_id does not match the current candidate")
 
         provenance = document.get("provenance")
-        if not isinstance(provenance, dict):
-            raise ValueError("provenance must be an object")
         if provenance.get("block_snapshot_id") != context["block_snapshot_id"]:
             raise ValueError("block_snapshot_id does not match the review context")
         if provenance.get("environment_snapshot_id") != context["environment_snapshot_id"]:
             raise ValueError("environment_snapshot_id does not match the review context")
-
-        verdict = document.get("verdict")
-        if verdict not in self.VERDICTS:
-            allowed = ", ".join(sorted(self.VERDICTS))
-            raise ValueError(f"verdict must be one of: {allowed}")
-        summary = document.get("summary")
-        if not isinstance(summary, str) or not summary.strip():
-            raise ValueError("summary must be a non-empty string")
-        for field in self.LIST_FIELDS:
-            if not isinstance(document.get(field), list):
-                raise ValueError(f"{field} must be an array")
-        if verdict == "plausible":
-            for field in ("contradictions", "questions"):
-                if document[field]:
-                    raise ValueError(f"plausible review requires an empty {field} array")
-
-        review_scope = document.get("review_scope")
-        if not isinstance(review_scope, dict):
-            raise ValueError("review_scope must be an object")
-        if review_scope.get("status") != "advisory_unvalidated":
-            raise ValueError("review_scope.status must be advisory_unvalidated")
-        statement = review_scope.get("statement")
-        if not isinstance(statement, str) or not statement.strip():
-            raise ValueError("review_scope.statement must be a non-empty string")
 
         artifact = copy.deepcopy(document)
         artifact["review_state_id"] = context["review_state_id"]

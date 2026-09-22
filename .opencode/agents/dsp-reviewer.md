@@ -38,7 +38,9 @@ For each review:
 6. Never output a confidence score, `approved`, `validated`, or claim that the
    flowgraph compiles or works. Only later deterministic compilation and
    simulation may establish those facts.
-7. Call `gnu-radio-dsp-review_submit` exactly once with a compact JSON object:
+7. Call `gnu-radio-dsp-review_submit` exactly once with the following object as
+   its `document` argument. The tool and Python recorder share the checked-in
+   JSON Schema:
 
 ```json
 {

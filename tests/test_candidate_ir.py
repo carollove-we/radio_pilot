@@ -23,8 +23,8 @@ def candidate(block_id="blocks_file_source"):
             "block_snapshot_id": "blocks-real",
             "environment_snapshot_id": "environment-real",
         },
-        "hardware_binding": {"required": False, "selected_device_id": None},
-        "variables": {},
+        "hardware_binding": {"required": False, "devices": []},
+        "variables": [],
         "nodes": [{"id": "source", "block_id": block_id, "role": "source", "parameters": {}}],
         "connections": [],
         "unresolved": [],
@@ -72,6 +72,20 @@ class CandidateIrRecorderTests(unittest.TestCase):
         document = candidate()
         document["provenance"]["environment_snapshot_id"] = "stale"
         with self.assertRaisesRegex(ValueError, "environment_snapshot_id"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+    def test_schema_rejects_missing_required_field_before_recording(self):
+        document = candidate()
+        del document["connections"]
+
+        with self.assertRaisesRegex(ValueError, "schema violation.*connections"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+    def test_schema_rejects_agent_owned_artifact_metadata(self):
+        document = candidate()
+        document["artifact"] = {"status": "validated"}
+
+        with self.assertRaisesRegex(ValueError, "schema violation.*artifact"):
             self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
 
     def test_records_full_candidate_revision_with_review_lineage(self):

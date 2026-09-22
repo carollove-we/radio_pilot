@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gnu-radio-agent.local/schemas/dsp-review-v1.schema.json",
+  "title": "DSP advisory review draft v1",
+  "description": "Reviewer-authored advisory report. Confidence, approval, validation and experiment requests are not part of this contract.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "candidate_ir_id",
+    "provenance",
+    "verdict",
+    "summary",
+    "confirmed_facts",
+    "contradictions",
+    "risks",
+    "alternatives",
+    "questions",
+    "review_scope"
+  ],
+  "properties": {
+    "schema_version": {"const": "dsp-review/v1"},
+    "candidate_ir_id": {"type": "string", "pattern": "^candidate-ir-[0-9a-f]{16}$"},
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block_snapshot_id", "environment_snapshot_id"],
+      "properties": {
+        "block_snapshot_id": {"type": "string", "minLength": 1},
+        "environment_snapshot_id": {"type": "string", "minLength": 1}
+      }
+    },
+    "verdict": {"enum": ["revise", "blocked", "plausible"]},
+    "summary": {"type": "string", "minLength": 1},
+    "confirmed_facts": {"$ref": "#/$defs/observations"},
+    "contradictions": {"$ref": "#/$defs/observations"},
+    "risks": {"$ref": "#/$defs/observations"},
+    "alternatives": {"$ref": "#/$defs/observations"},
+    "questions": {"$ref": "#/$defs/observations"},
+    "review_scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "statement"],
+      "properties": {
+        "status": {"const": "advisory_unvalidated"},
+        "statement": {"type": "string", "minLength": 1}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"verdict": {"const": "plausible"}}, "required": ["verdict"]},
+      "then": {
+        "properties": {
+          "contradictions": {"maxItems": 0},
+          "questions": {"maxItems": 0}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "observations": {
+      "type": "array",
+      "items": {"type": "object", "minProperties": 1, "additionalProperties": true}
+    }
+  }
+}

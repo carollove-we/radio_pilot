@@ -39,8 +39,8 @@ def candidate_document() -> dict:
             "block_snapshot_id": "blocks-real",
             "environment_snapshot_id": "environment-real",
         },
-        "hardware_binding": {"required": False, "selected_device_id": None},
-        "variables": {},
+        "hardware_binding": {"required": False, "devices": []},
+        "variables": [],
         "nodes": [
             {"id": "source", "block_id": "blocks_file_source", "role": "source", "parameters": {}},
             {"id": "demod", "block_id": "analog_am_demod_cf", "role": "demodulator", "parameters": {}},
@@ -142,7 +142,7 @@ class DspReviewRecorderTests(unittest.TestCase):
 
         report = review_document(self.candidate["artifact"]["ir_id"])
         report["confidence"] = 0.98
-        with self.assertRaisesRegex(ValueError, "forbidden fields: confidence"):
+        with self.assertRaisesRegex(ValueError, "confidence"):
             self.recorder.record(report, self.candidate, BLOCK_INDEX, ENVIRONMENT)
 
     def test_plausible_review_must_have_no_blocking_work(self):
@@ -156,12 +156,12 @@ class DspReviewRecorderTests(unittest.TestCase):
     def test_rejects_experiment_verdict_and_requirements(self):
         report = review_document(self.candidate["artifact"]["ir_id"])
         report["verdict"] = "experiment_required"
-        with self.assertRaisesRegex(ValueError, "verdict must be one of"):
+        with self.assertRaisesRegex(ValueError, "verdict"):
             self.recorder.record(report, self.candidate, BLOCK_INDEX, ENVIRONMENT)
 
         report = review_document(self.candidate["artifact"]["ir_id"])
         report["required_experiments"] = []
-        with self.assertRaisesRegex(ValueError, "forbidden fields: required_experiments"):
+        with self.assertRaisesRegex(ValueError, "required_experiments"):
             self.recorder.record(report, self.candidate, BLOCK_INDEX, ENVIRONMENT)
 
     def test_plausible_review_creates_simulation_clearance(self):
