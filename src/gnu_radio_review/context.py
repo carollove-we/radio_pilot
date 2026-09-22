@@ -81,6 +81,11 @@ class ReviewContextBuilder:
             "schema_version": self.SCHEMA_VERSION,
             "request": intent,
             "candidate_ir_id": candidate_ir_id,
+            "review_state_id": self._review_state_id(
+                candidate_ir_id,
+                block_snapshot_id,
+                environment_snapshot_id,
+            ),
             "block_snapshot_id": block_snapshot_id,
             "environment_snapshot_id": environment_snapshot_id,
             "candidate_ir": copy.deepcopy(candidate_ir),
@@ -99,3 +104,20 @@ class ReviewContextBuilder:
             separators=(",", ":"),
         ).encode("utf-8")
         return f"candidate-ir-{hashlib.sha256(fingerprint).hexdigest()[:16]}"
+
+    @staticmethod
+    def _review_state_id(
+        candidate_ir_id: str,
+        block_snapshot_id: str,
+        environment_snapshot_id: str,
+    ) -> str:
+        fingerprint = json.dumps(
+            {
+                "candidate_ir_id": candidate_ir_id,
+                "block_snapshot_id": block_snapshot_id,
+                "environment_snapshot_id": environment_snapshot_id,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return f"review-state-{hashlib.sha256(fingerprint).hexdigest()[:16]}"

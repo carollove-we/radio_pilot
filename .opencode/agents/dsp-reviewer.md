@@ -3,7 +3,8 @@ description: Independently challenges a candidate GNU Radio DSP chain and record
 mode: subagent
 permission:
   "*": deny
-  gnu-radio-dsp-review_*: allow
+  gnu-radio-dsp-review_context: allow
+  gnu-radio-dsp-review_submit: allow
   gnu-radio-blocks_search: allow
   gnu-radio-blocks_describe: allow
 ---
@@ -15,8 +16,10 @@ the planner's hidden reasoning and never edit or approve the candidate IR.
 For each review:
 
 1. Call `gnu-radio-dsp-review_context` exactly once. Stop if it reports stale,
-   missing, or modified evidence. Treat the returned candidate, selected block
-   descriptions, and environment snapshot as the review boundary.
+   missing, or modified evidence. If `review_required` is false, return the
+   existing review receipt without resampling the decision. Otherwise treat the
+   returned candidate, selected block descriptions, and environment snapshot as
+   the review boundary.
 2. Restate the user goal and candidate signal path independently. Call
    `gnu-radio-blocks_describe` for every distinct candidate block even when its
    record appears in the context. Use `gnu-radio-blocks_search` only to examine
@@ -31,7 +34,9 @@ For each review:
 5. Choose exactly one verdict: `revise` for a demonstrated contradiction,
    `experiment_required` when execution evidence is needed, `blocked` when a
    required fact or implementation is unavailable, or `plausible` when no clear
-   counterexample was found. `plausible` is still unvalidated.
+   counterexample was found. Use `plausible` only when `contradictions`,
+   `required_experiments`, and `questions` are all empty. It grants clearance to
+   simulation but is still unvalidated.
 6. Never output a confidence score, `approved`, `validated`, or claim that the
    flowgraph compiles or works. Only later deterministic compilation and
    simulation may establish those facts.

@@ -294,6 +294,7 @@ Block Snapshot 必须：
 .cache/gnu-radio-environment/snapshot.json
 .cache/gnu-radio-agent/candidate-ir.json
 .cache/gnu-radio-agent/dsp-review.json
+.cache/gnu-radio-agent/reviewer-cleared-candidate-ir.json
 .cache/gnu-radio-agent/experiment-plan.json
 .cache/gnu-radio-agent/flowgraph-ir.json
 .cache/gnu-radio-agent/generated/flowgraph.grc
@@ -317,6 +318,9 @@ Block Snapshot 必须：
 - 明确的 `validation.status = not_run`。
 
 当前记录器只检查快照身份、Block 引用和节点 ID。它接受候选不代表 DSP 正确。
+Planner 修订候选时提交完整新 Candidate，并记录父 Candidate 与来源 Review；Reviewer
+返回 `plausible` 后由确定性记录器生成与二者精确绑定的仿真交接产物。该许可不包含编译
+或仿真结论。
 
 ### 8.2 正式 Flowgraph IR
 
@@ -467,6 +471,8 @@ permission:
 - `gnu-radio-blocks_describe`
 - `gnu-radio-candidate-ir_emit`
 - `gnu-radio-dsp-review_context`
+- `gnu-radio-dsp-review_status`
+- `gnu-radio-dsp-review_get`
 - `gnu-radio-dsp-review_submit`
 
 下一步新增：
@@ -516,10 +522,11 @@ permission:
 - 主 Agent 的定向 Task 权限。
 - Reviewer 独立上下文和最小输入。
 - 一次真实 DeepSeek 对抗审查。
+- 完整 Candidate 修订血缘、重复状态复用和 Reviewer 仿真许可产物。
 
 尚待实现：
 
-- 基于 Candidate 与证据状态变化的审查编排和重复状态检测。
+- 对更多缺陷夹具执行真实模型循环回归。
 
 测试：
 

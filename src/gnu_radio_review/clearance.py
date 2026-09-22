@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from .context import ReviewContextBuilder
+
+
+class ReviewerClearanceRecorder:
+    """Bind a plausible review to its exact candidate for simulation handoff."""
+
+    SCHEMA_VERSION = "reviewer-cleared-candidate/v1"
+
+    def __init__(self, clock: Callable[[], datetime] | None = None):
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def record(
+        self,
+        candidate_ir: dict[str, Any],
+        review: dict[str, Any],
+        block_index: dict[str, Any],
+        environment: dict[str, Any],
+    ) -> dict[str, Any]:
+        context = ReviewContextBuilder().build(candidate_ir, block_index, environment)
+        review_artifact = review.get("artifact")
+        if not isinstance(review_artifact, dict):
+            raise ValueError("review artifact metadata is missing")
+        review_id = review_artifact.get("review_id")
+        if not isinstance(review_id, str) or not review_id:
+            raise ValueError("review artifact.review_id is missing")
+        if review_id != self._review_id(review):
+            raise ValueError("review content does not match its review_id")
+        if review.get("candidate_ir_id") != context["candidate_ir_id"]:
+            raise ValueError("review does not belong to the current candidate")
+        if review.get("review_state_id") != context["review_state_id"]:
+            raise ValueError("review state does not match the current candidate evidence")
+        if review.get("verdict") != "plausible":
+            raise ValueError("only a plausible review can clear a candidate for simulation")
+        for field in ("contradictions", "required_experiments", "questions"):
+            if review.get(field) != []:
+                raise ValueError(f"review clearance requires an empty {field} array")
+
+        clearance: dict[str, Any] = {
+            "schema_version": self.SCHEMA_VERSION,
+            "candidate_ir_id": context["candidate_ir_id"],
+            "review_id": review_id,
+            "review_state_id": context["review_state_id"],
+            "provenance": {
+                "block_snapshot_id": context["block_snapshot_id"],
+                "environment_snapshot_id": context["environment_snapshot_id"],
+            },
+            "clearance": {
+                "status": "reviewer_cleared_for_simulation",
+                "statement": "Reviewer found no blocking counterexample; compilation and simulation have not run.",
+            },
+            "candidate_ir": copy.deepcopy(candidate_ir),
+        }
+        fingerprint = json.dumps(
+            clearance,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        clearance["artifact"] = {
+            "clearance_id": f"review-clearance-{hashlib.sha256(fingerprint).hexdigest()[:16]}",
+            "recorded_at": self.clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "status": "reviewer_cleared_for_simulation",
+            "checked": [
+                "candidate_content_identity",
+                "review_identity",
+                "review_state_identity",
+                "reviewer_clearance_contract",
+            ],
+            "not_checked": [
+                "grc_generation",
+                "flowgraph_compilation",
+                "simulation_metrics",
+                "runtime_safety",
+            ],
+        }
+        return clearance
+
+    @staticmethod
+    def _review_id(review: dict[str, Any]) -> str:
+        document = copy.deepcopy(review)
+        document.pop("artifact", None)
+        fingerprint = json.dumps(
+            document,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return f"dsp-review-{hashlib.sha256(fingerprint).hexdigest()[:16]}"

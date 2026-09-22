@@ -22,7 +22,7 @@ class DspReviewRecorder:
         "required_experiments",
         "questions",
     )
-    FORBIDDEN_FIELDS = {"approved", "confidence", "validated"}
+    FORBIDDEN_FIELDS = {"approved", "artifact", "confidence", "validated"}
 
     def __init__(self, clock: Callable[[], datetime] | None = None):
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -63,6 +63,10 @@ class DspReviewRecorder:
         for field in self.LIST_FIELDS:
             if not isinstance(document.get(field), list):
                 raise ValueError(f"{field} must be an array")
+        if verdict == "plausible":
+            for field in ("contradictions", "required_experiments", "questions"):
+                if document[field]:
+                    raise ValueError(f"plausible review requires an empty {field} array")
 
         review_scope = document.get("review_scope")
         if not isinstance(review_scope, dict):
@@ -74,6 +78,7 @@ class DspReviewRecorder:
             raise ValueError("review_scope.statement must be a non-empty string")
 
         artifact = copy.deepcopy(document)
+        artifact["review_state_id"] = context["review_state_id"]
         fingerprint = json.dumps(
             artifact,
             ensure_ascii=False,

@@ -20,6 +20,8 @@ IR 验证。它回答：
 | `CandidateIrRecorder` | Agent JSON、两个真实快照 | 标记为未验证的候选 IR | 快照和 Block 引用测试 |
 | `ReviewContextBuilder` | 当前候选、Block 和环境快照 | 冻结的最小审查上下文 | 内容身份、快照陈旧测试 |
 | `DspReviewRecorder` | Reviewer JSON、冻结证据 | `advisory_unvalidated` 审查 | 结论枚举和禁止批准声明测试 |
+| `ReviewArtifactStore` | Candidate 与快照状态 | 当前状态已有 Review 或需送审 | 状态复用测试 |
+| `ReviewerClearanceRecorder` | `plausible` Review 与精确 Candidate | 仿真交接产物 | Review/状态身份测试 |
 | OpenCode 工具 | JSON 参数 | CLI JSON 结果 | 本地工具注册与真实 Agent smoke test |
 
 Fragment 和 Scenario 以后可以作为另一个检索源接入。当前分支已删除旧阶段 0 资产，
@@ -87,6 +89,16 @@ Reviewer 通过 `gnu-radio-dsp-review_submit` 输出 `dsp-review/v1`。结论只
 反例。接口拒绝 `confidence`、`approved` 和 `validated`，并将结果固定标记为
 `advisory_unvalidated`。报告默认保存到 `.cache/gnu-radio-agent/dsp-review.json`。
 
+Planner 通过 `gnu-radio-dsp-review_status` 判断当前 Candidate/快照状态是否已审查，通过
+`gnu-radio-dsp-review_get` 读取权威报告。`revise` 时 Planner 必须重新合成完整 Candidate，
+并记录 `parent_ir_id`、`source_review_id` 和已处理 finding；只增加 lineage 而没有修改候选
+内容会被拒绝。Candidate 与 Review 都按内容 ID 保存版本历史。
+
+循环不限制次数，但状态不变时复用原 Review。只有 `plausible` 且 `contradictions`、
+`required_experiments`、`questions` 均为空时，记录器才生成
+`.cache/gnu-radio-agent/reviewer-cleared-candidate-ir.json`。该产物是 Planner 最终返回的
+Reviewer 许可 IR，许可范围只到后续仿真入口。
+
 ## OpenCode
 
 选择 OpenCode 是因为项目级自定义工具可以直接调用上述 Python JSON 接口，同时可
@@ -111,5 +123,6 @@ export DEEPSEEK_API_KEY='...'
 
 OpenCode 应注册 `gnu-radio-environment_scan`、`gnu-radio-blocks_search`、
 `gnu-radio-blocks_describe`、`gnu-radio-candidate-ir_emit`、
-`gnu-radio-dsp-review_context` 和 `gnu-radio-dsp-review_submit`。只有实际发出 Agent
+`gnu-radio-dsp-review_context`、`gnu-radio-dsp-review_status`、
+`gnu-radio-dsp-review_get` 和 `gnu-radio-dsp-review_submit`。只有实际发出 Agent
 请求时才会访问 DeepSeek API 并产生相应费用。

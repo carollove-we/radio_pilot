@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import copy
+import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 
 from gnu_radio_candidate_ir import CandidateIrRecorder
-from gnu_radio_review import DspReviewRecorder, ReviewContextBuilder
+from gnu_radio_review import (
+    DspReviewRecorder,
+    ReviewArtifactStore,
+    ReviewContextBuilder,
+    ReviewerClearanceRecorder,
+)
 
 
 BLOCK_INDEX = {
@@ -85,6 +92,7 @@ class ReviewContextBuilderTests(unittest.TestCase):
 
         self.assertEqual("dsp-review-context/v1", context["schema_version"])
         self.assertEqual(self.candidate["artifact"]["ir_id"], context["candidate_ir_id"])
+        self.assertTrue(context["review_state_id"].startswith("review-state-"))
         self.assertEqual(
             ["blocks_file_source", "analog_am_demod_cf"],
             [block["id"] for block in context["selected_block_descriptions"]],
@@ -123,6 +131,7 @@ class DspReviewRecorderTests(unittest.TestCase):
 
         self.assertEqual(original, self.candidate)
         self.assertEqual("advisory_unvalidated", review["artifact"]["status"])
+        self.assertTrue(review["review_state_id"].startswith("review-state-"))
         self.assertIn("dsp_correctness", review["artifact"]["not_checked"])
         self.assertTrue(review["artifact"]["review_id"].startswith("dsp-review-"))
 
@@ -142,6 +151,54 @@ class DspReviewRecorderTests(unittest.TestCase):
         report["confidence"] = 0.98
         with self.assertRaisesRegex(ValueError, "forbidden fields: confidence"):
             self.recorder.record(report, self.candidate, BLOCK_INDEX, ENVIRONMENT)
+
+    def test_plausible_review_must_have_no_blocking_work(self):
+        report = review_document(self.candidate["artifact"]["ir_id"])
+        report["verdict"] = "plausible"
+
+        with self.assertRaisesRegex(ValueError, "required_experiments"):
+            self.recorder.record(report, self.candidate, BLOCK_INDEX, ENVIRONMENT)
+
+    def test_plausible_review_creates_simulation_clearance(self):
+        report = review_document(self.candidate["artifact"]["ir_id"])
+        report["verdict"] = "plausible"
+        report["risks"] = [{"code": "NON_BLOCKING", "claim": "Still needs simulation"}]
+        report["required_experiments"] = []
+        review = self.recorder.record(report, self.candidate, BLOCK_INDEX, ENVIRONMENT)
+
+        clearance = ReviewerClearanceRecorder(
+            clock=lambda: datetime(2026, 9, 21, tzinfo=timezone.utc)
+        ).record(self.candidate, review, BLOCK_INDEX, ENVIRONMENT)
+
+        self.assertEqual("reviewer_cleared_for_simulation", clearance["artifact"]["status"])
+        self.assertEqual(self.candidate, clearance["candidate_ir"])
+        self.assertIn("simulation_metrics", clearance["artifact"]["not_checked"])
+
+
+class ReviewArtifactStoreTests(unittest.TestCase):
+    def test_finds_review_for_unchanged_state_and_reuses_it(self):
+        candidate_ir = CandidateIrRecorder().record(candidate_document(), BLOCK_INDEX, ENVIRONMENT)
+        context = ReviewContextBuilder().build(candidate_ir, BLOCK_INDEX, ENVIRONMENT)
+        review = DspReviewRecorder().record(
+            review_document(candidate_ir["artifact"]["ir_id"]),
+            candidate_ir,
+            BLOCK_INDEX,
+            ENVIRONMENT,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = ReviewArtifactStore(root / "dsp-review.json", root / "reviews")
+            store.save(review)
+            found = store.find_for_state(
+                context["review_state_id"],
+                context["candidate_ir_id"],
+                context["block_snapshot_id"],
+                context["environment_snapshot_id"],
+            )
+
+        self.assertIsNotNone(found)
+        self.assertEqual(review["artifact"]["review_id"], found[0]["artifact"]["review_id"])
+        self.assertEqual("dsp-review.json", found[1].name)
 
 
 if __name__ == "__main__":

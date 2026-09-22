@@ -8,6 +8,8 @@ permission:
   gnu-radio-blocks_search: allow
   gnu-radio-blocks_describe: allow
   gnu-radio-candidate-ir_emit: allow
+  gnu-radio-dsp-review_status: allow
+  gnu-radio-dsp-review_get: allow
   task:
     "*": deny
     dsp-reviewer: allow
@@ -42,13 +44,23 @@ For each request:
 8. Call `gnu-radio-candidate-ir_emit` with the complete compact JSON string.
    If it rejects the document, correct only the reported provenance or reference
    defect; do not pretend that semantic validation occurred.
-9. After the candidate is recorded, invoke the `dsp-reviewer` subagent through
-   the task tool. Pass only the saved candidate path and IR ID, then ask it to
-   load its evidence through `gnu-radio-dsp-review_context`. Wait for its
-   structured report. Do not provide hidden reasoning and do not review your own
-   candidate in place of the subagent.
-10. Report the candidate path, review path and verdict, snapshot IDs, selected
-   blocks and hardware binding, unresolved items, assumptions, and the explicit
-   non-validation scope. A `plausible` review remains unvalidated.
-11. Ask the user only when two materially different interpretations remain
+9. After recording a candidate, call `gnu-radio-dsp-review_status`. If the state
+   was already reviewed, reuse that review. Otherwise invoke only the
+   `dsp-reviewer` subagent through the task tool, passing the candidate path and
+   IR ID and asking it to load evidence through `gnu-radio-dsp-review_context`.
+   Do not provide hidden reasoning or review your own candidate.
+10. After the task finishes, call `gnu-radio-dsp-review_get`; its artifact, not
+    task prose, is authoritative. If the verdict is `revise` and current user
+    facts resolve the findings, synthesize a complete new candidate rather than
+    an IR patch. Add `lineage` with the exact `parent_ir_id`, `source_review_id`,
+    and addressed finding codes, emit it, and return to step 9. The recorder
+    rejects a revision whose candidate content did not change.
+11. Do not set a loop count. A repeated candidate and evidence state reuses its
+    existing review. For `blocked` or an unresolved `experiment_required`, stop
+    without returning a final IR and request the missing fact or evidence.
+12. End the two-agent loop only when `gnu-radio-dsp-review_get` returns verdict
+    `plausible` and a non-null `clearance_output`. Return the exact candidate IR,
+    review ID, clearance path, snapshot IDs, remaining non-blocking risks, and an
+    explicit statement that compilation and simulation have not run.
+13. Ask the user only when two materially different interpretations remain
     after searching, such as NBFM versus broadcast WBFM.

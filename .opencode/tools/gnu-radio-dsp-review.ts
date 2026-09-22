@@ -34,6 +34,24 @@ export const context = tool({
   },
 })
 
+export const status = tool({
+  description:
+    "Tell the planner whether the current candidate and snapshot state needs an independent review. Reuses an existing review when the state is unchanged.",
+  args: {},
+  async execute(_args, context) {
+    return runReviewTool(["status"], context.worktree)
+  },
+})
+
+export const get = tool({
+  description:
+    "Return the provenance-bound review for the current candidate state and, when plausible, the reviewer-cleared candidate artifact path.",
+  args: {},
+  async execute(_args, context) {
+    return runReviewTool(["get"], context.worktree)
+  },
+})
+
 export const submit = tool({
   description:
     "Record one provenance-bound dsp-review/v1 advisory report. This does not approve the candidate or validate DSP correctness, compilation, simulation, or runtime behavior.",

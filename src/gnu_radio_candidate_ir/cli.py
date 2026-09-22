@@ -11,6 +11,8 @@ from .recorder import CandidateIrRecorder
 DEFAULT_INDEX = Path(".cache/gnu-radio-blocks/index.json")
 DEFAULT_ENVIRONMENT = Path(".cache/gnu-radio-environment/snapshot.json")
 DEFAULT_OUTPUT = Path(".cache/gnu-radio-agent/candidate-ir.json")
+DEFAULT_REVIEW = Path(".cache/gnu-radio-agent/dsp-review.json")
+DEFAULT_HISTORY = Path(".cache/gnu-radio-agent/candidates")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -22,22 +24,59 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--index", type=Path, default=DEFAULT_INDEX)
     parser.add_argument("--environment", type=Path, default=DEFAULT_ENVIRONMENT)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--review", type=Path, default=DEFAULT_REVIEW)
+    parser.add_argument("--history-dir", type=Path, default=DEFAULT_HISTORY)
     return parser
+
+
+def _read_object(path: Path) -> dict:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise ValueError(f"{path} must contain a JSON object")
+    return document
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         document = json.loads(args.document)
-        index = json.loads(args.index.read_text(encoding="utf-8"))
-        environment = json.loads(args.environment.read_text(encoding="utf-8"))
-        artifact = CandidateIrRecorder().record(document, index, environment)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(
-            json.dumps(artifact, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
+        index = _read_object(args.index)
+        environment = _read_object(args.environment)
+        lineage = document.get("lineage")
+        current_candidate = _read_object(args.output) if args.output.exists() else None
+        parent_candidate = current_candidate if lineage is not None else None
+        source_review = _read_object(args.review) if lineage is not None else None
+        artifact = CandidateIrRecorder().record(
+            document,
+            index,
+            environment,
+            parent_candidate=parent_candidate,
+            source_review=source_review,
         )
-        json.dump({**artifact, "output": str(args.output)}, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
+        args.history_dir.mkdir(parents=True, exist_ok=True)
+        if current_candidate is not None:
+            current_artifact = current_candidate.get("artifact")
+            current_id = current_artifact.get("ir_id") if isinstance(current_artifact, dict) else None
+            if not isinstance(current_id, str) or not current_id:
+                raise ValueError("current candidate artifact.ir_id is missing")
+            current_history = args.history_dir / f"{current_id}.json"
+            if not current_history.exists():
+                current_history.write_text(
+                    json.dumps(current_candidate, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+        versioned_output = args.history_dir / f"{artifact['artifact']['ir_id']}.json"
+        serialized = json.dumps(artifact, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        versioned_output.write_text(serialized, encoding="utf-8")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(serialized, encoding="utf-8")
+        json.dump(
+            {**artifact, "output": str(args.output), "versioned_output": str(versioned_output)},
+            sys.stdout,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
         sys.stdout.write("\n")
         return 0
     except (OSError, ValueError, json.JSONDecodeError) as error:

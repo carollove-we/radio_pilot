@@ -7,19 +7,31 @@ from pathlib import Path
 from typing import Any
 
 from .context import ReviewContextBuilder
+from .clearance import ReviewerClearanceRecorder
 from .recorder import DspReviewRecorder
+from .store import ReviewArtifactStore
 
 
 DEFAULT_CANDIDATE = Path(".cache/gnu-radio-agent/candidate-ir.json")
 DEFAULT_INDEX = Path(".cache/gnu-radio-blocks/index.json")
 DEFAULT_ENVIRONMENT = Path(".cache/gnu-radio-environment/snapshot.json")
 DEFAULT_OUTPUT = Path(".cache/gnu-radio-agent/dsp-review.json")
+DEFAULT_HISTORY = Path(".cache/gnu-radio-agent/reviews")
+DEFAULT_CLEARANCE = Path(".cache/gnu-radio-agent/reviewer-cleared-candidate-ir.json")
+DEFAULT_CLEARANCE_HISTORY = Path(".cache/gnu-radio-agent/clearances")
 
 
 def _add_evidence_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--candidate", type=Path, default=DEFAULT_CANDIDATE)
     parser.add_argument("--index", type=Path, default=DEFAULT_INDEX)
     parser.add_argument("--environment", type=Path, default=DEFAULT_ENVIRONMENT)
+
+
+def _add_storage_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--history-dir", type=Path, default=DEFAULT_HISTORY)
+    parser.add_argument("--clearance-output", type=Path, default=DEFAULT_CLEARANCE)
+    parser.add_argument("--clearance-history-dir", type=Path, default=DEFAULT_CLEARANCE_HISTORY)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -31,11 +43,20 @@ def _parser() -> argparse.ArgumentParser:
 
     context = commands.add_parser("context", help="return immutable evidence for the reviewer")
     _add_evidence_arguments(context)
+    _add_storage_arguments(context)
+
+    status = commands.add_parser("status", help="tell the planner whether the current state needs review")
+    _add_evidence_arguments(status)
+    _add_storage_arguments(status)
+
+    get = commands.add_parser("get", help="return the recorded review for the current candidate state")
+    _add_evidence_arguments(get)
+    _add_storage_arguments(get)
 
     submit = commands.add_parser("submit", help="record a provenance-bound advisory review")
     _add_evidence_arguments(submit)
+    _add_storage_arguments(submit)
     submit.add_argument("--document", required=True, help="dsp-review/v1 JSON object")
-    submit.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     return parser
 
 
@@ -46,23 +67,113 @@ def _read(path: Path) -> dict[str, Any]:
     return document
 
 
+def _receipt(review: dict[str, Any], path: Path) -> dict[str, Any]:
+    artifact = review.get("artifact", {})
+    return {
+        "review_id": artifact.get("review_id"),
+        "candidate_ir_id": review.get("candidate_ir_id"),
+        "review_state_id": review.get("review_state_id"),
+        "verdict": review.get("verdict"),
+        "output": str(path),
+    }
+
+
+def _write_clearance(
+    clearance: dict[str, Any],
+    output: Path,
+    history_dir: Path,
+) -> tuple[Path, Path]:
+    clearance_id = clearance["artifact"]["clearance_id"]
+    history_dir.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    versioned_output = history_dir / f"{clearance_id}.json"
+    serialized = json.dumps(clearance, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    versioned_output.write_text(serialized, encoding="utf-8")
+    output.write_text(serialized, encoding="utf-8")
+    return output, versioned_output
+
+
+def _clearance_path(args: argparse.Namespace, review: dict[str, Any]) -> str | None:
+    if review.get("verdict") != "plausible" or not args.clearance_output.exists():
+        return None
+    clearance = _read(args.clearance_output)
+    if (
+        clearance.get("candidate_ir_id") == review.get("candidate_ir_id")
+        and clearance.get("review_id") == review.get("artifact", {}).get("review_id")
+    ):
+        return str(args.clearance_output)
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         candidate = _read(args.candidate)
         index = _read(args.index)
         environment = _read(args.environment)
+        context = ReviewContextBuilder().build(candidate, index, environment)
+        store = ReviewArtifactStore(args.output, args.history_dir)
+        existing = store.find_for_state(
+            context["review_state_id"],
+            context["candidate_ir_id"],
+            context["block_snapshot_id"],
+            context["environment_snapshot_id"],
+        )
         if args.command == "context":
-            result = ReviewContextBuilder().build(candidate, index, environment)
+            result = {
+                **context,
+                "review_required": existing is None,
+                "existing_review": _receipt(*existing) if existing else None,
+            }
+        elif args.command == "status":
+            result = {
+                "candidate_ir_id": context["candidate_ir_id"],
+                "review_state_id": context["review_state_id"],
+                "review_required": existing is None,
+                "existing_review": _receipt(*existing) if existing else None,
+            }
+            if existing:
+                result["clearance_output"] = _clearance_path(args, existing[0])
+        elif args.command == "get":
+            if existing is None:
+                raise ValueError("the current candidate state has not been reviewed")
+            review, path = existing
+            result = {
+                **review,
+                "output": str(path),
+                "clearance_output": _clearance_path(args, review),
+            }
+        elif existing is not None:
+            review, path = existing
+            result = {
+                **review,
+                "output": str(path),
+                "clearance_output": _clearance_path(args, review),
+                "reused": True,
+            }
         else:
             document = json.loads(args.document)
             result = DspReviewRecorder().record(document, candidate, index, environment)
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(
-                json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            result = {**result, "output": str(args.output)}
+            versioned_output = store.save(result)
+            clearance_output: str | None = None
+            clearance_versioned_output: str | None = None
+            if result["verdict"] == "plausible":
+                clearance = ReviewerClearanceRecorder().record(candidate, result, index, environment)
+                clearance_path, clearance_history_path = _write_clearance(
+                    clearance,
+                    args.clearance_output,
+                    args.clearance_history_dir,
+                )
+                clearance_output = str(clearance_path)
+                clearance_versioned_output = str(clearance_history_path)
+            result = {
+                **result,
+                "output": str(args.output),
+                "versioned_output": str(versioned_output),
+                "clearance_output": clearance_output,
+                "clearance_versioned_output": clearance_versioned_output,
+                "reused": False,
+            }
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return 0
