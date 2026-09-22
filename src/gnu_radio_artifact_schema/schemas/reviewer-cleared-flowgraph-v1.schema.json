@@ -1,23 +1,23 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://gnu-radio-agent.local/schemas/reviewer-cleared-candidate-v1.schema.json",
-  "title": "Reviewer-cleared candidate artifact v1",
-  "description": "System-generated handoff that binds one plausible review to the exact candidate and evidence state.",
+  "$id": "https://gnu-radio-agent.local/schemas/reviewer-cleared-flowgraph-v1.schema.json",
+  "title": "Reviewer-cleared flowgraph IR artifact v1",
+  "description": "System-generated handoff that binds one plausible review to the exact formal flowgraph IR and evidence state.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema_version",
-    "candidate_ir_id",
+    "flowgraph_ir_id",
     "review_id",
     "review_state_id",
     "provenance",
     "clearance",
-    "candidate_ir",
+    "flowgraph_ir",
     "artifact"
   ],
   "properties": {
-    "schema_version": {"const": "reviewer-cleared-candidate/v1"},
-    "candidate_ir_id": {"type": "string", "pattern": "^candidate-ir-[0-9a-f]{16}$"},
+    "schema_version": {"const": "reviewer-cleared-flowgraph/v1"},
+    "flowgraph_ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
     "review_id": {"type": "string", "pattern": "^dsp-review-[0-9a-f]{16}$"},
     "review_state_id": {"type": "string", "pattern": "^review-state-[0-9a-f]{16}$"},
     "provenance": {
@@ -38,18 +38,18 @@
         "statement": {"type": "string", "minLength": 1}
       }
     },
-    "candidate_ir": {
+    "flowgraph_ir": {
       "type": "object",
       "required": ["schema_version", "provenance", "artifact"],
       "properties": {
-        "schema_version": {"const": "gnu-radio-candidate-ir/v0"},
+        "schema_version": {"const": "flowgraph-ir/v1"},
         "provenance": {"type": "object"},
         "artifact": {
           "type": "object",
           "required": ["ir_id", "status"],
           "properties": {
-            "ir_id": {"type": "string", "pattern": "^candidate-ir-[0-9a-f]{16}$"},
-            "status": {"const": "candidate_unvalidated"}
+            "ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
+            "status": {"const": "flowgraph_unvalidated"}
           }
         }
       }

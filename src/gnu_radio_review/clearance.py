@@ -12,19 +12,19 @@ from .context import ReviewContextBuilder
 
 
 class ReviewerClearanceRecorder:
-    """Bind a plausible review to its exact candidate for simulation handoff."""
+    """Bind a plausible review to its exact flowgraph for simulation handoff."""
 
     def __init__(self, clock: Callable[[], datetime] | None = None):
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def record(
         self,
-        candidate_ir: dict[str, Any],
+        flowgraph_ir: dict[str, Any],
         review: dict[str, Any],
         block_index: dict[str, Any],
         environment: dict[str, Any],
     ) -> dict[str, Any]:
-        context = ReviewContextBuilder().build(candidate_ir, block_index, environment)
+        context = ReviewContextBuilder().build(flowgraph_ir, block_index, environment)
         review_artifact = review.get("artifact")
         if not isinstance(review_artifact, dict):
             raise ValueError("review artifact metadata is missing")
@@ -33,19 +33,19 @@ class ReviewerClearanceRecorder:
             raise ValueError("review artifact.review_id is missing")
         if review_id != self._review_id(review):
             raise ValueError("review content does not match its review_id")
-        if review.get("candidate_ir_id") != context["candidate_ir_id"]:
-            raise ValueError("review does not belong to the current candidate")
+        if review.get("flowgraph_ir_id") != context["flowgraph_ir_id"]:
+            raise ValueError("review does not belong to the current flowgraph")
         if review.get("review_state_id") != context["review_state_id"]:
-            raise ValueError("review state does not match the current candidate evidence")
+            raise ValueError("review state does not match the current flowgraph evidence")
         if review.get("verdict") != "plausible":
-            raise ValueError("only a plausible review can clear a candidate for simulation")
+            raise ValueError("only a plausible review can clear a flowgraph for simulation")
         for field in ("contradictions", "questions"):
             if review.get(field) != []:
                 raise ValueError(f"review clearance requires an empty {field} array")
 
         clearance: dict[str, Any] = {
             "schema_version": CLEARANCE_SCHEMA_VERSION,
-            "candidate_ir_id": context["candidate_ir_id"],
+            "flowgraph_ir_id": context["flowgraph_ir_id"],
             "review_id": review_id,
             "review_state_id": context["review_state_id"],
             "provenance": {
@@ -56,7 +56,7 @@ class ReviewerClearanceRecorder:
                 "status": "reviewer_cleared_for_simulation",
                 "statement": "Reviewer found no blocking counterexample; compilation and simulation have not run.",
             },
-            "candidate_ir": copy.deepcopy(candidate_ir),
+            "flowgraph_ir": copy.deepcopy(flowgraph_ir),
         }
         fingerprint = json.dumps(
             clearance,
@@ -69,7 +69,7 @@ class ReviewerClearanceRecorder:
             "recorded_at": self.clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
             "status": "reviewer_cleared_for_simulation",
             "checked": [
-                "candidate_content_identity",
+                "flowgraph_content_identity",
                 "review_identity",
                 "review_state_identity",
                 "reviewer_clearance_contract",

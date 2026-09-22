@@ -1,7 +1,7 @@
 [project]
 name = "gnu-radio-open-agent-experiment"
 version = "0.1.0"
-description = "OpenCode experiment for GNU Radio environment discovery, block search, and candidate IR generation"
+description = "OpenCode experiment for GNU Radio discovery and Planner-authored flowgraph IR"
 requires-python = ">=3.10"
 dependencies = [
   "jsonschema>=4.10,<5",
@@ -11,7 +11,7 @@ dependencies = [
 [project.scripts]
 gra-blocks = "gnu_radio_block_search.cli:main"
 gra-environment = "gnu_radio_environment.cli:main"
-gra-candidate-ir = "gnu_radio_candidate_ir.cli:main"
+gra-flowgraph-ir = "gnu_radio_flowgraph_ir.cli:main"
 gra-review = "gnu_radio_review.cli:main"
 
 [build-system]

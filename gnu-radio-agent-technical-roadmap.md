@@ -1,750 +1,352 @@
-# 智能体自动生成 GNU Radio 流图：多 Agent 协作对抗技术路线
+# 智能体自动生成 GNU Radio 流图：技术路线
 
-## 1. 项目目标
+## 1. 目标与边界
 
-建设一套从自然语言需求出发，能够扫描真实 GNU Radio 环境、检索已安装 Block、提出
-DSP 流图候选、进行独立对抗审查、生成结构化 IR，并通过编译、沙箱仿真和指标测量逐步
-获得工程证据的系统。
+系统从自然语言需求出发，读取当前 GNU Radio 安装事实，由 Planner 直接设计正式
+Flowgraph IR，再由独立 Reviewer 寻找反例。Reviewer 许可后，后续阶段才把同一份 IR
+确定性生成 GRC、编译并在沙箱中仿真。
 
-本路线不再以 Capability、Fragment、Scenario 白名单覆盖 DSP 组合空间，也不建设一套
-额外的静态 DSP 规则库。GNU Radio Block 是有限的，可以从当前安装的 `*.block.yml`、
-文档和实现来源提取事实；Block 之间可能形成的 DSP 链则是开放的，应由多个职责分离的
-Agent 提出和质疑，再用可执行实验验证。
-
-首版锁定 GNU Radio 3.10.9.2。后续版本适配必须位于 GRC 后端和环境快照中，不能让
-Agent 假设本机安装了不存在的 Block、模块或设备。
+本路线不建设 Capability / Fragment / Scenario 白名单，也不建设试图穷举 DSP 链合理性
+的静态规则库。Block 集合可以扫描和结构化；开放的 DSP 组合由 Agent 设计和质疑，最终
+由可执行证据判断。
 
 核心原则：
 
-1. 环境快照和 Block 快照是事实来源，不使用人工维护的功能白名单替代真实安装状态。
-2. Planner Agent 负责提出候选，Reviewer Agent 负责寻找反例；二者都无权宣布验证通过。
-3. Agent 只修改结构化 IR，不直接自由编写最终 `.grc` 或 Python 流图。
-4. 确定性程序只守住可以直接证明的边界：JSON 结构、快照身份、Block/参数/端口引用、
-   GRC 编译结果、进程状态和测量值。
-5. DSP 合理性不能仅由静态判断确认；无法证明的主张必须转化为可证伪的仿真实验。
-6. 证据优先于置信度。报告应陈述事实、假设、反例、测量和未决项，而不是输出伪精确概率。
-7. 仿真验证通过前不进入真实硬件；射频发射始终需要单独审批。
-8. 每个 Agent 和工具均有明显接口、最小权限和独立测试。
+1. 环境和 Block Snapshot 是安装事实来源。
+2. Planner 直接产生完整 `flowgraph-ir/v1`，不存在宽松 Candidate IR 或自动语义补全层。
+3. Reviewer 只审查精确 IR，不接收 Planner 的隐藏推理，也不修改 IR。
+4. Planner 每次修订都重新提交完整 IR，不提交 IR Patch。
+5. 确定性程序只检查能从 Schema、Snapshot 和运行结果直接证明的事实。
+6. Reviewer 的 `plausible` 只结束双 Agent 循环并许可进入仿真，不表示流图已验证。
+7. 每个 Reviewer 许可 IR 都必须经过 GRC 生成、编译和仿真。
+8. 仿真成功前不进入真实 SDR；射频发射始终需要单独授权。
 
----
+首个后端目标固定为 GNU Radio 3.10.9.2。版本差异必须显式记录在 Environment Snapshot
+和 IR 的 `target` 中。
 
-## 2. 明确不采用的路线
-
-本项目当前不建设以下内容：
-
-- Capability / Fragment / Scenario 三级白名单。
-- 为每种 DSP 链人工编写的静态可行性规则。
-- 将所有采样率、带宽和算法知识硬编码成一个全局约束库。
-- 由单个 Agent 同时规划、审查并宣布自己的结果正确。
-- 只依据 LLM 置信度接受流图。
-- Agent 直接生成任意 Python、Embedded Python Block 或 OOT 模块。
-- 未经仿真和审批的真实射频发射。
-
-可以保留的确定性检查只来自可观察事实，不形成独立 DSP 规则目录：
-
-- Block YAML 中声明的参数、端口、domain 和 dtype。
-- 当前环境探测得到的软件、驱动和设备。
-- IR 内的引用关系和基本图结构。
-- `grcc`、生成代码和运行进程的实际结果。
-- 仿真输出中实际测得的频率、功率、SNR、BER、EVM、样本数等指标。
-
----
-
-## 3. 总体架构
+## 2. 总体流程
 
 ```mermaid
 flowchart TD
-    U[用户自然语言需求] --> O[Orchestrator / Planner Agent]
+    U[用户需求] --> P[Planner]
+    B[Block Snapshot] --> P
+    E[Environment Snapshot] --> P
 
-    E[只读环境扫描] --> ES[Environment Snapshot]
-    B[开放式 Block 扫描] --> BS[Block Snapshot]
-    ES --> O
-    BS --> O
+    P --> IR[完整 flowgraph-ir/v1]
+    IR --> RC[Schema 与目录引用检查]
+    RC --> R[独立 DSP Reviewer]
+    B --> R
+    E --> R
 
-    O --> C[Candidate Flowgraph IR]
-    C --> R[DSP Reviewer Subagent]
-    ES --> R
-    BS --> R
+    R -->|revise| P
+    R -->|blocked| U
+    R -->|plausible| C[Reviewer Clearance]
 
-    R -->|发现明确缺陷| P[IR Patch 建议]
-    P --> O
-    R -->|需要证据| X[Experiment Plan]
-
-    C --> M[最小 IR 引用检查]
-    M --> G[确定性 GRC 生成]
+    C --> G[GRC 确定性生成]
     G --> CC[grcc 编译]
     CC --> S[沙箱仿真]
-    X --> S
-    S --> V[指标测量]
-
-    V -->|失败或证据不足| D[结构化诊断]
-    D --> O
-    V -->|通过| Q[Verification Report]
-
-    Q --> H{需要真实硬件?}
-    H -->|否| OUT[交付 IR / GRC / 报告]
-    H -->|是| HG[硬件门禁与人工审批]
+    S --> M[指标测量]
+    M -->|失败诊断| P
+    M -->|通过| V[Verification Report]
 ```
 
-推荐的证据链：
+双 Agent 循环中的对象始终是正式 IR：
 
 ```text
-自然语言需求
-→ 实际环境与 Block 快照
-→ Planner 候选 IR
-→ Reviewer 对抗报告
-→ 可证伪实验计划
-→ 最小引用检查
-→ GRC 生成与编译
-→ 沙箱仿真
-→ DSP 指标报告
-→ 有界 IR 修补
+Flowgraph IR old
+→ Reviewer 提交问题、约束、反例和风险
+→ Planner 综合用户事实与 Reviewer 结果，重新设计完整 Flowgraph IR
+→ Recorder 只检查结构、目录引用、来源和身份
+→ Flowgraph IR new（仍未编译和仿真）
+→ Reviewer 再次独立审查
 ```
 
----
+框架不机械限制循环次数。同一 IR 和证据状态只审查一次，避免靠重复采样等待 Reviewer
+改口。
 
-## 4. 多 Agent 职责划分
+## 3. Agent 职责
 
-### 4.1 Orchestrator / Flowgraph Planner
+### 3.1 Planner
 
-当前主 Agent `gnu-radio-block-planner` 演进为编排者和候选规划者，负责：
+Planner 负责：
 
-- 读取原始用户需求，不依赖预定义 Scenario。
-- 先调用环境扫描，再查询 Block。
-- 对最终使用的每个 Block 调用 `describe`。
-- 提出一个或多个候选拓扑和参数假设。
-- 生成 `candidate-flowgraph-ir`。
-- 调用 DSP Reviewer，而不是自行批准候选。
-- 根据 Reviewer、编译器和仿真诊断提出受限 IR Patch。
-- 达到停止条件时向用户提出最少量关键问题。
+- 读取用户目标并识别会改变拓扑的事实；
+- 扫描环境并检索当前安装的 Block；
+- 对每个实际使用的 Block 调用精确描述；
+- 选择 DSP 拓扑、参数、资产、变量和端口连接；
+- 直接输出完整 `flowgraph-ir/v1`；
+- 根据 Reviewer 或后续编译/仿真诊断重新设计完整 IR；
+- 在缺少不可推导的关键事实时停下询问用户。
 
-Planner 不得：
+Planner 不得发明 Block、参数、端口或设备，不得把检索分数解释为成功概率，不得把
+Recorder 接受解释为 DSP 正确，也不得直接宣布流图可以编译或运行。
 
-- 发明快照中不存在的 Block、端口、参数或设备。
-- 把搜索分数解释为成功概率。
-- 隐藏默认值、假设和未决项。
-- 直接宣布流图可编译、可运行或 DSP 正确。
-- 绕过 Reviewer、编译或仿真门禁。
+### 3.2 DSP Reviewer
 
-### 4.2 DSP Reviewer Subagent
+Reviewer 在独立子会话中接收：
 
-新增 `dsp-reviewer`，以独立子会话审查候选 IR。它只接收产物和证据，不接收 Planner
-的长篇自我解释，从而减少顺着原结论附和的倾向。
+- 用户目标；
+- 已记录的精确 Flowgraph IR；
+- IR 实际引用的 Block 描述；
+- 当前 Block 和 Environment Snapshot。
 
-Reviewer 负责：
+Reviewer 重新分析调制语义、处理顺序、采样率与带宽、频偏与同步、动态范围、文件格式、
+硬件假设和替代拓扑。结论只有：
 
-- 复核用户目标与候选 IR 是否一致。
-- 检查调制制式、信号语义和处理顺序是否自洽。
-- 分析采样率、带宽、频偏、同步、滤波和动态范围假设。
-- 寻找遗漏的前处理、后处理和测量节点。
-- 提出具有实质差异的替代拓扑。
-- 记录无法静态确认但不构成明确矛盾的风险，不额外设计仿真要求。
-- 输出结构化审查报告，但不写入或批准 IR。
+- `revise`：发现明确问题，Planner 应重设计完整 IR；
+- `blocked`：缺少现有工具无法获得、且会实质改变设计的事实；
+- `plausible`：没有发现阻止该 IR 进入必经仿真的明确反例。
 
-Reviewer 的结论只能是：
+Reviewer 不输出置信度，不产生 Patch，不设计“是否需要仿真”的条件，也不能使用
+`approved` 或 `validated`。
 
-- `revise`：发现明确矛盾，应先修改候选。
-- `blocked`：缺少用户事实、实现信息或可用 Block。
-- `plausible`：未发现阻止进入必经仿真阶段的明确反例。
+## 4. 正式 Flowgraph IR
 
-Reviewer 不输出伪精确置信度，也不能把 `plausible` 写成 `validated`。
+Planner 的唯一流图接口是 `flowgraph-ir/v1`。它至少包含：
 
-### 4.3 Experiment Designer（第二阶段再引入）
+- `intent`：用户目标；
+- `target`：后端和目标 GNU Radio 版本；
+- `provenance`：Block 与环境快照 ID；
+- `hardware_binding`：是否需要硬件以及设备绑定；
+- `assets`：输入输出文件等外部资产；
+- `variables`：带 `value_type` 的命名值；
+- `nodes`：精确 Block ID、角色和参数绑定；
+- `connections`：精确输出端口到输入端口；
+- `unresolved` 与 `assumptions`；
+- `validation.status = not_run`；
+- 修订时可选的 `lineage`。
 
-首个 MVP 先使用 Planner + Reviewer。只有二者闭环稳定后，才增加
-`experiment-designer`，负责根据任务与许可 IR 生成必经仿真：
+参数不允许任意 Python 或 GRC 表达式，只能使用：
 
-- 确定性合成信号。
-- 可执行的仿真 IR。
-- 输入扰动集合。
-- 指标及通过阈值。
-- A/B 候选比较方法。
+- `literal`：带显式基本类型的值；
+- `variable_ref`：引用 IR 变量；
+- `asset_ref`：引用文件资产；
+- `catalog_symbol`：引用 Block Snapshot 中记录的枚举符号。
 
-它不负责选择最终方案，测量工具返回的结果才是证据。
+修订 lineage 精确记录 `parent_flowgraph_ir_id`、`source_review_id` 和
+`addressed_findings`。父 IR 仍保存在内容寻址历史中；只修改 lineage 而没有修改流图会
+被拒绝。
 
-### 4.4 Repair Agent（验证闭环稳定后再引入）
+## 5. 确定性组件的边界
 
-Repair Agent 只能接收结构化诊断并产生 IR Patch。首版由 Planner 兼任该职责，避免在
-验证工具尚不稳定时过早增加 Agent 数量。
+`FlowgraphReferenceValidator` 可以直接证明并检查：
 
----
+- JSON Schema 与版本；
+- Snapshot 身份和目标 GNU Radio 版本；
+- 资产、变量、节点 ID 唯一；
+- Block、参数和端口存在；
+- 无默认值参数已显式提供；
+- 变量、资产和枚举引用存在；
+- 端口 domain 和可解析 dtype 没有明显冲突；
+- 多节点图没有孤立节点；
+- 硬件 Block 与 `hardware_binding` 声明一致。
 
-## 5. Agent 间的协作与对抗协议
+它明确不证明：
 
-### 5.1 Planner 向 Reviewer 提交的最小上下文
+- DSP 算法和操作顺序正确；
+- 采样率、带宽或增益链合理；
+- GRC 可以生成；
+- `grcc` 可以编译；
+- 仿真指标通过；
+- 运行时或硬件安全。
+
+`FlowgraphIrRecorder` 不选择 Block、不补参数、不应用 Reviewer 建议、不重写连接。它只在
+上述检查通过后，为 Planner 提交的同一份 IR 增加系统拥有的内容 ID、时间戳、检查范围，
+并执行血缘和不可变历史检查。
+
+## 6. Reviewer 协议与终止条件
+
+审查上下文示意：
 
 ```json
 {
+  "schema_version": "dsp-review-context/v1",
   "request": "用户原始需求",
-  "candidate_ir_id": "candidate-ir-...",
+  "flowgraph_ir_id": "flowgraph-ir-...",
+  "review_state_id": "review-state-...",
   "block_snapshot_id": "blocks-...",
   "environment_snapshot_id": "environment-...",
-  "candidate_ir": {},
+  "flowgraph_ir": {},
   "selected_block_descriptions": [],
-  "unresolved": [],
-  "assumptions": []
+  "environment": {}
 }
 ```
 
-不提交 Planner 的隐藏推理过程。Reviewer 必须从可审计产物重新判断。
+Reviewer 输出 `dsp-review/v1`，并用 `flowgraph_ir_id` 绑定精确 IR。Agent task 返回的文本
+不是权威结果；Planner 必须读取持久化 Review。
 
-### 5.2 Reviewer 输出
+双 Agent 循环只在以下条件终止：
 
-```json
-{
-  "schema_version": "dsp-review/v1",
-  "candidate_ir_id": "candidate-ir-...",
-  "provenance": {
-    "block_snapshot_id": "blocks-...",
-    "environment_snapshot_id": "environment-..."
-  },
-  "verdict": "plausible",
-  "summary": "未发现阻止该候选进入仿真的明确反例",
-  "confirmed_facts": [],
-  "contradictions": [],
-  "risks": [
-    {
-      "code": "FRONTEND_RATE_UNVERIFIED",
-      "claim": "当前输入采样率可直接进入解调器",
-      "evidence": [],
-      "why_unresolved": "Block 契约不足以证明内部滤波适用性"
-    }
-  ],
-  "alternatives": [],
-  "questions": [],
-  "review_scope": {
-    "status": "advisory_unvalidated",
-    "statement": "本报告是咨询性分析，不是编译或仿真证据。"
-  }
-}
-```
+1. Review verdict 是 `plausible`；
+2. `contradictions` 和 `questions` 都为空；
+3. Review、Flowgraph IR 和两个 Snapshot 的内容身份一致；
+4. 系统成功生成 `reviewer-cleared-flowgraph/v1`。
 
-### 5.3 对抗循环
+此时 Planner 最终返回 Clearance 中嵌入的精确 `flowgraph_ir`。状态仍是
+`reviewer_cleared_for_simulation`，不是 `simulation_verified`。
 
-```text
-Planner 生成候选
-→ Reviewer 寻找反例
-→ Planner 接受、拒绝或用另一候选回应
-→ Reviewer 复审修改后的产物
-→ 进入编译/仿真，或停下询问用户
-```
+`revise` 时 Planner 根据报告重新设计完整 IR。`blocked` 时只询问无法由现有工具获得的
+必要事实。若 IR、用户事实和证据均未改变，则复用已有 Review，不再次调用模型。
 
-循环不设置固定次数。只有 Candidate、用户事实或执行证据发生变化时才重新审查；状态
-不变时复用原 Review，不通过重复采样等待 Reviewer 改口。Reviewer 返回 `plausible` 只
-允许进入下一验证阶段，不能替代编译和仿真。明确矛盾要求 Planner 修订，缺少必要事实
-则暂停并请求用户介入；其余未验证风险随许可 IR 进入统一的必经仿真阶段。
+## 7. Block 与环境事实
 
----
+Block Snapshot 从当前安装的 `*.block.yml` 生成，包含：
 
-## 6. 事实来源与 Block 模式
+- Block ID、label、module 和来源；
+- 参数 ID、dtype、默认值、枚举和断言；
+- 输入输出端口、domain、dtype 和动态类型选项；
+- 文档、flags、检索概念和副作用提示；
+- 重复 ID 和解析失败诊断。
 
-Block 数量有限，因此对当前安装的所有 Block 建立统一模式是可行的。模式直接从系统
-事实生成，不再人工维护额外 DSP 规则：
+语义词表只扩展搜索词，不决定 Block 是否可用或 DSP 链是否合理。搜索 score 是检索排序，
+不是置信度。
 
-- Block ID、label、module 和来源文件。
-- 输入输出端口、stream/message domain、dtype 和动态类型选项。
-- 参数 ID、dtype、默认值、枚举和断言。
-- YAML documentation、flags 和模板引用。
-- 中英文语义别名，用于检索而非准入。
-- 可选的安装实现来源和版本信息。
+Environment Snapshot 与 Block Snapshot 是独立接口。环境探针只读，并保留命令不存在、
+失败和超时状态；驱动存在不代表设备存在。当前阶段的离线文件任务不要求硬件，但任何
+硬件 IR 都必须绑定快照中明确存在的设备。
 
-Block Snapshot 必须：
-
-- 内容寻址并带 `snapshot_id`。
-- 保留重复 ID、解析失败等诊断。
-- 能按自然语言、模块、domain、输入类型和输出类型检索。
-- 能按精确 ID 返回完整规范化记录。
-- 不把搜索分数当成 DSP 适用性结论。
-
-后续可以新增只读 `block-implementation-inspect` 工具，让 Reviewer 查看本机安装实现的
-构造逻辑和文档，但仍不把这些信息复制成另一套手工规则库。
-
----
-
-## 7. 环境与硬件快照
-
-环境扫描与 Block 扫描保持独立接口，由 Planner 在同一任务中分别调用。
-
-首版环境快照包括：
-
-- GNU Radio 和 Python 版本。
-- UHD、SoapySDR 探测结果。
-- ALSA 输入输出设备。
-- 每条命令的存在性、返回码、超时和设备数量。
-- 隐私处理后的设备 ID 和序列号指纹。
-
-重要约束：
-
-- 驱动存在不代表设备存在。
-- 探测失败不等于没有设备，必须保留失败状态。
-- Agent 只能绑定快照中明确存在并具有所需能力的设备。
-- 环境发生变化后必须生成新快照，旧 IR 不能静默重绑定。
-- Reviewer 应区分 SDR、音频后端和普通音频设备，不能只依据探针数量推断设备类型。
-
----
-
-## 8. 中间产物和可追溯性
-
-每个任务按阶段产生独立产物：
+## 8. 权威产物与工具
 
 ```text
 .cache/gnu-radio-blocks/index.json
 .cache/gnu-radio-environment/snapshot.json
-.cache/gnu-radio-agent/candidate-ir.json
-.cache/gnu-radio-agent/dsp-review.json
-.cache/gnu-radio-agent/reviewer-cleared-candidate-ir.json
-.cache/gnu-radio-agent/experiment-plan.json
 .cache/gnu-radio-agent/flowgraph-ir.json
-.cache/gnu-radio-agent/generated/flowgraph.grc
-.cache/gnu-radio-agent/generated/flowgraph.py
-.cache/gnu-radio-agent/verification-report.json
-.cache/gnu-radio-agent/repair-history.jsonl
+.cache/gnu-radio-agent/flowgraphs/flowgraph-ir-<id>.json
+.cache/gnu-radio-agent/dsp-review.json
+.cache/gnu-radio-agent/reviews/dsp-review-<id>.json
+.cache/gnu-radio-agent/reviewer-cleared-flowgraph-ir.json
+.cache/gnu-radio-agent/generated/flowgraph.grc            # 后续
+.cache/gnu-radio-agent/generated/flowgraph.py             # 后续
+.cache/gnu-radio-agent/verification-report.json           # 后续
 ```
 
-每个下游产物必须记录上游产物 ID，形成可重放证据链。Agent 文本回答不是权威产物。
-
-### 8.1 Candidate IR
-
-当前 `gnu-radio-candidate-ir/v0` 用于实验，至少包含：
-
-- 用户意图。
-- Block 与环境快照 ID。
-- 硬件绑定。
-- 变量和参数。
-- Block 节点与连接。
-- 未决项和假设。
-- 明确的 `validation.status = not_run`。
-
-当前记录器只检查快照身份、Block 引用和节点 ID。它接受候选不代表 DSP 正确。
-Planner 修订候选时提交完整新 Candidate，并记录父 Candidate 与来源 Review；Reviewer
-返回 `plausible` 后由确定性记录器生成与二者精确绑定的仿真交接产物。该许可不包含编译
-或仿真结论。
-
-### 8.2 正式 Flowgraph IR
-
-进入 GRC 生成前升级为 `flowgraph-ir/v1`，增加：
-
-- 明确的端口引用。
-- 参数值的类型和来源。
-- 外部输入文件或设备绑定。
-- 候选与 Reviewer 报告 ID。
-- 实验计划和验收指标引用。
-- 生成目标 GNU Radio 版本。
-- 当前验证阶段和诊断历史。
-
-正式 IR 仍不嵌入任意 Python 表达式。
-
----
-
-## 9. 验证体系：从反例到执行证据
-
-### 9.1 最小静态检查
-
-只检查可以从 IR 和 Block Snapshot 直接证明的内容：
-
-- JSON 结构和版本。
-- 快照身份。
-- Block、参数和端口是否存在。
-- 节点 ID 和连接引用是否完整。
-- 端口声明的 domain/dtype 是否明显冲突。
-- 是否存在孤立节点或非法自环。
-- 是否包含禁止的任意代码字段。
-
-不在这一层判断完整 DSP 链是否合理。
-
-### 9.2 GRC 生成与编译
-
-确定性后端根据 IR 和目标版本生成 `.grc`，再调用 `grcc`。成功编译能够证明：
-
-- 当前版本认识这些 Block。
-- GRC 序列化结构可接受。
-- 参数表达式可以生成代码。
-- Python 模块至少能够导入和实例化到编译阶段。
-
-编译成功仍不能证明 DSP 输出正确。
-
-### 9.3 沙箱仿真
-
-每个 Reviewer 许可 IR 都必须进入沙箱仿真；仿真计划由任务和 IR 统一生成，不依赖
-Reviewer 额外提出实验要求。沙箱运行要求：
-
-- 默认不访问 SDR 硬件。
-- 禁止射频发射和任意网络。
-- 固定随机种子和运行时长。
-- 限制 CPU、内存和输出大小。
-- 记录 stdout、stderr、退出状态和超时。
-- 保存输入信号、输出信号及生成文件的哈希。
-
-### 9.4 DSP 指标
-
-指标由任务和实验计划定义，而不是对所有链使用同一套规则。常见测量包括：
-
-- 输出样本数、采样率和运行时间。
-- NaN、Inf、削波和静音比例。
-- 主音调频率误差和幅度误差。
-- 带内/带外功率、SNR 和频谱泄漏。
-- BER、EVM、星座聚类和同步锁定时间。
-- 不同候选的 CPU、延迟和内存差异。
-
-验证报告必须区分：测得事实、阈值、是否通过、测量工具版本和未覆盖风险。
-
----
-
-## 10. Agent 驱动的验证与修补
-
-Agent 不解析一大段无结构日志后随意改图。每个工具返回结构化诊断，例如：
-
-```json
-{
-  "stage": "grcc_compile",
-  "status": "failed",
-  "code": "UNKNOWN_PARAMETER",
-  "node_id": "wbfm_demod",
-  "parameter": "audio_decim",
-  "available_parameters": ["quad_rate", "audio_decimation"]
-}
-```
-
-Planner 或未来 Repair Agent 只能输出受限 Patch：
-
-```json
-{
-  "base_ir_id": "flowgraph-ir-...",
-  "operations": [
-    {
-      "op": "replace_parameter",
-      "node_id": "wbfm_demod",
-      "parameter": "audio_decimation",
-      "value": 10
-    }
-  ],
-  "addresses": ["UNKNOWN_PARAMETER"]
-}
-```
-
-Patch 应用后必须生成新 IR ID，再次经过 Reviewer 和相关验证阶段。禁止原地覆盖审计历史。
-
----
-
-## 11. OpenCode 编排方案
-
-### 11.1 MVP Agent
-
-```text
-.opencode/agents/
-├── gnu-radio-block-planner.md   # primary
-└── dsp-reviewer.md              # subagent
-```
-
-主 Agent 只允许调用 `dsp-reviewer`，不开放通用子 Agent：
-
-```yaml
-permission:
-  "*": deny
-  question: allow
-  gnu-radio-environment_scan: allow
-  gnu-radio-blocks_search: allow
-  gnu-radio-blocks_describe: allow
-  gnu-radio-candidate-ir_emit: allow
-  task:
-    "*": deny
-    dsp-reviewer: allow
-```
-
-Reviewer 使用独立权限：
-
-```yaml
-permission:
-  "*": deny
-  gnu-radio-blocks_search: allow
-  gnu-radio-blocks_describe: allow
-  gnu-radio-dsp-review_*: allow
-```
-
-### 11.2 工具演进
-
-当前已有：
+当前 OpenCode 工具：
 
 - `gnu-radio-environment_scan`
 - `gnu-radio-blocks_search`
 - `gnu-radio-blocks_describe`
-- `gnu-radio-candidate-ir_emit`
+- `gnu-radio-flowgraph-ir_emit`
 - `gnu-radio-dsp-review_context`
 - `gnu-radio-dsp-review_status`
 - `gnu-radio-dsp-review_get`
 - `gnu-radio-dsp-review_submit`
 
-下一步新增：
+下一阶段新增 GRC 生成、编译、沙箱运行和指标工具。工具描述必须声明它能证明和不能证明
+什么。
 
-- `gnu-radio-ir_validate`
-- `gnu-radio-grc_generate`
-- `gnu-radio-grc_compile`
-- `gnu-radio-simulation_run`
-- `gnu-radio-metrics_evaluate`
-- `gnu-radio-ir_patch`
+## 9. 后续验证链
 
-工具描述必须清楚说明它能证明什么、不能证明什么，避免 Agent 把“工具调用成功”解释成
-“流图验证成功”。
+### 9.1 GRC 生成与编译
 
----
+确定性后端把 Reviewer 许可的同一份 IR 序列化为 GNU Radio 3.10.9.2 `.grc`，再调用
+`grcc`。后端只映射 IR 中已经存在的对象，不参与 DSP 设计。相同 IR 和后端版本必须生成
+相同 GRC。
 
-## 12. 分阶段建设计划
+编译诊断必须结构化，至少给出阶段、错误代码、节点、参数或连接以及原始日志引用。
+编译成功只证明当前版本接受序列化并能生成/导入代码，不证明 DSP 输出正确。
 
-### 阶段 A：开放事实层与候选 IR（已完成基础版本）
+### 9.2 必经沙箱仿真
 
-实现：
+每个 Reviewer 许可 IR 都进入仿真，不由 Reviewer 额外要求。沙箱默认禁止 SDR、TX 和任意
+网络，固定随机种子和运行时长，限制 CPU、内存及输出大小，并记录输入输出哈希、退出
+状态和日志。
 
-- 扫描本机全部 `*.block.yml`。
-- Block 标准化、语义增强和内容寻址索引。
-- GNU Radio、UHD、SoapySDR 和 ALSA 只读扫描。
-- OpenCode + DeepSeek 自定义工具接入。
-- 候选 IR 最小记录器。
-- 一次真实环境、Block 和 Agent 端到端试验。
+实验和指标依据具体任务生成，例如输出样本数、NaN/Inf、削波、音调误差、SNR、带外
+功率、BER 或 EVM。验证报告区分测得事实、阈值、结果和未覆盖风险。
 
-当前事实：
+### 9.3 验证失败后的重新设计
 
-- GNU Radio 3.10.9.2。
-- 扫描到 564 个 Block，无解析诊断。
-- 当前机器未发现 SDR，发现音频设备。
-- 已生成一个离线 WBFM 候选 IR。
-- 实际试验暴露了 Agent 字段错误和硬件解释错误，证明需要独立 Reviewer。
+编译或仿真返回结构化诊断后，由 Planner 产生新的完整 Flowgraph IR，并通过 lineage
+引用父 IR 和诊断来源。新 IR 再次进入 Reviewer 和后续验证。确定性框架不根据诊断自动
+修改语义字段。
 
-完成标准：各组件均能通过 CLI 独立调用和单元测试；候选 IR 明确标记未验证。
+## 10. 分阶段计划
 
-### 阶段 B：Planner / Reviewer 对抗闭环（基础接口已实现）
+### 阶段 A：事实层（已完成）
 
-实现：
+- 扫描并规范化当前安装 Block；
+- 内容寻址 Block Snapshot 和自然语言检索；
+- GNU Radio、SDR、音频只读环境扫描；
+- OpenCode + DeepSeek 工具接入。
 
-- `dsp-reviewer` 子 Agent。
-- `dsp-review/v1` 结构化报告。
-- Review 记录工具。
-- 主 Agent 的定向 Task 权限。
-- Reviewer 独立上下文和最小输入。
-- 一次真实 DeepSeek 对抗审查。
-- 完整 Candidate 修订血缘、重复状态复用和 Reviewer 仿真许可产物。
+### 阶段 B：Planner / Reviewer 正式 IR 循环（当前）
 
-尚待实现：
+- Planner 直接输出 `flowgraph-ir/v1`；
+- JSON Schema 同时约束 OpenCode 工具和 Python 入口；
+- 目录引用、身份、血缘和不可变历史检查；
+- 独立 Reviewer 和 `dsp-review/v1`；
+- 无固定次数的完整 IR 重设计循环；
+- `reviewer-cleared-flowgraph/v1` 仿真交接产物。
 
-- 对更多缺陷夹具执行真实模型循环回归。
+完成标准：Reviewer 审查的 IR 与最终返回 IR 内容一致；不存在 Candidate 降级/升级或
+程序语义补全过程；错误 Block、参数、端口和明显类型冲突在 GRC 生成前被拒绝。
 
-测试：
+### 阶段 C：GRC 后端
 
-- 给 Reviewer 注入不存在的 Block，应指出事实冲突。
-- 给 Reviewer 注入 NBFM/WBFM 错配，应要求修改。
-- 给 Reviewer 注入无法静态确认但没有明确矛盾的链，应记录风险而不是阻塞仿真许可。
-- 同一 Candidate 与证据状态不会被重复送审。
-
-完成标准：Reviewer 不能写 IR，Planner 不能绕过 Review；所有报告带候选和快照 ID。
-
-### 阶段 C：正式 IR 与最小确定性检查
-
-实现：
-
-- `flowgraph-ir/v1`。
-- 参数和端口精确引用。
-- 直接基于 Block Snapshot 的引用检查。
-- 基本 domain/dtype 与图结构检查。
-- IR Patch 和不可变历史。
-
-不实现独立 DSP 静态规则库。无法从 Block Snapshot 证明但不构成矛盾的内容进入
-Reviewer 风险，并随许可 IR 进入必经仿真。
-
-完成标准：不存在的 Block、端口、参数、重复节点和明显类型错误在生成 GRC 前被拒绝。
-
-### 阶段 D：GNU Radio 3.10.9.2 GRC 后端
-
-实现：
-
-- Options、Variable、Block、Connection 序列化。
-- 基础自动布局。
-- IR 到 `.grc` 的确定性输出。
+- GNU Radio 3.10.9.2 Options、Variable、Block、Connection 序列化；
+- 基础布局；
+- 确定性 `.grc` 输出；
 - `grcc` 编译和结构化诊断。
-- 生成产物和版本信息归档。
 
-完成标准：相同 IR 生成相同 `.grc`；首批候选可以由 GRC 打开并生成 Python。
+### 阶段 D：沙箱仿真与测量
 
-### 阶段 E：Experiment Designer 与沙箱仿真
+- 离线合成源和文件 Sink；
+- 资源限制与超时；
+- 面向具体任务的指标；
+- `verification-report/v1`。
 
-实现：
+### 阶段 E：证据驱动闭环
 
-- `experiment-plan/v1`。
-- 合成源和仿真 Sink。
-- 资源受限运行器。
-- 音频、频谱和数字通信基础测量工具。
-- A/B 候选对比报告。
+- Planner 根据编译/仿真诊断重设计完整 IR；
+- Reviewer 复审新 IR；
+- 重复状态和无进展检测；
+- 多类 DSP 缺陷的回归测试。
 
-完成标准：每个许可 IR 都进入可执行仿真，不由 Reviewer 决定是否需要仿真。
+### 阶段 F：真实硬件门禁
 
-### 阶段 F：证据驱动修补
+- RX/TX 权限分离和设备锁；
+- 仿真源到硬件源的显式替换；
+- 参数边界、时长限制、TX 人工审批和紧急停止。
 
-实现：
+## 11. 停止条件
 
-- 结构化编译、运行和指标诊断。
-- IR Patch 工具。
-- Planner/Reviewer 复审。
-- Candidate 或证据变化后重新审查。
-- 重复状态和无进展检测。
+出现以下情况停止自动推进并说明原因：
 
-完成标准：常见 Block/参数/连接错误可自动恢复；无法获得新证据时停止而非循环。
+- 缺少会实质改变拓扑的输入格式、采样率、中心频率或符号率；
+- Planner 与 Reviewer 的分歧无法由当前事实或后续允许的仿真区分；
+- Flowgraph IR、未决问题和证据状态重复，且没有新增事实；
+- 设计需要快照中不存在的 Block、模块或设备；
+- 下一步需要未授权文件、网络、硬件或射频发射；
+- 环境或 Block Snapshot 变化导致证据链失效。
 
-### 阶段 G：真实硬件门禁
-
-实现：
-
-- 设备独占锁和生命周期。
-- RX/TX 权限分离。
-- 仿真源到硬件源的显式替换。
-- 参数边界和运行时长限制。
-- 发射人工审批和紧急停止。
-- 硬件运行审计。
-
-完成标准：没有成功仿真报告时不能进入硬件；任何 TX 未经审批执行次数为零。
-
-### 阶段 H：产品化
-
-实现：
-
-- API、任务队列和 Web 控制台。
-- Agent 子会话、工具调用和产物可视化。
-- 模型、提示词、快照和工具版本审计。
-- 任务复现、取消和归档。
-- 成本、延迟和失败率监控。
-
----
-
-## 13. 停止条件
-
-出现以下任一情况必须停止自动推进并向用户说明：
-
-- 缺少输入格式、采样率、中心频率、符号率等会实质改变拓扑的事实。
-- Planner 与 Reviewer 对算法选择仍存在实质分歧，且当前没有可执行区分实验。
-- Candidate、未决问题和证据组成的状态重复出现，且没有新增事实或可执行实验。
-- 需要使用快照中不存在的 Block、模块或设备。
-- 实验要求访问未授权文件、网络、硬件或射频发射。
-- 仿真指标不足以支持结论。
-- 环境快照已变化，导致当前证据链失效。
-
----
-
-## 14. 建议代码目录
+## 12. 当前目录
 
 ```text
 gnu-radio-agent/
 ├── .opencode/
 │   ├── agents/
 │   │   ├── gnu-radio-block-planner.md
-│   │   ├── dsp-reviewer.md
-│   │   └── experiment-designer.md        # 后续阶段
+│   │   └── dsp-reviewer.md
+│   ├── lib/json-schema.ts
 │   └── tools/
 │       ├── gnu-radio-blocks.ts
 │       ├── gnu-radio-environment.ts
-│       ├── gnu-radio-candidate-ir.ts
-│       ├── gnu-radio-dsp-review.ts
-│       └── gnu-radio-validation.ts
-├── config/
-│   └── block_semantics.yaml               # 检索增强，不是白名单
+│       ├── gnu-radio-flowgraph-ir.ts
+│       └── gnu-radio-dsp-review.ts
+├── config/block_semantics.yaml
 ├── src/
+│   ├── gnu_radio_artifact_schema/
 │   ├── gnu_radio_block_search/
 │   ├── gnu_radio_environment/
-│   ├── gnu_radio_candidate_ir/
-│   ├── gnu_radio_review/
 │   ├── gnu_radio_flowgraph_ir/
-│   ├── gnu_radio_grc_backend/
-│   ├── gnu_radio_sandbox/
-│   └── gnu_radio_metrics/
-├── tests/
-│   ├── fixtures/blocks/
-│   ├── fixtures/signals/
-│   ├── test_block_search.py
-│   ├── test_environment_scanner.py
-│   ├── test_candidate_ir.py
-│   ├── test_review.py
-│   ├── test_grc_backend.py
-│   └── test_simulation.py
-├── opencode.json
-└── pyproject.toml
+│   └── gnu_radio_review/
+└── tests/
+    ├── test_block_search.py
+    ├── test_environment_scanner.py
+    ├── test_flowgraph_ir.py
+    ├── test_review.py
+    └── test_review_loop_cli.py
 ```
 
-不再恢复 `catalog/capabilities`、`catalog/fragments`、`catalog/scenarios` 或 `dsp_rules`
-目录。经过验证的示例可以保留为回归夹具，但不能成为 Agent 允许生成什么的白名单。
-
----
-
-## 15. MVP 验收指标
-
-| 指标 | 目标 |
-|---|---:|
-| 当前安装 Block 扫描覆盖率 | 100% 可读 YAML |
-| Block 解析诊断可追溯率 | 100% |
-| 环境探针状态可追溯率 | 100% |
-| Agent 引用不存在 Block 被记录器接受的次数 | 0 |
-| Candidate IR 带双快照 ID 的比例 | 100% |
-| Candidate IR 明确标记未验证的比例 | 100% |
-| DSP Reviewer 审查覆盖率 | 100% 候选 |
-| Reviewer 写入或直接批准 IR 的次数 | 0 |
-| 被植入的典型 DSP 缺陷检出率 | ≥ 90% |
-| 首批 IR 的 GRC 生成成功率 | ≥ 90% |
-| 首批生成 GRC 的 `grcc` 编译成功率 | ≥ 85% |
-| 仿真报告包含输入、输出和工具哈希的比例 | 100% |
-| 无证据情况下宣称 DSP 已验证的次数 | 0 |
-| 未经审批执行 TX 的次数 | 0 |
-
----
-
-## 16. 首个多 Agent 端到端演示
-
-用户输入：
-
-```text
-读取 /tmp/fm-broadcast.cf32，复数 IQ 采样率 2.4 MHz，信号已居中，
-解调广播 WBFM 并输出到本机 48 kHz 音频设备。
-```
-
-Planner 至少提出两个候选：
-
-```text
-候选 A：
-File Source 2.4 MHz
-→ WBFM Receive, audio_decimation=50
-→ Audio Sink 48 kHz
-
-候选 B：
-File Source 2.4 MHz
-→ Rational Resampler 1/5
-→ WBFM Receive 480 kHz, audio_decimation=10
-→ Audio Sink 48 kHz
-```
-
-Reviewer 不直接选择，而是要求：
-
-- 检查文件存在性和格式。
-- 检查两个候选的 Block 参数和端口事实。
-- 使用携带 1 kHz 音调的合成 WBFM 信号分别运行。
-- 比较恢复音调频率、SNR、带外功率、CPU 和运行稳定性。
-- 记录音频设备不参与 DSP 仿真的替代 Sink。
-
-只有候选通过 `grcc`、沙箱运行和预先声明的指标后，报告才能从
-`candidate_unvalidated` 进入 `simulation_verified`。真实音频设备播放属于随后单独的
-硬件/外设验证步骤，不能反向替代 DSP 仿真证据。
-
----
-
-## 17. 最终交付物
-
-1. GNU Radio 环境与硬件扫描器。
-2. 当前安装 Block 的开放式、可检索快照。
-3. OpenCode Planner Agent。
-4. 独立 DSP Reviewer Subagent。
-5. Candidate IR、DSP Review、Experiment Plan 和正式 Flowgraph IR 格式。
-6. 最小引用与图结构检查器。
-7. GNU Radio 3.10.9.2 GRC 确定性后端。
-8. `grcc` 编译和结构化诊断工具。
-9. 资源受限沙箱运行器。
-10. 面向具体实验的 DSP 指标测量工具。
-11. 可追溯 IR 修订与不可变修补历史。
-12. 硬件运行门禁、审批和审计。
-13. 多 Agent 会话、工具调用和证据链可视化。
-14. 单元、集成、仿真和对抗缺陷测试集。
-
-最终目标不是让多个 Agent 通过讨论形成共识，而是让它们暴露不同假设，并把分歧持续
-压缩为可编译、可运行、可测量、可复现的工程证据。
+最终目标不是让两个 Agent 仅靠讨论形成共识，而是让 Planner 给出可执行的精确设计，
+Reviewer 暴露其假设和反例，再用编译、仿真和测量把结论转换为可重放的工程证据。

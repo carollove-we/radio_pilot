@@ -21,13 +21,13 @@ def _validator(filename: str) -> Draft202012Validator:
     return Draft202012Validator(_schema(filename), format_checker=FormatChecker())
 
 
-CANDIDATE_SCHEMA_VERSION = _schema("gnu-radio-candidate-ir-v0.schema.json")["properties"][
+FLOWGRAPH_SCHEMA_VERSION = _schema("flowgraph-ir-v1.schema.json")["properties"][
     "schema_version"
 ]["const"]
 REVIEW_SCHEMA_VERSION = _schema("dsp-review-v1.schema.json")["properties"]["schema_version"][
     "const"
 ]
-CLEARANCE_SCHEMA_VERSION = _schema("reviewer-cleared-candidate-v1.schema.json")["properties"][
+CLEARANCE_SCHEMA_VERSION = _schema("reviewer-cleared-flowgraph-v1.schema.json")["properties"][
     "schema_version"
 ]["const"]
 
@@ -44,8 +44,8 @@ def _validate(document: Any, filename: str, label: str) -> None:
     raise ValueError(f"{label} schema violation at {location}: {error.message}")
 
 
-def validate_candidate_draft(document: Any) -> None:
-    _validate(document, "gnu-radio-candidate-ir-v0.schema.json", "candidate IR")
+def validate_flowgraph_draft(document: Any) -> None:
+    _validate(document, "flowgraph-ir-v1.schema.json", "flowgraph IR")
 
 
 def validate_review_draft(document: Any) -> None:
@@ -55,6 +55,6 @@ def validate_review_draft(document: Any) -> None:
 def validate_clearance_artifact(document: Any) -> None:
     _validate(
         document,
-        "reviewer-cleared-candidate-v1.schema.json",
+        "reviewer-cleared-flowgraph-v1.schema.json",
         "reviewer clearance",
     )

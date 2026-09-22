@@ -1,0 +1,320 @@
+from __future__ import annotations
+
+import copy
+import unittest
+from datetime import datetime, timezone
+
+from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+
+
+BLOCK_INDEX = {
+    "schema_version": "gnu-radio-block-index/v1",
+    "snapshot_id": "blocks-real",
+    "blocks": [
+        {
+            "id": "blocks_file_source",
+            "label": "File Source",
+            "parameters": [
+                {
+                    "id": "file",
+                    "dtype": "file_open",
+                    "has_default": False,
+                    "default": None,
+                    "options": [],
+                },
+                {
+                    "id": "type",
+                    "dtype": "enum",
+                    "has_default": True,
+                    "default": "complex",
+                    "options": ["complex", "float"],
+                },
+            ],
+            "inputs": [],
+            "outputs": [
+                {"id": "0", "domain": "stream", "dtype": "${ type }"}
+            ],
+            "semantics": {"hardware_related": False},
+        },
+        {
+            "id": "blocks_complex_to_mag",
+            "label": "Complex to Mag",
+            "parameters": [],
+            "inputs": [{"id": "0", "domain": "stream", "dtype": "complex"}],
+            "outputs": [{"id": "0", "domain": "stream", "dtype": "float"}],
+            "semantics": {"hardware_related": False},
+        },
+        {
+            "id": "blocks_wavfile_sink",
+            "label": "WAV File Sink",
+            "parameters": [
+                {
+                    "id": "file",
+                    "dtype": "file_save",
+                    "has_default": False,
+                    "default": None,
+                    "options": [],
+                },
+                {
+                    "id": "samp_rate",
+                    "dtype": "int",
+                    "has_default": False,
+                    "default": None,
+                    "options": [],
+                },
+            ],
+            "inputs": [{"id": "0", "domain": "stream", "dtype": "float"}],
+            "outputs": [],
+            "semantics": {"hardware_related": False},
+        },
+    ],
+}
+
+ENVIRONMENT = {
+    "schema_version": "gnu-radio-environment/v1",
+    "snapshot_id": "environment-real",
+    "gnuradio_version": "3.10.9.2",
+    "devices": [],
+}
+
+
+def flowgraph_document() -> dict:
+    return {
+        "schema_version": "flowgraph-ir/v1",
+        "intent": "demodulate an AM IQ file to WAV",
+        "target": {"backend": "grc", "gnuradio_version": "3.10.9.2"},
+        "provenance": {
+            "block_snapshot_id": "blocks-real",
+            "environment_snapshot_id": "environment-real",
+        },
+        "hardware_binding": {"required": False, "devices": []},
+        "assets": [
+            {
+                "id": "iq_input",
+                "kind": "file",
+                "direction": "input",
+                "path": "/tmp/input.cf32",
+                "format": "complex-f32-le",
+            },
+            {
+                "id": "wav_output",
+                "kind": "file",
+                "direction": "output",
+                "path": "/tmp/output.wav",
+                "format": "wav-f32",
+            },
+        ],
+        "variables": [
+            {"id": "audio_rate", "value_type": "integer", "value": 48000}
+        ],
+        "nodes": [
+            {
+                "id": "source",
+                "block_id": "blocks_file_source",
+                "role": "IQ file source",
+                "parameters": {
+                    "file": {"kind": "asset_ref", "asset_id": "iq_input"},
+                    "type": {"kind": "catalog_symbol", "value": "complex"},
+                },
+            },
+            {
+                "id": "envelope",
+                "block_id": "blocks_complex_to_mag",
+                "role": "AM envelope detector",
+                "parameters": {},
+            },
+            {
+                "id": "sink",
+                "block_id": "blocks_wavfile_sink",
+                "role": "WAV output",
+                "parameters": {
+                    "file": {"kind": "asset_ref", "asset_id": "wav_output"},
+                    "samp_rate": {
+                        "kind": "variable_ref",
+                        "variable_id": "audio_rate",
+                    },
+                },
+            },
+        ],
+        "connections": [
+            {
+                "from": {"node": "source", "port": "0"},
+                "to": {"node": "envelope", "port": "0"},
+            },
+            {
+                "from": {"node": "envelope", "port": "0"},
+                "to": {"node": "sink", "port": "0"},
+            },
+        ],
+        "unresolved": [],
+        "assumptions": ["Input IQ already has a 48 kHz sample rate."],
+        "validation": {
+            "status": "not_run",
+            "statement": "Compilation and simulation have not run.",
+        },
+    }
+
+
+def source_review(flowgraph_ir: dict, verdict: str = "revise") -> dict:
+    document = {
+        "schema_version": "dsp-review/v1",
+        "flowgraph_ir_id": flowgraph_ir["artifact"]["ir_id"],
+        "review_state_id": "review-state-0000000000000000",
+        "provenance": copy.deepcopy(flowgraph_ir["provenance"]),
+        "verdict": verdict,
+        "summary": "Revise the complete formal flowgraph.",
+        "confirmed_facts": [],
+        "contradictions": [],
+        "risks": [],
+        "alternatives": [],
+        "questions": [],
+        "review_scope": {
+            "status": "advisory_unvalidated",
+            "statement": "No simulation has run.",
+        },
+    }
+    document["artifact"] = {
+        "review_id": FlowgraphIrRecorder.content_id(document, "dsp-review"),
+        "recorded_at": "2026-09-21T00:00:00Z",
+        "status": "advisory_unvalidated",
+    }
+    return document
+
+
+class FlowgraphIrRecorderTests(unittest.TestCase):
+    def setUp(self):
+        self.recorder = FlowgraphIrRecorder(
+            clock=lambda: datetime(2026, 9, 21, tzinfo=timezone.utc)
+        )
+
+    def test_records_formal_ir_without_claiming_dsp_validation(self):
+        artifact = self.recorder.record(flowgraph_document(), BLOCK_INDEX, ENVIRONMENT)
+
+        self.assertEqual("flowgraph_unvalidated", artifact["artifact"]["status"])
+        self.assertEqual("flowgraph_schema", artifact["artifact"]["checked"][0])
+        self.assertIn("dsp_correctness", artifact["artifact"]["not_checked"])
+        self.assertTrue(artifact["artifact"]["ir_id"].startswith("flowgraph-ir-"))
+
+    def test_rejects_unknown_block_and_stale_snapshots(self):
+        document = flowgraph_document()
+        document["nodes"][0]["block_id"] = "invented_block"
+        with self.assertRaisesRegex(ValueError, "unknown block"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+        document = flowgraph_document()
+        document["provenance"]["block_snapshot_id"] = "stale"
+        with self.assertRaisesRegex(ValueError, "block_snapshot_id"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+        document = flowgraph_document()
+        document["target"]["gnuradio_version"] = "3.9"
+        with self.assertRaisesRegex(ValueError, "target.gnuradio_version"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+    def test_schema_rejects_missing_fields_and_agent_owned_artifact(self):
+        document = flowgraph_document()
+        del document["connections"]
+        with self.assertRaisesRegex(ValueError, "schema violation.*connections"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+        document = flowgraph_document()
+        document["artifact"] = {"status": "validated"}
+        with self.assertRaisesRegex(ValueError, "schema violation.*artifact"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+    def test_rejects_bad_parameter_and_binding_references(self):
+        document = flowgraph_document()
+        document["nodes"][0]["parameters"]["invented"] = {
+            "kind": "literal",
+            "value_type": "integer",
+            "value": 1,
+        }
+        with self.assertRaisesRegex(ValueError, "unknown parameter"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+        document = flowgraph_document()
+        del document["nodes"][0]["parameters"]["file"]
+        with self.assertRaisesRegex(ValueError, "missing required parameter"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+        document = flowgraph_document()
+        document["nodes"][2]["parameters"]["samp_rate"]["variable_id"] = "missing"
+        with self.assertRaisesRegex(ValueError, "unknown variable"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+        document = flowgraph_document()
+        document["variables"][0]["value_type"] = "string"
+        document["variables"][0]["value"] = "48000"
+        with self.assertRaisesRegex(ValueError, "expects integer"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+        document = flowgraph_document()
+        document["assets"][0]["direction"] = "output"
+        with self.assertRaisesRegex(ValueError, "requires an input asset"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+        document = flowgraph_document()
+        document["nodes"][0]["parameters"]["type"]["value"] = "byte"
+        with self.assertRaisesRegex(ValueError, "unknown catalog symbol"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+    def test_rejects_invalid_connections_and_orphans(self):
+        document = flowgraph_document()
+        document["connections"][0]["from"]["port"] = "missing"
+        with self.assertRaisesRegex(ValueError, "no output port"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+        document = flowgraph_document()
+        document["nodes"][0]["parameters"]["type"]["value"] = "float"
+        with self.assertRaisesRegex(ValueError, "dtype mismatch"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+        document = flowgraph_document()
+        document["connections"] = document["connections"][:1]
+        with self.assertRaisesRegex(ValueError, "orphan node"):
+            self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
+
+    def test_records_full_flowgraph_revision_with_review_lineage(self):
+        parent = self.recorder.record(flowgraph_document(), BLOCK_INDEX, ENVIRONMENT)
+        review = source_review(parent)
+        revised = flowgraph_document()
+        revised["assumptions"] = ["Input IQ has a verified 48 kHz sample rate."]
+        revised["lineage"] = {
+            "parent_flowgraph_ir_id": parent["artifact"]["ir_id"],
+            "source_review_id": review["artifact"]["review_id"],
+            "addressed_findings": ["RATE_ASSUMPTION"],
+        }
+
+        artifact = self.recorder.record(
+            revised,
+            BLOCK_INDEX,
+            ENVIRONMENT,
+            parent_flowgraph=parent,
+            source_review=review,
+        )
+
+        self.assertIn("revision_lineage", artifact["artifact"]["checked"])
+        self.assertNotEqual(parent["artifact"]["ir_id"], artifact["artifact"]["ir_id"])
+
+    def test_rejects_lineage_only_revision(self):
+        parent = self.recorder.record(flowgraph_document(), BLOCK_INDEX, ENVIRONMENT)
+        review = source_review(parent)
+        revised = flowgraph_document()
+        revised["lineage"] = {
+            "parent_flowgraph_ir_id": parent["artifact"]["ir_id"],
+            "source_review_id": review["artifact"]["review_id"],
+            "addressed_findings": ["NO_CHANGE"],
+        }
+
+        with self.assertRaisesRegex(ValueError, "does not change flowgraph content"):
+            self.recorder.record(
+                revised,
+                BLOCK_INDEX,
+                ENVIRONMENT,
+                parent_flowgraph=parent,
+                source_review=review,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

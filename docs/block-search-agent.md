@@ -1,135 +1,107 @@
-# 环境扫描、Block 搜索与 OpenCode 候选 IR 实验
+# 环境扫描、Block 搜索与正式 Flowgraph IR
 
-本实验不使用阶段 0 的 Scenario 白名单。它完成到候选中间 IR，但不做完整 Flowgraph
-IR 验证。它回答：
-
-1. 当前 GNU Radio 安装提供了哪些 GRC Block；
-2. 当前只读探测实际发现了哪些 SDR 和音频设备；
-3. 哪些 Block 与一段自然语言 DSP 需求相关；
-4. 如何把真实快照、Block 选择和未决项记录成候选 IR。
+本实验不使用 Scenario 白名单，也不维护完整 DSP 静态规则库。Planner 从真实环境和
+Block 目录取得事实，并直接设计 `flowgraph-ir/v1`；程序不会把另一种宽松中间表示自动
+转换成流图。当前边界止于 Planner/Reviewer 两个 Agent 的对抗循环，GRC 生成与仿真属于
+下一阶段。
 
 ## 独立组件
 
 | 组件 | 输入 | 输出 | 独立验证方式 |
 |---|---|---|---|
-| `BlockScanner` | 一个或多个 GRC Block 目录 | 规范化记录和解析诊断 | fixture 目录扫描测试 |
-| `BlockNormalizer` | 单个 `*.block.yml` 文档 | 稳定 Block 契约 | 固定 YAML 单元测试 |
-| `SemanticEnricher` | Block 契约、可审阅语义词表 | concepts、别名和副作用提示 | 中英文查询测试 |
-| `BlockIndex` | 扫描记录 | 内容寻址 JSON 快照 | 排序、过滤和快照测试 |
-| `EnvironmentScanner` | 有界只读探测命令 | 隐私处理后的环境快照 | 注入假命令结果的单元测试 |
-| `CandidateIrRecorder` | Agent JSON、两个真实快照 | 标记为未验证的候选 IR | 快照和 Block 引用测试 |
-| `ReviewContextBuilder` | 当前候选、Block 和环境快照 | 冻结的最小审查上下文 | 内容身份、快照陈旧测试 |
-| `DspReviewRecorder` | Reviewer JSON、冻结证据 | `advisory_unvalidated` 审查 | 结论枚举和禁止批准声明测试 |
-| `ReviewArtifactStore` | Candidate 与快照状态 | 当前状态已有 Review 或需送审 | 状态复用测试 |
-| `ReviewerClearanceRecorder` | `plausible` Review 与精确 Candidate | 仿真交接产物 | Review/状态身份测试 |
-| OpenCode 工具 | JSON 参数 | CLI JSON 结果 | 本地工具注册与真实 Agent smoke test |
+| `BlockScanner` | GRC Block 目录 | 规范化记录和解析诊断 | fixture 目录扫描测试 |
+| `BlockNormalizer` | 单个 `*.block.yml` | 参数、端口和动态类型契约 | 固定 YAML 单元测试 |
+| `SemanticEnricher` | Block 契约和检索词表 | concepts、别名、副作用提示 | 中英文查询测试 |
+| `BlockIndex` | 扫描记录 | 内容寻址 Block Snapshot | 排序、过滤和快照测试 |
+| `EnvironmentScanner` | 有界只读命令 | 隐私处理后的环境快照 | 注入探针结果的测试 |
+| `FlowgraphReferenceValidator` | Planner IR、两个快照 | 可证明的引用检查结果或错误 | Block/参数/端口/类型夹具 |
+| `FlowgraphIrRecorder` | 精确 Planner IR、两个快照 | `flowgraph_unvalidated` 产物 | 身份、血缘和无改写测试 |
+| `ReviewContextBuilder` | 当前 IR 和快照 | 冻结的最小审查上下文 | 内容身份和陈旧快照测试 |
+| `DspReviewRecorder` | Reviewer JSON、冻结证据 | `advisory_unvalidated` 报告 | Schema 和身份测试 |
+| `ReviewArtifactStore` | Flowgraph 与证据状态 | 已有 Review 或需送审 | 状态复用测试 |
+| `ReviewerClearanceRecorder` | `plausible` Review 与精确 IR | 仿真交接产物 | Review/IR 身份测试 |
 
-Fragment 和 Scenario 以后可以作为另一个检索源接入。当前分支已删除旧阶段 0 资产，
-`config/block_semantics.yaml` 不是白名单，它只提供搜索概念、同义词和中英文别名。
-搜索结果中的 `score` 是确定性检索分数，不是概率或模型置信度。
+`config/block_semantics.yaml` 只增强检索，不是准入白名单；搜索分数是确定性文本匹配分数，
+不是成功概率或模型置信度。
 
-## Block 索引和搜索
+## Block 与环境事实
 
 ```bash
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search build-index
-
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search search \
   'FM 解调到音频' --input-type complex --output-type float
-
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search describe \
-  analog_quadrature_demod_cf
-```
-
-索引默认写入 `.cache/gnu-radio-blocks/index.json`，不提交到 Git。索引中的
-`snapshot_id` 由 Block 内容和语义词表版本计算。`--refresh` 会重新扫描软件目录。
-扫描路径按“系统目录、`GRC_BLOCKS_PATH`、显式 `--block-dir`”依次覆盖；出现同名
-Block 时会保留诊断，并以靠后的目录为准。`parameters_without_default` 只陈述 YAML
-中没有显式默认值，不等于这些参数都必须向用户提问。
-
-## 环境扫描
-
-```bash
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search describe analog_quadrature_demod_cf
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_environment scan
 ```
 
-输出默认保存在 `.cache/gnu-radio-environment/snapshot.json`。扫描器只调用有界、只读的
-`gnuradio-config-info`、`uhd_find_devices`、`SoapySDRUtil --find`、`arecord -l` 和
-`aplay -l`；命令不存在、失败和超时都会写入 `probes`，不能被解释为“没有问题”。原始
-硬件序列号不会进入快照，只保留 SHA-256 截断指纹。
+Block 索引写入 `.cache/gnu-radio-blocks/index.json`，其 `snapshot_id` 由规范化内容和语义
+配置版本决定。环境快照写入 `.cache/gnu-radio-environment/snapshot.json`；探针不存在、
+失败或超时都被显式保留，原始硬件序列号不会进入快照。
 
-## 候选 IR
+## Planner 直接产生正式 IR
 
-Agent 产生 `gnu-radio-candidate-ir/v0`，包含意图、Block/环境快照 ID、硬件绑定、变量、
-节点、连接、未决项、假设和验证状态。静态结构由
-`src/gnu_radio_artifact_schema/schemas/gnu-radio-candidate-ir-v0.schema.json` 校验；Agent
-不能提交系统拥有的 `artifact` 元数据。`CandidateIrRecorder` 再检查运行时关系：
+Planner 的唯一流图输出是 `flowgraph-ir/v1`，包含：
 
-- 两个快照 ID 是当前实际快照；
-- 所有 `block_id` 存在于当前 Block 索引；
-- 节点 ID 不重复；
-- 修订 lineage 精确指向当前父 Candidate 和来源 Review，且候选内容确实改变。
+- 目标 GNU Radio 版本以及 Block/环境快照 ID；
+- 输入、输出文件等资产；
+- 带基本类型的变量；
+- 精确 Block ID、节点角色和参数绑定；
+- 精确输出端口到输入端口的连接；
+- 假设、未决项和 `validation.status = not_run`；
+- 修订时的父 IR、来源 Review 和已处理问题。
 
-结果默认保存到 `.cache/gnu-radio-agent/candidate-ir.json`，且明确列出尚未检查的端口、
-类型、采样率、参数、连通性、运行安全等项目。因此它是后续 IR 设计和验证器的输入，
-不是可运行流图。
+参数值只允许四种绑定：`literal`、`variable_ref`、`asset_ref` 和 `catalog_symbol`。这样
+Planner 仍负责语义设计，但后续后端不需要执行任意 Agent 表达式。
 
-## DSP Reviewer
+`FlowgraphReferenceValidator` 只检查当前事实能直接证明的边界：Schema、快照身份、目标
+版本、唯一 ID、Block/参数/端口存在性、必填参数、绑定引用、枚举值、端口 domain、明显
+dtype 冲突、孤立节点和硬件声明。它不判断 DSP 合理性、采样率链、GRC 可生成性、编译、
+仿真或运行安全。
 
-Planner 记录候选后，只能通过 OpenCode 的 task 权限启动 `dsp-reviewer`。该子智能体运行在
-独立会话，不接收 Planner 的隐藏推理；`gnu-radio-dsp-review_context` 从磁盘重新装配：
+`FlowgraphIrRecorder` 不进行语义补全，也不会应用 Reviewer Patch。它把 Planner 的同一份
+完整 IR 加上内容 ID、检查范围和时间戳后写入：
 
-- 原始意图和完整候选 IR；
-- 候选实际引用的 Block 记录；
-- 当前环境快照；
-- 候选、Block 和环境三者的内容/快照身份。
-
-若候选在记录后被修改、引用了旧快照或 Block 已不存在，context 接口会失败关闭。
-Reviewer 可以重新 `describe` 候选 Block，并用 `search` 寻找实质不同的替代方案，但无权
-调用候选 IR 写入工具或环境重扫工具。
-
-Reviewer 通过 `gnu-radio-dsp-review_submit` 输出 `dsp-review/v1`。结论只能是 `revise`、
-`blocked` 或 `plausible`；其中 `plausible` 只表示尚未发现阻止进入必经仿真阶段的明确
-反例。接口拒绝 `confidence`、`approved`、`validated` 和额外仿真实验要求，并将结果标记为
-`advisory_unvalidated`。其静态契约由
-`src/gnu_radio_artifact_schema/schemas/dsp-review-v1.schema.json` 校验；Recorder 仍负责
-Candidate、Review state 和两个快照的动态绑定。报告默认保存到
-`.cache/gnu-radio-agent/dsp-review.json`。
-
-Planner 通过 `gnu-radio-dsp-review_status` 判断当前 Candidate/快照状态是否已审查，通过
-`gnu-radio-dsp-review_get` 读取权威报告。`revise` 时 Planner 必须重新合成完整 Candidate，
-并记录 `parent_ir_id`、`source_review_id` 和已处理 finding；只增加 lineage 而没有修改候选
-内容会被拒绝。Candidate 与 Review 都按内容 ID 保存版本历史。
-
-循环不限制次数，但状态不变时复用原 Review。只有 `plausible` 且 `contradictions`、
-`questions` 均为空时，记录器才生成
-`.cache/gnu-radio-agent/reviewer-cleared-candidate-ir.json`。该产物是 Planner 最终返回的
-Reviewer 许可 IR，许可范围只到后续仿真入口。
-
-## OpenCode
-
-选择 OpenCode 是因为项目级自定义工具可以直接调用上述 Python JSON 接口，同时可
-禁用 shell、写文件和任意网络等无关工具。仓库包含：
-
-- `.opencode/tools/gnu-radio-blocks.ts`：`search` 和 `describe`；
-- `.opencode/tools/gnu-radio-environment.ts`：只读环境扫描；
-- `.opencode/tools/gnu-radio-candidate-ir.ts`：候选 IR 记录；
-- `.opencode/tools/gnu-radio-dsp-review.ts`：冻结上下文读取和咨询性审查记录；
-- `.opencode/lib/json-schema.ts`：把仓库 JSON Schema 的结构子集转换为模型可见 Zod 参数；
-- `.opencode/agents/gnu-radio-block-planner.md`：环境发现和候选 IR 主 Agent；
-- `.opencode/agents/dsp-reviewer.md`：独立对抗审查子 Agent；
-- `opencode.json`：默认 DeepSeek 模型与最小工具权限。
-
-OpenCode `v1.18.31` 的校验后二进制放在被 Git 忽略的
-`.cache/tools/opencode-v1.18.31/opencode`。项目通过 `DEEPSEEK_API_KEY` 读取密钥，并
-使用 `deepseek-stage0/deepseek-flash`；密钥不写入仓库或 Agent 输出。
-
-```bash
-export DEEPSEEK_API_KEY='...'
-.cache/tools/opencode-v1.18.31/opencode
+```text
+.cache/gnu-radio-agent/flowgraph-ir.json
+.cache/gnu-radio-agent/flowgraphs/flowgraph-ir-<content-id>.json
 ```
 
-OpenCode 应注册 `gnu-radio-environment_scan`、`gnu-radio-blocks_search`、
-`gnu-radio-blocks_describe`、`gnu-radio-candidate-ir_emit`、
+修订必须由 Planner 重新输出完整 IR，并用 `parent_flowgraph_ir_id` 和
+`source_review_id` 建立血缘。只添加血缘而不改变流图内容会被拒绝。
+
+## Reviewer 对抗循环
+
+Reviewer 通过 `gnu-radio-dsp-review_context` 得到精确 IR、其实际引用的 Block 记录和环境
+快照，不接收 Planner 的隐藏推理。它可重新查询 Block，但不能写 IR 或重扫环境。
+
+`dsp-review/v1` 的 verdict 只有：
+
+- `revise`：存在明确缺陷，Planner 需要重新设计完整 IR；
+- `blocked`：缺少无法由现有工具获得的必要事实或实现；
+- `plausible`：没有发现阻止进入必经仿真的明确反例。
+
+循环没有固定次数，但同一个 Flowgraph IR 与快照状态只审查一次。Agent task 返回的文字
+不是权威结果；Planner 必须再调用 `gnu-radio-dsp-review_get` 读取持久化报告。只有
+`plausible` 且 `contradictions`、`questions` 为空，系统才生成：
+
+```text
+.cache/gnu-radio-agent/reviewer-cleared-flowgraph-ir.json
+```
+
+该产物嵌入 Reviewer 实际许可的同一份正式 IR，状态为
+`reviewer_cleared_for_simulation`。它仍未经过 GRC 生成、编译或仿真。
+
+## OpenCode 接口
+
+- `.opencode/tools/gnu-radio-blocks.ts`：`search`、`describe`；
+- `.opencode/tools/gnu-radio-environment.ts`：只读环境扫描；
+- `.opencode/tools/gnu-radio-flowgraph-ir.ts`：记录正式 IR；
+- `.opencode/tools/gnu-radio-dsp-review.ts`：读取审查上下文、状态和提交报告；
+- `.opencode/lib/json-schema.ts`：把同一份 JSON Schema 转为模型可见工具参数；
+- `.opencode/agents/gnu-radio-block-planner.md`：设计和重设计完整 IR；
+- `.opencode/agents/dsp-reviewer.md`：独立对抗审查。
+
+应注册的工具是：`gnu-radio-environment_scan`、`gnu-radio-blocks_search`、
+`gnu-radio-blocks_describe`、`gnu-radio-flowgraph-ir_emit`、
 `gnu-radio-dsp-review_context`、`gnu-radio-dsp-review_status`、
-`gnu-radio-dsp-review_get` 和 `gnu-radio-dsp-review_submit`。只有实际发出 Agent
-请求时才会访问 DeepSeek API 并产生相应费用。
+`gnu-radio-dsp-review_get` 和 `gnu-radio-dsp-review_submit`。

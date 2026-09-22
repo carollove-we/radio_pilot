@@ -19,14 +19,14 @@ class DspReviewRecorder:
     def record(
         self,
         document: dict[str, Any],
-        candidate_ir: dict[str, Any],
+        flowgraph_ir: dict[str, Any],
         block_index: dict[str, Any],
         environment: dict[str, Any],
     ) -> dict[str, Any]:
-        context = ReviewContextBuilder().build(candidate_ir, block_index, environment)
+        context = ReviewContextBuilder().build(flowgraph_ir, block_index, environment)
         validate_review_draft(document)
-        if document.get("candidate_ir_id") != context["candidate_ir_id"]:
-            raise ValueError("candidate_ir_id does not match the current candidate")
+        if document.get("flowgraph_ir_id") != context["flowgraph_ir_id"]:
+            raise ValueError("flowgraph_ir_id does not match the current flowgraph")
 
         provenance = document.get("provenance")
         if provenance.get("block_snapshot_id") != context["block_snapshot_id"]:
@@ -48,7 +48,7 @@ class DspReviewRecorder:
             "status": "advisory_unvalidated",
             "checked": [
                 "review_contract",
-                "candidate_content_identity",
+                "flowgraph_content_identity",
                 "block_snapshot_identity",
                 "environment_snapshot_identity",
             ],

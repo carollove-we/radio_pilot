@@ -1,15 +1,15 @@
 import path from "node:path"
 import { tool } from "@opencode-ai/plugin"
-import candidateSchema from "../../src/gnu_radio_artifact_schema/schemas/gnu-radio-candidate-ir-v0.schema.json"
+import flowgraphSchema from "../../src/gnu_radio_artifact_schema/schemas/flowgraph-ir-v1.schema.json"
 
 import { zodFromJsonSchema } from "../lib/json-schema"
 
 export const emit = tool({
   description:
-    "Record a candidate GNU Radio flowgraph IR after block search and environment scan. This checks snapshot identity and block existence only; it deliberately does not validate ports, rates, parameters, connectivity, or runtime safety.",
+    "Record the Planner's complete formal GNU Radio flowgraph IR. Deterministic checks cover schema, catalog references, typed bindings, ports, and obvious type compatibility; DSP correctness and simulation remain unverified.",
   args: {
-    document: zodFromJsonSchema(candidateSchema).describe(
-      "Complete candidate object using schema_version gnu-radio-candidate-ir/v0",
+    document: zodFromJsonSchema(flowgraphSchema).describe(
+      "Complete formal flowgraph object using schema_version flowgraph-ir/v1",
     ),
   },
   async execute(args, context) {
@@ -17,7 +17,7 @@ export const emit = tool({
       [
         "/usr/bin/python3",
         "-m",
-        "gnu_radio_candidate_ir",
+        "gnu_radio_flowgraph_ir",
         "--document",
         JSON.stringify(args.document),
       ],
@@ -37,7 +37,7 @@ export const emit = tool({
       child.exited,
     ])
     if (exitCode !== 0) {
-      throw new Error(stderr.trim() || `gra-candidate-ir exited with ${exitCode}`)
+      throw new Error(stderr.trim() || `gra-flowgraph-ir exited with ${exitCode}`)
     }
     return stdout.trim()
   },

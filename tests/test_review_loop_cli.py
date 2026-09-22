@@ -7,39 +7,42 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from gnu_radio_candidate_ir import CandidateIrRecorder
+from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_review.cli import main as review_main
 
-from .test_review import BLOCK_INDEX, ENVIRONMENT, candidate_document, review_document
+from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
+from .test_review import review_document
 
 
 class ReviewLoopCliTests(unittest.TestCase):
     def test_plausible_submit_creates_clearance_and_status_reuses_review(self):
-        candidate = CandidateIrRecorder().record(candidate_document(), BLOCK_INDEX, ENVIRONMENT)
-        report = review_document(candidate["artifact"]["ir_id"])
+        flowgraph = FlowgraphIrRecorder().record(
+            flowgraph_document(), BLOCK_INDEX, ENVIRONMENT
+        )
+        report = review_document(flowgraph["artifact"]["ir_id"])
         report["verdict"] = "plausible"
         report["contradictions"] = []
         report["questions"] = []
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            candidate_path = root / "candidate.json"
+            flowgraph_path = root / "flowgraph.json"
             index_path = root / "index.json"
             environment_path = root / "environment.json"
             review_path = root / "dsp-review.json"
             review_history = root / "reviews"
-            clearance_path = root / "reviewer-cleared-candidate-ir.json"
+            clearance_path = root / "reviewer-cleared-flowgraph-ir.json"
             clearance_history = root / "clearances"
             for path, document in (
-                (candidate_path, candidate),
+                (flowgraph_path, flowgraph),
                 (index_path, BLOCK_INDEX),
                 (environment_path, ENVIRONMENT),
             ):
                 path.write_text(json.dumps(document), encoding="utf-8")
 
             common = [
-                "--candidate",
-                str(candidate_path),
+                "--flowgraph",
+                str(flowgraph_path),
                 "--index",
                 str(index_path),
                 "--environment",

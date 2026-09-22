@@ -12,17 +12,17 @@ from .recorder import DspReviewRecorder
 from .store import ReviewArtifactStore
 
 
-DEFAULT_CANDIDATE = Path(".cache/gnu-radio-agent/candidate-ir.json")
+DEFAULT_FLOWGRAPH = Path(".cache/gnu-radio-agent/flowgraph-ir.json")
 DEFAULT_INDEX = Path(".cache/gnu-radio-blocks/index.json")
 DEFAULT_ENVIRONMENT = Path(".cache/gnu-radio-environment/snapshot.json")
 DEFAULT_OUTPUT = Path(".cache/gnu-radio-agent/dsp-review.json")
 DEFAULT_HISTORY = Path(".cache/gnu-radio-agent/reviews")
-DEFAULT_CLEARANCE = Path(".cache/gnu-radio-agent/reviewer-cleared-candidate-ir.json")
+DEFAULT_CLEARANCE = Path(".cache/gnu-radio-agent/reviewer-cleared-flowgraph-ir.json")
 DEFAULT_CLEARANCE_HISTORY = Path(".cache/gnu-radio-agent/clearances")
 
 
 def _add_evidence_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--candidate", type=Path, default=DEFAULT_CANDIDATE)
+    parser.add_argument("--flowgraph", type=Path, default=DEFAULT_FLOWGRAPH)
     parser.add_argument("--index", type=Path, default=DEFAULT_INDEX)
     parser.add_argument("--environment", type=Path, default=DEFAULT_ENVIRONMENT)
 
@@ -49,7 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_evidence_arguments(status)
     _add_storage_arguments(status)
 
-    get = commands.add_parser("get", help="return the recorded review for the current candidate state")
+    get = commands.add_parser("get", help="return the recorded review for the current flowgraph state")
     _add_evidence_arguments(get)
     _add_storage_arguments(get)
 
@@ -71,7 +71,7 @@ def _receipt(review: dict[str, Any], path: Path) -> dict[str, Any]:
     artifact = review.get("artifact", {})
     return {
         "review_id": artifact.get("review_id"),
-        "candidate_ir_id": review.get("candidate_ir_id"),
+        "flowgraph_ir_id": review.get("flowgraph_ir_id"),
         "review_state_id": review.get("review_state_id"),
         "verdict": review.get("verdict"),
         "output": str(path),
@@ -98,7 +98,7 @@ def _clearance_path(args: argparse.Namespace, review: dict[str, Any]) -> str | N
         return None
     clearance = _read(args.clearance_output)
     if (
-        clearance.get("candidate_ir_id") == review.get("candidate_ir_id")
+        clearance.get("flowgraph_ir_id") == review.get("flowgraph_ir_id")
         and clearance.get("review_id") == review.get("artifact", {}).get("review_id")
     ):
         return str(args.clearance_output)
@@ -108,14 +108,14 @@ def _clearance_path(args: argparse.Namespace, review: dict[str, Any]) -> str | N
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        candidate = _read(args.candidate)
+        flowgraph = _read(args.flowgraph)
         index = _read(args.index)
         environment = _read(args.environment)
-        context = ReviewContextBuilder().build(candidate, index, environment)
+        context = ReviewContextBuilder().build(flowgraph, index, environment)
         store = ReviewArtifactStore(args.output, args.history_dir)
         existing = store.find_for_state(
             context["review_state_id"],
-            context["candidate_ir_id"],
+            context["flowgraph_ir_id"],
             context["block_snapshot_id"],
             context["environment_snapshot_id"],
         )
@@ -127,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
             }
         elif args.command == "status":
             result = {
-                "candidate_ir_id": context["candidate_ir_id"],
+                "flowgraph_ir_id": context["flowgraph_ir_id"],
                 "review_state_id": context["review_state_id"],
                 "review_required": existing is None,
                 "existing_review": _receipt(*existing) if existing else None,
@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
                 result["clearance_output"] = _clearance_path(args, existing[0])
         elif args.command == "get":
             if existing is None:
-                raise ValueError("the current candidate state has not been reviewed")
+                raise ValueError("the current flowgraph state has not been reviewed")
             review, path = existing
             result = {
                 **review,
@@ -153,12 +153,12 @@ def main(argv: list[str] | None = None) -> int:
             }
         else:
             document = json.loads(args.document)
-            result = DspReviewRecorder().record(document, candidate, index, environment)
+            result = DspReviewRecorder().record(document, flowgraph, index, environment)
             versioned_output = store.save(result)
             clearance_output: str | None = None
             clearance_versioned_output: str | None = None
             if result["verdict"] == "plausible":
-                clearance = ReviewerClearanceRecorder().record(candidate, result, index, environment)
+                clearance = ReviewerClearanceRecorder().record(flowgraph, result, index, environment)
                 clearance_path, clearance_history_path = _write_clearance(
                     clearance,
                     args.clearance_output,

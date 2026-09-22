@@ -30,7 +30,7 @@ async function runReviewTool(args: string[], worktree: string): Promise<string> 
 
 export const context = tool({
   description:
-    "Load the current candidate IR, selected block descriptions, and environment snapshot for independent DSP review. Fails if the candidate was changed or is bound to stale evidence.",
+    "Load the current formal flowgraph IR, selected block descriptions, and environment snapshot for independent DSP review. Fails if the flowgraph was changed or is bound to stale evidence.",
   args: {},
   async execute(_args, context) {
     return runReviewTool(["context"], context.worktree)
@@ -39,7 +39,7 @@ export const context = tool({
 
 export const status = tool({
   description:
-    "Tell the planner whether the current candidate and snapshot state needs an independent review. Reuses an existing review when the state is unchanged.",
+    "Tell the Planner whether the current flowgraph and snapshot state needs independent review. Reuses an existing review when the state is unchanged.",
   args: {},
   async execute(_args, context) {
     return runReviewTool(["status"], context.worktree)
@@ -48,7 +48,7 @@ export const status = tool({
 
 export const get = tool({
   description:
-    "Return the provenance-bound review for the current candidate state and, when plausible, the reviewer-cleared candidate artifact path.",
+    "Return the provenance-bound review for the current flowgraph state and, when plausible, the reviewer-cleared flowgraph artifact path.",
   args: {},
   async execute(_args, context) {
     return runReviewTool(["get"], context.worktree)
@@ -57,7 +57,7 @@ export const get = tool({
 
 export const submit = tool({
   description:
-    "Record one provenance-bound dsp-review/v1 advisory report. This does not approve the candidate or validate DSP correctness, compilation, simulation, or runtime behavior.",
+    "Record one provenance-bound dsp-review/v1 advisory report. This does not validate DSP correctness, compilation, simulation, or runtime behavior.",
   args: {
     document: zodFromJsonSchema(reviewSchema).describe("Complete dsp-review/v1 object"),
   },

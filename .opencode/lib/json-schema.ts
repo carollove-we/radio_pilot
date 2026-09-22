@@ -23,10 +23,24 @@ export function zodFromJsonSchema(schema: JsonSchema, root?: Record<string, any>
   if (schema === false) return tool.schema.never()
   const document = root ?? schema
   if (schema.$ref) return zodFromJsonSchema(resolveReference(schema.$ref, document), document)
+  if (schema.oneOf) {
+    const variants = schema.oneOf.map((item: JsonSchema) => zodFromJsonSchema(item, document))
+    return variants.length === 1 ? variants[0] : tool.schema.union(variants)
+  }
+  if (schema.anyOf) {
+    const variants = schema.anyOf.map((item: JsonSchema) => zodFromJsonSchema(item, document))
+    return variants.length === 1 ? variants[0] : tool.schema.union(variants)
+  }
   if (Object.hasOwn(schema, "const")) return tool.schema.literal(schema.const)
   if (schema.enum) {
     const literals = schema.enum.map((value: unknown) => tool.schema.literal(value))
     return literals.length === 1 ? literals[0] : tool.schema.union(literals)
+  }
+  if (Array.isArray(schema.type)) {
+    const variants = schema.type.map((type: string) =>
+      zodFromJsonSchema({ ...schema, type }, document),
+    )
+    return variants.length === 1 ? variants[0] : tool.schema.union(variants)
   }
 
   let result: any

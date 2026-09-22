@@ -15,7 +15,7 @@ class ReviewArtifactStore:
     def find_for_state(
         self,
         review_state_id: str,
-        candidate_ir_id: str,
+        flowgraph_ir_id: str,
         block_snapshot_id: str,
         environment_snapshot_id: str,
     ) -> tuple[dict[str, Any], Path] | None:
@@ -25,7 +25,7 @@ class ReviewArtifactStore:
                 return review, path
             if self._legacy_matches(
                 review,
-                candidate_ir_id,
+                flowgraph_ir_id,
                 block_snapshot_id,
                 environment_snapshot_id,
             ):
@@ -81,14 +81,14 @@ class ReviewArtifactStore:
     @staticmethod
     def _legacy_matches(
         review: dict[str, Any],
-        candidate_ir_id: str,
+        flowgraph_ir_id: str,
         block_snapshot_id: str,
         environment_snapshot_id: str,
     ) -> bool:
         provenance = review.get("provenance")
         return (
             review.get("review_state_id") is None
-            and review.get("candidate_ir_id") == candidate_ir_id
+            and review.get("flowgraph_ir_id") == flowgraph_ir_id
             and isinstance(provenance, dict)
             and provenance.get("block_snapshot_id") == block_snapshot_id
             and provenance.get("environment_snapshot_id") == environment_snapshot_id

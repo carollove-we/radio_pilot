@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gnu-radio-agent.local/schemas/dsp-review-v1.schema.json",
   "title": "DSP advisory review draft v1",
-  "description": "Reviewer-authored advisory report. Confidence, approval, validation and experiment requests are not part of this contract.",
+  "description": "Reviewer-authored advisory report bound to one exact flowgraph IR.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema_version",
-    "candidate_ir_id",
+    "flowgraph_ir_id",
     "provenance",
     "verdict",
     "summary",
@@ -20,7 +20,7 @@
   ],
   "properties": {
     "schema_version": {"const": "dsp-review/v1"},
-    "candidate_ir_id": {"type": "string", "pattern": "^candidate-ir-[0-9a-f]{16}$"},
+    "flowgraph_ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
     "provenance": {
       "type": "object",
       "additionalProperties": false,
@@ -50,12 +50,7 @@
   "allOf": [
     {
       "if": {"properties": {"verdict": {"const": "plausible"}}, "required": ["verdict"]},
-      "then": {
-        "properties": {
-          "contradictions": {"maxItems": 0},
-          "questions": {"maxItems": 0}
-        }
-      }
+      "then": {"properties": {"contradictions": {"maxItems": 0}, "questions": {"maxItems": 0}}}
     }
   ],
   "$defs": {
