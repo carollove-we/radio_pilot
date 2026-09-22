@@ -1,0 +1,238 @@
+# OpenCode 工具、Python 接口与 Agent 产物连接
+
+本文描述当前 `experiment/block-search-agent` 分支的实际接口连接。权威链路是
+`flowgraph-ir/v1 → dsp-review/v1 → reviewer-cleared-flowgraph/v1`；旧 Candidate 文件只
+是迁移前的缓存，不再参与运行。
+
+## 1. OpenCode 工具名如何产生
+
+OpenCode 自定义工具位于 `.opencode/tools/`。注册名由“文件名去掉 `.ts`”和“导出的
+变量名”拼接而成：
+
+```text
+.opencode/tools/gnu-radio-flowgraph-ir.ts
+export const emit = tool(...)
+
+                    ↓
+
+gnu-radio-flowgraph-ir_emit
+```
+
+因此 `gnu-radio-flowgraph-ir_emit` 的直接定义在
+`.opencode/tools/gnu-radio-flowgraph-ir.ts`，不是 Python 函数名。该 TypeScript 工具：
+
+1. 导入 `flowgraph-ir-v1.schema.json`；
+2. 通过 `.opencode/lib/json-schema.ts` 将 JSON Schema 转成模型可见的 Zod 参数；
+3. 接受一个完整的 `document` 对象；
+4. 使用 Bun 启动以下命令：
+
+```text
+/usr/bin/python3 -m gnu_radio_flowgraph_ir --document <JSON>
+```
+
+5. 将 Python stdout 原样返回给 Planner；Python 非零退出时，将 stderr 作为工具错误返回。
+
+Python 侧的连接为：
+
+```text
+src/gnu_radio_flowgraph_ir/__main__.py
+→ src/gnu_radio_flowgraph_ir/cli.py
+→ FlowgraphIrRecorder
+→ FlowgraphReferenceValidator
+→ validate_flowgraph_draft
+→ src/gnu_radio_artifact_schema/schemas/flowgraph-ir-v1.schema.json
+```
+
+这条链不会选择 Block、补参数或修改连接。Planner 传入什么正式 IR，Recorder 就在检查
+通过后记录同一份 IR，只增加系统拥有的 `artifact` 元数据。
+
+## 2. 所有 OpenCode 接口
+
+| OpenCode 工具 | TypeScript 定义 | Python 入口 | 读取 | 写入/返回 |
+|---|---|---|---|---|
+| `gnu-radio-environment_scan` | `.opencode/tools/gnu-radio-environment.ts` 的 `scan` | `python -m gnu_radio_environment scan` | 系统只读探针 | 写 `gnu-radio-environment/snapshot.json`，返回环境快照 |
+| `gnu-radio-blocks_search` | `.opencode/tools/gnu-radio-blocks.ts` 的 `search` | `python -m gnu_radio_block_search search` | Block Index；不存在时扫描 Block YAML | 返回排序结果，不写 Agent 产物 |
+| `gnu-radio-blocks_describe` | 同文件的 `describe` | `python -m gnu_radio_block_search describe` | Block Index | 返回一个完整 Block 契约 |
+| `gnu-radio-flowgraph-ir_emit` | `.opencode/tools/gnu-radio-flowgraph-ir.ts` 的 `emit` | `python -m gnu_radio_flowgraph_ir` | Planner document、Block/环境快照；修订时读取当前 IR 和 Review | 写当前 IR 与版本历史 |
+| `gnu-radio-dsp-review_context` | `.opencode/tools/gnu-radio-dsp-review.ts` 的 `context` | `python -m gnu_radio_review context` | 当前 IR、Block/环境快照、Review 历史 | 返回冻结 Reviewer 上下文 |
+| `gnu-radio-dsp-review_status` | 同文件的 `status` | `python -m gnu_radio_review status` | 同上 | 返回是否需要审查及已有 Review receipt |
+| `gnu-radio-dsp-review_submit` | 同文件的 `submit` | `python -m gnu_radio_review submit` | Reviewer document、当前 IR、两个快照 | 写 Review；`plausible` 时同时写 Clearance |
+| `gnu-radio-dsp-review_get` | 同文件的 `get` | `python -m gnu_radio_review get` | 当前 IR、快照、Review/ Clearance | 返回当前证据状态的权威 Review |
+
+`pyproject.toml` 还提供 `gra-blocks`、`gra-environment`、`gra-flowgraph-ir` 和 `gra-review`
+四个安装后命令别名。OpenCode 工具不依赖这些别名是否安装，而是固定使用
+`/usr/bin/python3 -m ...` 并把项目 `src/` 加到 `PYTHONPATH`，因此项目内直接运行与打包后
+CLI 可以分别测试。
+
+OpenCode 内置 `task` 接口负责启动 `dsp-reviewer` 子智能体。它不产生权威 Review；子智能体
+必须调用 `gnu-radio-dsp-review_submit`，Planner 随后必须调用
+`gnu-radio-dsp-review_get`。Task 返回的自然语言文本不能代替 JSON 产物。
+
+## 3. 正常调用时序
+
+```mermaid
+sequenceDiagram
+    participant P as Planner
+    participant ENV as environment_scan
+    participant BS as blocks_search/describe
+    participant IR as flowgraph-ir_emit
+    participant FS as Flowgraph Recorder
+    participant R as Reviewer Subagent
+    participant RV as dsp-review tools
+
+    P->>ENV: 扫描当前环境
+    ENV-->>P: Environment Snapshot ID
+    P->>BS: 检索并逐个 describe Block
+    BS-->>P: Block Snapshot ID + Block 契约
+    P->>IR: 完整 flowgraph-ir/v1 document
+    IR->>FS: Python CLI + 同一 document
+    FS->>FS: Schema、快照、引用、类型、血缘检查
+    FS-->>P: flowgraph_ir_id + 当前/历史路径
+    P->>RV: status
+    alt 当前状态未审查
+        P->>R: task(dsp-reviewer)
+        R->>RV: context
+        RV-->>R: 精确 IR + 选中 Block + 环境
+        R->>BS: 重新 describe / 必要时 search
+        R->>RV: submit(dsp-review/v1)
+        RV->>RV: 绑定 flowgraph_ir_id 和 review_state_id
+        opt verdict = plausible
+            RV->>RV: 生成 reviewer-cleared-flowgraph/v1
+        end
+    end
+    P->>RV: get
+    RV-->>P: 权威 Review + 可选 Clearance 路径
+```
+
+若 verdict 为 `revise`，Reviewer 只提交问题和反例。Planner 读取当前 Review 后重新生成
+一份完整 IR，并在 `lineage` 中填写：
+
+```text
+parent_flowgraph_ir_id
+source_review_id
+addressed_findings
+```
+
+`gnu-radio-flowgraph-ir_emit` 会读取当前 `flowgraph-ir.json` 与 `dsp-review.json`，验证血缘
+后记录新 IR。没有程序把 Reviewer 文本自动应用成 Patch。
+
+## 4. JSON 产物的数据依赖
+
+```mermaid
+flowchart LR
+    BI[gnu-radio-blocks/index.json] --> FI[gnu-radio-agent/flowgraph-ir.json]
+    ES[gnu-radio-environment/snapshot.json] --> FI
+    PD[Planner flowgraph-ir/v1 draft] --> FI
+
+    FI --> RS[review_state_id]
+    BI --> RS
+    ES --> RS
+    RS --> DR[gnu-radio-agent/dsp-review.json]
+    RD[Reviewer dsp-review/v1 draft] --> DR
+
+    FI --> CL[reviewer-cleared-flowgraph-ir.json]
+    DR --> CL
+
+    FI --> FH[flowgraphs/flowgraph-ir-ID.json]
+    DR --> RH[reviews/dsp-review-ID.json]
+    CL --> CH[clearances/review-clearance-ID.json]
+```
+
+内容 ID 不包含系统后来附加的 `artifact` 字段。这样可以校验记录后的文件是否被修改，
+同时不会让时间戳改变内容身份。
+
+## 5. `.cache/gnu-radio-agent/` 下的现行 JSON
+
+### `flowgraph-ir.json`
+
+当前正式 Flowgraph IR 的指针，由 `gnu-radio-flowgraph-ir_emit` 写入。内容包括 Planner 的
+完整 `flowgraph-ir/v1` 和系统增加的：
+
+- `artifact.ir_id`：内容寻址 ID；
+- `artifact.status = flowgraph_unvalidated`；
+- `artifact.checked`：确定性检查已经覆盖的项目；
+- `artifact.not_checked`：DSP、GRC、编译、仿真等尚未验证项目；
+- `artifact.recorded_at`。
+
+Reviewer context、status、get 默认都读取此文件。
+
+### `flowgraphs/flowgraph-ir-<id>.json`
+
+Flowgraph IR 的内容寻址版本历史。每次成功 emit 都写一份；切换当前 IR 不会覆盖旧版本。
+修订 lineage 中的 `parent_flowgraph_ir_id` 应指向这里可重放的父版本。
+
+### `dsp-review.json`
+
+当前最近一次持久化 Review。Reviewer 提交的 `dsp-review/v1` 经过 Schema 和身份检查后，
+系统增加：
+
+- `review_state_id`：Flowgraph IR ID 与两个 Snapshot ID 的组合身份；
+- `artifact.review_id`；
+- `artifact.status = advisory_unvalidated`；
+- 检查范围和未检查范围。
+
+只有与当前 `flowgraph-ir.json` 和当前快照匹配的 Review 才会被 status/get 复用。
+
+### `reviews/dsp-review-<id>.json`
+
+Review 的内容寻址历史。`dsp-review.json` 是“最新指针”，该目录保存可重放版本。旧版本
+可能属于旧 Flowgraph 或旧快照，不能仅因为文件存在就作为当前结论。
+
+### `reviewer-cleared-flowgraph-ir.json`
+
+当前 Reviewer 许可交接文件，只在 Review 满足以下条件时由确定性程序生成：
+
+- verdict 是 `plausible`；
+- `contradictions` 为空；
+- `questions` 为空；
+- Review ID、Review State、Flowgraph IR 和快照身份一致。
+
+它嵌入 Reviewer 实际看到的完整 `flowgraph_ir`，状态为
+`reviewer_cleared_for_simulation`。该文件不是编译或仿真通过证明。
+
+### `clearances/review-clearance-<id>.json`
+
+Clearance 的内容寻址历史，与当前 Clearance 内容相同但文件名固定为 `clearance_id`，用于
+审计和后续仿真引用。
+
+## 6. 当前目录中可见的非标准或遗留 JSON
+
+这些文件不属于现行默认接口：
+
+| 文件/模式 | 来源 | 当前代码是否读取 |
+|---|---|---|
+| `candidate-ir.json` | 迁移前 `gnu-radio-candidate-ir/v0` 的当前指针 | 否 |
+| `candidates/candidate-ir-*.json` | 迁移前 Candidate 历史 | 否 |
+| `reviewer-cleared-candidate-ir.json` | 迁移前 Candidate Clearance | 否 |
+| 带 `candidate_ir_id` 的旧 `reviews/dsp-review-*.json` | 迁移前 Reviewer 历史 | 不会匹配现行 Review State |
+| 旧 Schema 的 `clearances/review-clearance-*.json` | 迁移前 Clearance 历史 | 不会成为现行当前 Clearance |
+| `flowgraph-ir.local-validation.json` | 本次真实 Agent 测试前保留的人工本地验证备份 | 否 |
+| `flowgraphs/flowgraph-ir-61f4aadf30fb6b50.json` | 人工构造并通过确定性检查的本地样例 | 只作为历史文件存在 |
+
+现行真实 DeepSeek 测试对应：
+
+```text
+flowgraphs/flowgraph-ir-5ebaed2cea703276.json
+reviews/dsp-review-55d5ba1f1805ab9e.json
+clearances/review-clearance-80c0d44562ac64de.json
+```
+
+`.cache/` 已被 Git 忽略。这些遗留文件不会进入提交，但在调试时应根据 Schema 和 ID 判断，
+不要根据文件修改时间或“看起来最新”手工选取。
+
+## 7. Schema、草稿和记录产物的区别
+
+`flowgraph-ir-v1.schema.json` 和 `dsp-review-v1.schema.json` 约束的是 Agent 提交草稿，禁止
+Agent 自己提供系统拥有的 `artifact`、`ir_id`、`review_id` 或 `review_state_id`。Recorder
+验证草稿后再增加这些字段。
+
+`reviewer-cleared-flowgraph-v1.schema.json` 约束的是系统生成的完整 Clearance，因为
+Clearance 不是 Agent 草稿。
+
+对应关系：
+
+| 提交者 | 草稿 Schema | Recorder | 记录产物 |
+|---|---|---|---|
+| Planner | `flowgraph-ir-v1.schema.json` | `FlowgraphIrRecorder` | `flowgraph-ir.json` |
+| Reviewer | `dsp-review-v1.schema.json` | `DspReviewRecorder` | `dsp-review.json` |
+| 系统 | `reviewer-cleared-flowgraph-v1.schema.json` | `ReviewerClearanceRecorder` | `reviewer-cleared-flowgraph-ir.json` |

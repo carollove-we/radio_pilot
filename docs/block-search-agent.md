@@ -93,6 +93,9 @@ Reviewer 通过 `gnu-radio-dsp-review_context` 得到精确 IR、其实际引用
 
 ## OpenCode 接口
 
+完整的工具命名规则、TypeScript → Python → Recorder 调用链、审查时序和每个缓存 JSON
+的读写关系见 [`interfaces-and-artifacts.md`](interfaces-and-artifacts.md)。
+
 - `.opencode/tools/gnu-radio-blocks.ts`：`search`、`describe`；
 - `.opencode/tools/gnu-radio-environment.ts`：只读环境扫描；
 - `.opencode/tools/gnu-radio-flowgraph-ir.ts`：记录正式 IR；

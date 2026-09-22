@@ -207,6 +207,9 @@ Environment Snapshot 与 Block Snapshot 是独立接口。环境探针只读，�
 
 ## 8. 权威产物与工具
 
+工具注册名、TypeScript 到 Python 的调用链以及每个 JSON 产物的读写接口详见
+[`docs/interfaces-and-artifacts.md`](docs/interfaces-and-artifacts.md)。
+
 ```text
 .cache/gnu-radio-blocks/index.json
 .cache/gnu-radio-environment/snapshot.json

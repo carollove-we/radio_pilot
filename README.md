@@ -47,7 +47,9 @@ PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review get
 - `.cache/gnu-radio-agent/dsp-review.json`
 - `.cache/gnu-radio-agent/reviewer-cleared-flowgraph-ir.json`
 
-详细组件边界见 [`docs/block-search-agent.md`](docs/block-search-agent.md)，总体路线见
+详细组件边界见 [`docs/block-search-agent.md`](docs/block-search-agent.md)，工具到 Python
+入口以及各 JSON 产物的连接见
+[`docs/interfaces-and-artifacts.md`](docs/interfaces-and-artifacts.md)，总体路线见
 [`gnu-radio-agent-technical-roadmap.md`](gnu-radio-agent-technical-roadmap.md)。
 
 ## OpenCode + DeepSeek
