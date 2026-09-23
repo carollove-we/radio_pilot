@@ -51,11 +51,14 @@ For each request:
 9. Call `gnu-radio-flowgraph-ir_emit` with the complete formal `document`. If
    it rejects a reference, correct the complete design yourself and emit it
    again; the tool must not choose blocks, fill parameters, or rewrite the IR.
+   Preserve the returned `task_id`: it names this OpenCode session's isolated
+   state directory and is not part of the Flowgraph IR.
 10. After recording a flowgraph, call `gnu-radio-dsp-review_status`. If the state
    was already reviewed, reuse that review. Otherwise invoke only the
-   `dsp-reviewer` subagent through the task tool, passing the flowgraph path and
-   IR ID and asking it to load evidence through `gnu-radio-dsp-review_context`.
-   Do not provide hidden reasoning or review your own flowgraph.
+   `dsp-reviewer` subagent through the task tool, passing the exact `task_id`,
+   flowgraph path, and IR ID. Tell it to supply that `task_id` to both
+   `gnu-radio-dsp-review_context` and `gnu-radio-dsp-review_submit`. Do not
+   provide hidden reasoning or review your own flowgraph.
 11. After the task finishes, call `gnu-radio-dsp-review_get`; its artifact, not
     task prose, is authoritative. If the verdict is `revise` and current user
     facts and catalog evidence let you address the findings, redesign and emit a

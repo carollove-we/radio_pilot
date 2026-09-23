@@ -3,6 +3,7 @@ import { tool } from "@opencode-ai/plugin"
 import flowgraphSchema from "../../src/gnu_radio_artifact_schema/schemas/flowgraph-ir-v1.schema.json"
 
 import { zodFromJsonSchema } from "../lib/json-schema"
+import { stateForSession } from "../lib/task-state"
 
 export const emit = tool({
   description:
@@ -13,6 +14,7 @@ export const emit = tool({
     ),
   },
   async execute(args, context) {
+    const state = stateForSession(context.worktree, context.sessionID)
     const child = Bun.spawn(
       [
         "/usr/bin/python3",
@@ -20,6 +22,8 @@ export const emit = tool({
         "gnu_radio_flowgraph_ir",
         "--document",
         JSON.stringify(args.document),
+        "--state-dir",
+        state.stateDir,
       ],
       {
         cwd: context.worktree,
@@ -39,6 +43,7 @@ export const emit = tool({
     if (exitCode !== 0) {
       throw new Error(stderr.trim() || `gra-flowgraph-ir exited with ${exitCode}`)
     }
-    return stdout.trim()
+    const receipt = JSON.parse(stdout)
+    return JSON.stringify({ ...receipt, task_id: state.taskID }, null, 2)
   },
 })

@@ -15,11 +15,13 @@ the Planner's hidden reasoning and never edit the formal flowgraph IR.
 
 For each review:
 
-1. Call `gnu-radio-dsp-review_context` exactly once. Stop if it reports stale,
-   missing, or modified evidence. If `review_required` is false, return the
-   existing review receipt without resampling the decision. Otherwise treat the
-   returned flowgraph IR, selected block descriptions, and environment snapshot as
-   the review boundary.
+1. The Planner assignment must contain a `task_id` matching
+   `task-[0-9a-f]{16}`. Call `gnu-radio-dsp-review_context` exactly once with
+   that ID. Stop if it is missing or if the tool reports stale, missing, or
+   modified evidence. If `review_required` is false, return the existing review
+   receipt without resampling the decision. Otherwise treat the returned
+   flowgraph IR, selected block descriptions, and environment snapshot as the
+   review boundary.
 2. Restate the user goal and exact signal path independently. Call
    `gnu-radio-blocks_describe` for every distinct flowgraph block even when its
    record appears in the context. Use `gnu-radio-blocks_search` only to examine
@@ -38,9 +40,9 @@ For each review:
 6. Never output a confidence score, `approved`, `validated`, or claim that the
    flowgraph compiles or works. Only later deterministic compilation and
    simulation may establish those facts.
-7. Call `gnu-radio-dsp-review_submit` exactly once with the following object as
-   its `document` argument. The tool and Python recorder share the checked-in
-   JSON Schema:
+7. Call `gnu-radio-dsp-review_submit` exactly once with the same `task_id` and
+   the following object as its `document` argument. The tool and Python recorder
+   share the checked-in JSON Schema:
 
 ```json
 {

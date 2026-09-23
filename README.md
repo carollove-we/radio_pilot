@@ -36,17 +36,23 @@ PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search search \
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search describe analog_wfm_rcv
 
 # 查看当前正式 IR 的冻结审查上下文和审查状态
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review context
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review status
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review get
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review resolve
+GRA_STATE_DIR=.cache/gnu-radio-agent/runs/manual-example
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review context --state-dir "$GRA_STATE_DIR"
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review status --state-dir "$GRA_STATE_DIR"
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review get --state-dir "$GRA_STATE_DIR"
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review resolve --state-dir "$GRA_STATE_DIR"
 ```
 
-默认权威产物为：
+OpenCode 将一个主会话视为一个 GNU Radio 任务，并生成 `task-<hash>`；权威产物位于：
 
-- `.cache/gnu-radio-agent/flowgraph-ir.json`
-- `.cache/gnu-radio-agent/dsp-review.json`
-- `.cache/gnu-radio-agent/reviewer-clearance.json`
+- `.cache/gnu-radio-agent/runs/task-<hash>/flowgraph-ir.json`
+- `.cache/gnu-radio-agent/runs/task-<hash>/dsp-review.json`
+- `.cache/gnu-radio-agent/runs/task-<hash>/reviewer-clearance.json`
+
+Planner 把该 `task_id` 传给 Reviewer，因此子会话读取同一任务目录；不同主会话即使产生
+相同 IR 哈希，也不会复用彼此的 Review。Block Index 和环境快照仍是共享的只读事实层。
+直接调用 Python CLI 时使用 `--state-dir` 选择任务；省略它仅用于兼容旧顶层缓存。
+继续同一个 OpenCode 会话会继续同一任务状态；启动新的 OpenCode 会话会得到新的任务目录。
 
 详细组件边界见 [`docs/block-search-agent.md`](docs/block-search-agent.md)，工具到 Python
 入口以及各 JSON 产物的连接见
@@ -65,6 +71,8 @@ export DEEPSEEK_API_KEY='...'
 
 主 Agent 只能调用项目工具并启动 `dsp-reviewer`。Reviewer 只能读取冻结上下文、检索
 Block 并提交审查报告；不能修改 IR、重扫环境、执行 shell、任意联网或操作射频硬件。
+任务状态 ID 由 `.opencode/lib/task-state.ts` 对主会话 ID 做 SHA-256 截断后生成，不由
+Agent 自由命名。
 
 Agent 和系统产物的契约位于 `src/gnu_radio_artifact_schema/schemas/`：
 

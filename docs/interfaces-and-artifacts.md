@@ -24,13 +24,14 @@ gnu-radio-flowgraph-ir_emit
 1. 导入 `flowgraph-ir-v1.schema.json`；
 2. 通过 `.opencode/lib/json-schema.ts` 将 JSON Schema 转成模型可见的 Zod 参数；
 3. 接受一个完整的 `document` 对象；
-4. 使用 Bun 启动以下命令：
+4. 使用 Bun 启动以下命令，其中状态目录由当前主会话确定：
 
 ```text
-/usr/bin/python3 -m gnu_radio_flowgraph_ir --document <JSON>
+/usr/bin/python3 -m gnu_radio_flowgraph_ir --document <JSON> --state-dir <TASK_DIR>
 ```
 
-5. 将 Python stdout 原样返回给 Planner；Python 非零退出时，将 stderr 作为工具错误返回。
+5. 在 Python receipt 上增加非持久化的 `task_id` 后返回 Planner；Python 非零退出时，将
+   stderr 作为工具错误返回。
 
 Python 侧的连接为：
 
@@ -46,19 +47,38 @@ src/gnu_radio_flowgraph_ir/__main__.py
 这条链不会选择 Block、补参数或修改连接。Planner 传入什么正式 IR，Recorder 就在检查
 通过后记录同一份 IR，只增加系统拥有的 `artifact` 元数据。
 
-## 2. 所有 OpenCode 接口
+## 2. 任务状态隔离
+
+一个 OpenCode 主会话被定义为一个 GNU Radio 任务。`.opencode/lib/task-state.ts` 将
+Planner 主会话的 `sessionID` 映射为
+`task-<sha256前16位>`，状态根目录为：
+
+```text
+.cache/gnu-radio-agent/runs/task-<hash>/
+```
+
+Flowgraph emit、Review status/get/resolve 自动使用主会话对应目录。Reviewer 是独立子会话，
+因此 Planner 必须把 emit 返回的 `task_id` 放入 task assignment；Reviewer 再把它作为
+`gnu-radio-dsp-review_context` 和 `gnu-radio-dsp-review_submit` 的显式参数。工具只接受
+`task-[0-9a-f]{16}`，不会把 Agent 文本直接拼成任意路径。
+
+该边界隔离 Flowgraph 当前指针、Review、Clearance 及三类历史。Block Index 与环境快照仍
+共享，因为它们是只读事实，并且每份 IR 都绑定其 Snapshot ID。相同 IR 可在两个任务中
+拥有相同 `flowgraph_ir_id`，但 `ReviewArtifactStore` 不跨任务查找。
+
+## 3. 所有 OpenCode 接口
 
 | OpenCode 工具 | TypeScript 定义 | Python 入口 | 读取 | 写入/返回 |
 |---|---|---|---|---|
 | `gnu-radio-environment_scan` | `.opencode/tools/gnu-radio-environment.ts` 的 `scan` | `python -m gnu_radio_environment scan` | 系统只读探针 | 写 `gnu-radio-environment/snapshot.json`，返回环境快照 |
 | `gnu-radio-blocks_search` | `.opencode/tools/gnu-radio-blocks.ts` 的 `search` | `python -m gnu_radio_block_search search` | Block Index；不存在时扫描 Block YAML | 返回排序结果，不写 Agent 产物 |
 | `gnu-radio-blocks_describe` | 同文件的 `describe` | `python -m gnu_radio_block_search describe` | Block Index | 返回一个完整 Block 契约 |
-| `gnu-radio-flowgraph-ir_emit` | `.opencode/tools/gnu-radio-flowgraph-ir.ts` 的 `emit` | `python -m gnu_radio_flowgraph_ir` | Planner document、Block/环境快照；修订时读取当前 IR 和 Review | 写当前 IR 与版本历史 |
-| `gnu-radio-dsp-review_context` | `.opencode/tools/gnu-radio-dsp-review.ts` 的 `context` | `python -m gnu_radio_review context` | 当前 IR、Block/环境快照、Review 历史 | 返回冻结 Reviewer 上下文 |
-| `gnu-radio-dsp-review_status` | 同文件的 `status` | `python -m gnu_radio_review status` | 同上 | 返回是否需要审查及已有 Review receipt |
-| `gnu-radio-dsp-review_submit` | 同文件的 `submit` | `python -m gnu_radio_review submit` | Reviewer document、当前 IR、两个快照 | 写 Review；`plausible` 时同时写 Clearance |
-| `gnu-radio-dsp-review_get` | 同文件的 `get` | `python -m gnu_radio_review get` | 当前 IR、快照、Review/ Clearance | 返回当前证据状态的权威 Review |
-| `gnu-radio-dsp-review_resolve` | 同文件的 `resolve` | `python -m gnu_radio_review resolve` | 薄 Clearance、两个不可变历史目录和两个快照 | 复核身份后返回获批的精确 IR，不写文件 |
+| `gnu-radio-flowgraph-ir_emit` | `.opencode/tools/gnu-radio-flowgraph-ir.ts` 的 `emit` | `python -m gnu_radio_flowgraph_ir --state-dir ...` | Planner document、Block/环境快照；修订时读取任务内当前 IR 和 Review | 写任务内当前 IR 与版本历史，返回 `task_id` |
+| `gnu-radio-dsp-review_context` | `.opencode/tools/gnu-radio-dsp-review.ts` 的 `context` | `python -m gnu_radio_review context --state-dir ...` | 显式 `task_id` 对应的当前 IR、Block/环境快照、Review 历史 | 返回冻结 Reviewer 上下文 |
+| `gnu-radio-dsp-review_status` | 同文件的 `status` | `python -m gnu_radio_review status --state-dir ...` | 主会话任务目录及共享快照 | 返回是否需要审查及已有 Review receipt |
+| `gnu-radio-dsp-review_submit` | 同文件的 `submit` | `python -m gnu_radio_review submit --state-dir ...` | 显式 `task_id`、Reviewer document、任务内当前 IR和两个快照 | 写任务内 Review；`plausible` 时同时写 Clearance |
+| `gnu-radio-dsp-review_get` | 同文件的 `get` | `python -m gnu_radio_review get --state-dir ...` | 主会话任务目录、快照、Review/Clearance | 返回当前证据状态的权威 Review |
+| `gnu-radio-dsp-review_resolve` | 同文件的 `resolve` | `python -m gnu_radio_review resolve --state-dir ...` | 任务内薄 Clearance、两个不可变历史目录和两个快照 | 复核身份后返回获批的精确 IR，不写文件 |
 
 `pyproject.toml` 还提供 `gra-blocks`、`gra-environment`、`gra-flowgraph-ir` 和 `gra-review`
 四个安装后命令别名。OpenCode 工具不依赖这些别名是否安装，而是固定使用
@@ -69,7 +89,7 @@ OpenCode 内置 `task` 接口负责启动 `dsp-reviewer` 子智能体。它不�
 必须调用 `gnu-radio-dsp-review_submit`，Planner 随后必须调用
 `gnu-radio-dsp-review_get`。Task 返回的自然语言文本不能代替 JSON 产物。
 
-## 3. 正常调用时序
+## 4. 正常调用时序
 
 ```mermaid
 sequenceDiagram
@@ -89,14 +109,15 @@ sequenceDiagram
     P->>IR: 完整 flowgraph-ir/v1 document
     IR->>FS: Python CLI + 同一 document
     FS->>FS: Schema、快照、引用、类型、血缘检查
-    FS-->>P: flowgraph_ir_id + 当前/历史路径
+    FS-->>IR: flowgraph_ir_id + 任务内路径
+    IR-->>P: task_id + Recorder receipt
     P->>RV: status
     alt 当前状态未审查
-        P->>R: task(dsp-reviewer)
-        R->>RV: context
+        P->>R: task(dsp-reviewer, task_id)
+        R->>RV: context(task_id)
         RV-->>R: 精确 IR + 选中 Block + 环境
         R->>BS: 重新 describe / 必要时 search
-        R->>RV: submit(dsp-review/v1)
+        R->>RV: submit(task_id, dsp-review/v1)
         RV->>RV: 绑定 flowgraph_ir_id 和 review_state_id
         opt verdict = plausible
             RV->>RV: 生成 reviewer-clearance/v1 薄许可
@@ -121,18 +142,18 @@ addressed_findings
 `gnu-radio-flowgraph-ir_emit` 会读取当前 `flowgraph-ir.json` 与 `dsp-review.json`，验证血缘
 后记录新 IR。没有程序把 Reviewer 文本自动应用成 Patch。
 
-## 4. JSON 产物的数据依赖
+## 5. JSON 产物的数据依赖
 
 ```mermaid
 flowchart LR
-    BI[gnu-radio-blocks/index.json] --> FI[gnu-radio-agent/flowgraph-ir.json]
+    BI[gnu-radio-blocks/index.json] --> FI[runs/task-ID/flowgraph-ir.json]
     ES[gnu-radio-environment/snapshot.json] --> FI
     PD[Planner flowgraph-ir/v1 draft] --> FI
 
     FI --> RS[review_state_id]
     BI --> RS
     ES --> RS
-    RS --> DR[gnu-radio-agent/dsp-review.json]
+    RS --> DR[runs/task-ID/dsp-review.json]
     RD[Reviewer dsp-review/v1 draft] --> DR
 
     FI --> CL[reviewer-clearance.json]
@@ -152,7 +173,9 @@ flowchart LR
 内容 ID 不包含系统后来附加的 `artifact` 字段。这样可以校验记录后的文件是否被修改，
 同时不会让时间戳改变内容身份。
 
-## 5. `.cache/gnu-radio-agent/` 下的现行 JSON
+## 6. 每个任务目录下的现行 JSON
+
+下列相对路径均位于 `.cache/gnu-radio-agent/runs/task-<hash>/`。
 
 ### `flowgraph-ir.json`
 
@@ -212,12 +235,14 @@ IR。该文件不是编译或仿真通过证明。
 Clearance 的内容寻址历史，与当前 Clearance 内容相同但文件名固定为 `clearance_id`，用于
 审计和后续仿真引用。
 
-## 6. 当前目录中可见的非标准或遗留 JSON
+## 7. 顶层目录中可见的非标准或遗留 JSON
 
-这些文件不属于现行默认接口：
+旧版 OpenCode 测试曾直接写 `.cache/gnu-radio-agent/` 顶层。它们不属于新的会话隔离接口；
+Python CLI 省略 `--state-dir` 时仍可将顶层作为兼容状态目录：
 
 | 文件/模式 | 来源 | 当前代码是否读取 |
 |---|---|---|
+| `flowgraph-ir.json`、`dsp-review.json`、`reviewer-clearance.json` | 会话隔离前的现行格式顶层指针 | 仅 Python CLI 未指定 `--state-dir` 时 |
 | `candidate-ir.json` | 迁移前 `gnu-radio-candidate-ir/v0` 的当前指针 | 否 |
 | `candidates/candidate-ir-*.json` | 迁移前 Candidate 历史 | 否 |
 | `reviewer-cleared-candidate-ir.json` | 迁移前 Candidate Clearance | 否 |
@@ -227,7 +252,7 @@ Clearance 的内容寻址历史，与当前 Clearance 内容相同但文件名�
 | `flowgraph-ir.local-validation.json` | 本次真实 Agent 测试前保留的人工本地验证备份 | 否 |
 | `flowgraphs/flowgraph-ir-61f4aadf30fb6b50.json` | 人工构造并通过确定性检查的本地样例 | 只作为历史文件存在 |
 
-薄许可改造前的真实 DeepSeek 测试对应：
+会话隔离前的真实 DeepSeek 测试对应顶层历史：
 
 ```text
 flowgraphs/flowgraph-ir-5ebaed2cea703276.json
@@ -238,7 +263,7 @@ clearances/review-clearance-80c0d44562ac64de.json
 `.cache/` 已被 Git 忽略。这些遗留文件不会进入提交，但在调试时应根据 Schema 和 ID 判断，
 不要根据文件修改时间或“看起来最新”手工选取。
 
-## 7. Schema、草稿和记录产物的区别
+## 8. Schema、草稿和记录产物的区别
 
 `flowgraph-ir-v1.schema.json` 和 `dsp-review-v1.schema.json` 约束的是 Agent 提交草稿，禁止
 Agent 自己提供系统拥有的 `artifact`、`ir_id`、`review_id` 或 `review_state_id`。Recorder

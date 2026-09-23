@@ -26,14 +26,13 @@ class ReviewLoopCliTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            flowgraph_path = root / "flowgraph.json"
+            state_dir = root / "runs" / "task-test"
+            state_dir.mkdir(parents=True)
+            flowgraph_path = state_dir / "flowgraph-ir.json"
             index_path = root / "index.json"
             environment_path = root / "environment.json"
-            review_path = root / "dsp-review.json"
-            review_history = root / "reviews"
-            flowgraph_history = root / "flowgraphs"
-            clearance_path = root / "reviewer-clearance.json"
-            clearance_history = root / "clearances"
+            flowgraph_history = state_dir / "flowgraphs"
+            clearance_path = state_dir / "reviewer-clearance.json"
             for path, document in (
                 (flowgraph_path, flowgraph),
                 (index_path, BLOCK_INDEX),
@@ -46,20 +45,12 @@ class ReviewLoopCliTests(unittest.TestCase):
             )
 
             common = [
-                "--flowgraph",
-                str(flowgraph_path),
+                "--state-dir",
+                str(state_dir),
                 "--index",
                 str(index_path),
                 "--environment",
                 str(environment_path),
-                "--output",
-                str(review_path),
-                "--history-dir",
-                str(review_history),
-                "--clearance-output",
-                str(clearance_path),
-                "--clearance-history-dir",
-                str(clearance_history),
             ]
             stdout = io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
@@ -82,12 +73,8 @@ class ReviewLoopCliTests(unittest.TestCase):
                 resolve_code = review_main(
                     [
                         "resolve",
-                        "--clearance",
-                        str(clearance_path),
-                        "--flowgraph-history-dir",
-                        str(flowgraph_history),
-                        "--review-history-dir",
-                        str(review_history),
+                        "--state-dir",
+                        str(state_dir),
                         "--index",
                         str(index_path),
                         "--environment",
@@ -109,6 +96,59 @@ class ReviewLoopCliTests(unittest.TestCase):
         self.assertEqual(submit_result["artifact"]["review_id"], clearance["review_id"])
         self.assertNotIn("flowgraph_ir", clearance)
         self.assertEqual(flowgraph, resolved)
+
+    def test_distinct_state_directories_do_not_reuse_reviews(self):
+        flowgraph = FlowgraphIrRecorder().record(
+            flowgraph_document(), BLOCK_INDEX, ENVIRONMENT
+        )
+        report = review_document(flowgraph["artifact"]["ir_id"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            index_path = root / "index.json"
+            environment_path = root / "environment.json"
+            index_path.write_text(json.dumps(BLOCK_INDEX), encoding="utf-8")
+            environment_path.write_text(json.dumps(ENVIRONMENT), encoding="utf-8")
+            states = [root / "runs" / "task-a", root / "runs" / "task-b"]
+            for state_dir in states:
+                state_dir.mkdir(parents=True)
+                (state_dir / "flowgraph-ir.json").write_text(
+                    json.dumps(flowgraph), encoding="utf-8"
+                )
+
+            common = [
+                "--index",
+                str(index_path),
+                "--environment",
+                str(environment_path),
+            ]
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                submit_code = review_main(
+                    [
+                        "submit",
+                        "--state-dir",
+                        str(states[0]),
+                        *common,
+                        "--document",
+                        json.dumps(report),
+                    ]
+                )
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                status_code = review_main(
+                    ["status", "--state-dir", str(states[1]), *common]
+                )
+            status = json.loads(stdout.getvalue())
+            first_has_review = (states[0] / "dsp-review.json").exists()
+            second_has_review = (states[1] / "dsp-review.json").exists()
+
+        self.assertEqual(0, submit_code)
+        self.assertEqual(0, status_code)
+        self.assertTrue(status["review_required"])
+        self.assertIsNone(status["existing_review"])
+        self.assertTrue(first_has_review)
+        self.assertFalse(second_has_review)
 
 
 if __name__ == "__main__":

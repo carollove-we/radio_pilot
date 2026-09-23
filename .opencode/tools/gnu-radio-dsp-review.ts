@@ -3,10 +3,28 @@ import { tool } from "@opencode-ai/plugin"
 import reviewSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-review-v1.schema.json"
 
 import { zodFromJsonSchema } from "../lib/json-schema"
+import {
+  stateForSession,
+  stateForTaskID,
+  taskIDPattern,
+  type TaskState,
+} from "../lib/task-state"
 
-async function runReviewTool(args: string[], worktree: string): Promise<string> {
+async function runReviewTool(
+  args: string[],
+  worktree: string,
+  state: TaskState,
+  attachTaskMetadata = true,
+): Promise<string> {
   const child = Bun.spawn(
-    ["/usr/bin/python3", "-m", "gnu_radio_review", ...args],
+    [
+      "/usr/bin/python3",
+      "-m",
+      "gnu_radio_review",
+      ...args,
+      "--state-dir",
+      state.stateDir,
+    ],
     {
       cwd: worktree,
       env: {
@@ -25,15 +43,23 @@ async function runReviewTool(args: string[], worktree: string): Promise<string> 
   if (exitCode !== 0) {
     throw new Error(stderr.trim() || `gra-review exited with ${exitCode}`)
   }
-  return stdout.trim()
+  if (!attachTaskMetadata) return stdout.trim()
+  const receipt = JSON.parse(stdout)
+  return JSON.stringify({ ...receipt, task_id: state.taskID }, null, 2)
 }
+
+const taskIDArgument = tool.schema
+  .string()
+  .regex(taskIDPattern)
+  .describe("Task id supplied by the Planner when it launched this Reviewer")
 
 export const context = tool({
   description:
-    "Load the current formal flowgraph IR, selected block descriptions, and environment snapshot for independent DSP review. Fails if the flowgraph was changed or is bound to stale evidence.",
-  args: {},
-  async execute(_args, context) {
-    return runReviewTool(["context"], context.worktree)
+    "Load one Planner-supplied task_id's formal flowgraph IR, selected block descriptions, and environment snapshot for independent DSP review. Fails if evidence is stale or modified.",
+  args: { task_id: taskIDArgument },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return runReviewTool(["context"], context.worktree, state)
   },
 })
 
@@ -42,7 +68,8 @@ export const status = tool({
     "Tell the Planner whether the current flowgraph and snapshot state needs independent review. Reuses an existing review when the state is unchanged.",
   args: {},
   async execute(_args, context) {
-    return runReviewTool(["status"], context.worktree)
+    const state = stateForSession(context.worktree, context.sessionID)
+    return runReviewTool(["status"], context.worktree, state)
   },
 })
 
@@ -51,7 +78,8 @@ export const get = tool({
     "Return the provenance-bound review for the current flowgraph state and, when plausible, the thin reviewer-clearance manifest path.",
   args: {},
   async execute(_args, context) {
-    return runReviewTool(["get"], context.worktree)
+    const state = stateForSession(context.worktree, context.sessionID)
+    return runReviewTool(["get"], context.worktree, state)
   },
 })
 
@@ -60,17 +88,24 @@ export const resolve = tool({
     "Resolve the current thin reviewer clearance through immutable flowgraph and review history, recheck all identities, and return the exact formal flowgraph IR authorized for the next stage.",
   args: {},
   async execute(_args, context) {
-    return runReviewTool(["resolve"], context.worktree)
+    const state = stateForSession(context.worktree, context.sessionID)
+    return runReviewTool(["resolve"], context.worktree, state, false)
   },
 })
 
 export const submit = tool({
   description:
-    "Record one provenance-bound dsp-review/v1 advisory report. This does not validate DSP correctness, compilation, simulation, or runtime behavior.",
+    "Record one provenance-bound dsp-review/v1 advisory report in the Planner-supplied task_id. This does not validate DSP correctness, compilation, simulation, or runtime behavior.",
   args: {
+    task_id: taskIDArgument,
     document: zodFromJsonSchema(reviewSchema).describe("Complete dsp-review/v1 object"),
   },
   async execute(args, context) {
-    return runReviewTool(["submit", "--document", JSON.stringify(args.document)], context.worktree)
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return runReviewTool(
+      ["submit", "--document", JSON.stringify(args.document)],
+      context.worktree,
+      state,
+    )
   },
 })

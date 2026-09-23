@@ -214,15 +214,21 @@ Environment Snapshot 与 Block Snapshot 是独立接口。环境探针只读，�
 ```text
 .cache/gnu-radio-blocks/index.json
 .cache/gnu-radio-environment/snapshot.json
-.cache/gnu-radio-agent/flowgraph-ir.json
-.cache/gnu-radio-agent/flowgraphs/flowgraph-ir-<id>.json
-.cache/gnu-radio-agent/dsp-review.json
-.cache/gnu-radio-agent/reviews/dsp-review-<id>.json
-.cache/gnu-radio-agent/reviewer-clearance.json
-.cache/gnu-radio-agent/generated/flowgraph.grc            # 后续
-.cache/gnu-radio-agent/generated/flowgraph.py             # 后续
-.cache/gnu-radio-agent/verification-report.json           # 后续
+.cache/gnu-radio-agent/runs/task-<hash>/flowgraph-ir.json
+.cache/gnu-radio-agent/runs/task-<hash>/flowgraphs/flowgraph-ir-<id>.json
+.cache/gnu-radio-agent/runs/task-<hash>/dsp-review.json
+.cache/gnu-radio-agent/runs/task-<hash>/reviews/dsp-review-<id>.json
+.cache/gnu-radio-agent/runs/task-<hash>/reviewer-clearance.json
+.cache/gnu-radio-agent/runs/task-<hash>/generated/flowgraph.grc       # 后续
+.cache/gnu-radio-agent/runs/task-<hash>/generated/flowgraph.py        # 后续
+.cache/gnu-radio-agent/runs/task-<hash>/verification-report.json      # 后续
 ```
+
+一个 OpenCode 主会话作为一个 GNU Radio 任务，其 ID 通过 SHA-256 截断映射为
+`task-<hash>`。Planner 工具自动选择该目录，
+Reviewer 子会话必须使用 Planner 传入的同一 `task_id`。任务目录隔离当前指针、历史和
+Review 复用范围；Block 与环境 Snapshot 作为只读事实层共享。Python CLI 用显式
+`--state-dir` 提供同一边界，旧顶层目录只保留向后兼容。
 
 当前 OpenCode 工具：
 
@@ -279,6 +285,7 @@ Environment Snapshot 与 Block Snapshot 是独立接口。环境探针只读，�
 - Planner 直接输出 `flowgraph-ir/v1`；
 - JSON Schema 同时约束 OpenCode 工具和 Python 入口；
 - 目录引用、身份、血缘和不可变历史检查；
+- 主会话派生的任务状态目录，隔离不同任务的当前指针和 Review Store；
 - 独立 Reviewer 和 `dsp-review/v1`；
 - 无固定次数的完整 IR 重设计循环；
 - `reviewer-clearance/v1` 薄许可与不可变历史 Resolver。
@@ -332,7 +339,9 @@ gnu-radio-agent/
 │   ├── agents/
 │   │   ├── gnu-radio-block-planner.md
 │   │   └── dsp-reviewer.md
-│   ├── lib/json-schema.ts
+│   ├── lib/
+│   │   ├── json-schema.ts
+│   │   └── task-state.ts
 │   └── tools/
 │       ├── gnu-radio-blocks.ts
 │       ├── gnu-radio-environment.ts

@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import copy
+import io
+import json
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
+from pathlib import Path
 
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_flowgraph_ir.cli import main as flowgraph_main
 
 
 BLOCK_INDEX = {
@@ -314,6 +320,42 @@ class FlowgraphIrRecorderTests(unittest.TestCase):
                 parent_flowgraph=parent,
                 source_review=review,
             )
+
+
+class FlowgraphIrCliTests(unittest.TestCase):
+    def test_state_directory_derives_current_and_history_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state_dir = root / "runs" / "task-test"
+            index_path = root / "index.json"
+            environment_path = root / "environment.json"
+            index_path.write_text(json.dumps(BLOCK_INDEX), encoding="utf-8")
+            environment_path.write_text(json.dumps(ENVIRONMENT), encoding="utf-8")
+
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                code = flowgraph_main(
+                    [
+                        "--document",
+                        json.dumps(flowgraph_document()),
+                        "--state-dir",
+                        str(state_dir),
+                        "--index",
+                        str(index_path),
+                        "--environment",
+                        str(environment_path),
+                    ]
+                )
+            result = json.loads(stdout.getvalue())
+            current_exists = (state_dir / "flowgraph-ir.json").exists()
+            history_exists = (
+                state_dir / "flowgraphs" / f"{result['artifact']['ir_id']}.json"
+            ).exists()
+
+        self.assertEqual(0, code)
+        self.assertEqual(str(state_dir), result["state_dir"])
+        self.assertTrue(current_exists)
+        self.assertTrue(history_exists)
 
 
 if __name__ == "__main__":

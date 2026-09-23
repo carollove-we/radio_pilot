@@ -15,27 +15,23 @@ from .resolver import ReviewerClearanceResolver
 from .store import ReviewArtifactStore
 
 
-DEFAULT_FLOWGRAPH = Path(".cache/gnu-radio-agent/flowgraph-ir.json")
 DEFAULT_INDEX = Path(".cache/gnu-radio-blocks/index.json")
 DEFAULT_ENVIRONMENT = Path(".cache/gnu-radio-environment/snapshot.json")
-DEFAULT_FLOWGRAPH_HISTORY = Path(".cache/gnu-radio-agent/flowgraphs")
-DEFAULT_OUTPUT = Path(".cache/gnu-radio-agent/dsp-review.json")
-DEFAULT_HISTORY = Path(".cache/gnu-radio-agent/reviews")
-DEFAULT_CLEARANCE = Path(".cache/gnu-radio-agent/reviewer-clearance.json")
-DEFAULT_CLEARANCE_HISTORY = Path(".cache/gnu-radio-agent/clearances")
+DEFAULT_STATE_DIR = Path(".cache/gnu-radio-agent")
 
 
 def _add_evidence_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--flowgraph", type=Path, default=DEFAULT_FLOWGRAPH)
+    parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
+    parser.add_argument("--flowgraph", type=Path)
     parser.add_argument("--index", type=Path, default=DEFAULT_INDEX)
     parser.add_argument("--environment", type=Path, default=DEFAULT_ENVIRONMENT)
 
 
 def _add_storage_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--history-dir", type=Path, default=DEFAULT_HISTORY)
-    parser.add_argument("--clearance-output", type=Path, default=DEFAULT_CLEARANCE)
-    parser.add_argument("--clearance-history-dir", type=Path, default=DEFAULT_CLEARANCE_HISTORY)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--history-dir", type=Path)
+    parser.add_argument("--clearance-output", type=Path)
+    parser.add_argument("--clearance-history-dir", type=Path)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -66,11 +62,10 @@ def _parser() -> argparse.ArgumentParser:
         "resolve",
         help="resolve a clearance through immutable history to its exact flowgraph IR",
     )
-    resolve.add_argument("--clearance", type=Path, default=DEFAULT_CLEARANCE)
-    resolve.add_argument(
-        "--flowgraph-history-dir", type=Path, default=DEFAULT_FLOWGRAPH_HISTORY
-    )
-    resolve.add_argument("--review-history-dir", type=Path, default=DEFAULT_HISTORY)
+    resolve.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
+    resolve.add_argument("--clearance", type=Path)
+    resolve.add_argument("--flowgraph-history-dir", type=Path)
+    resolve.add_argument("--review-history-dir", type=Path)
     resolve.add_argument("--index", type=Path, default=DEFAULT_INDEX)
     resolve.add_argument("--environment", type=Path, default=DEFAULT_ENVIRONMENT)
     return parser
@@ -151,6 +146,22 @@ def _ensure_clearance(
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.command == "resolve":
+            args.clearance = args.clearance or args.state_dir / "reviewer-clearance.json"
+            args.flowgraph_history_dir = (
+                args.flowgraph_history_dir or args.state_dir / "flowgraphs"
+            )
+            args.review_history_dir = args.review_history_dir or args.state_dir / "reviews"
+        else:
+            args.flowgraph = args.flowgraph or args.state_dir / "flowgraph-ir.json"
+            args.output = args.output or args.state_dir / "dsp-review.json"
+            args.history_dir = args.history_dir or args.state_dir / "reviews"
+            args.clearance_output = (
+                args.clearance_output or args.state_dir / "reviewer-clearance.json"
+            )
+            args.clearance_history_dir = (
+                args.clearance_history_dir or args.state_dir / "clearances"
+            )
         index = _read(args.index)
         environment = _read(args.environment)
         if args.command == "resolve":
