@@ -13,6 +13,7 @@ gra-blocks = "gnu_radio_block_search.cli:main"
 gra-environment = "gnu_radio_environment.cli:main"
 gra-flowgraph-ir = "gnu_radio_flowgraph_ir.cli:main"
 gra-review = "gnu_radio_review.cli:main"
+gra-grc = "gnu_radio_grc.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

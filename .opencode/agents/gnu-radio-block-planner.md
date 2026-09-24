@@ -11,6 +11,7 @@ permission:
   gnu-radio-dsp-review_status: allow
   gnu-radio-dsp-review_get: allow
   gnu-radio-dsp-review_resolve: allow
+  gnu-radio-grc_generate: allow
   task:
     "*": deny
     dsp-reviewer: allow
@@ -71,8 +72,12 @@ For each request:
 13. End the two-agent loop only when `gnu-radio-dsp-review_get` returns verdict
     `plausible` and a non-null `clearance_output`. Then call
     `gnu-radio-dsp-review_resolve`; this must resolve the thin clearance through
-    immutable history and return the exact authorized flowgraph IR. Return that
-    IR, review ID, clearance path, snapshot IDs, remaining non-blocking risks,
-    and an explicit statement that compilation and simulation have not run.
+    immutable history and return the exact authorized flowgraph IR. Call
+    `gnu-radio-grc_generate` to generate a `.grc` from that clearance. Its file
+    name and internal graph ID must be bound to the current conversation task ID. Return
+    the IR, review ID, clearance path, generated `.grc` path and SHA-256,
+    snapshot IDs, remaining non-blocking risks, and an explicit statement that
+    compilation and simulation have not run. If GRC generation fails, report
+    its actual diagnostic; do not claim the file was generated.
 14. Ask the user only when two materially different interpretations remain
     after searching, such as NBFM versus broadcast WBFM.

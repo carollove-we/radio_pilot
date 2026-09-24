@@ -11,7 +11,9 @@
                                                      │
                                         reviewer-clearance/v1
                                                      │
-                                             后续 GRC/仿真阶段
+                                          GRC 对象模型 → .grc
+                                                     │
+                                              后续编译/仿真
 ```
 
 Planner 对每次设计和修订负责，并提交完整替代 IR，不提交 Patch。`FlowgraphIrRecorder`
@@ -36,11 +38,14 @@ PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search search \
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search describe analog_wfm_rcv
 
 # 查看当前正式 IR 的冻结审查上下文和审查状态
-GRA_STATE_DIR=.cache/gnu-radio-agent/runs/manual-example
+GRA_TASK_ID=task-0123456789abcdef  # 换成实际 OpenCode 回执中的 task_id
+GRA_STATE_DIR=".cache/gnu-radio-agent/runs/$GRA_TASK_ID"
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review context --state-dir "$GRA_STATE_DIR"
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review status --state-dir "$GRA_STATE_DIR"
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review get --state-dir "$GRA_STATE_DIR"
 PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review resolve --state-dir "$GRA_STATE_DIR"
+PYTHONPATH=src /usr/bin/python3 -m gnu_radio_grc \
+  --state-dir "$GRA_STATE_DIR" --task-id "$GRA_TASK_ID"
 ```
 
 OpenCode 将一个主会话视为一个 GNU Radio 任务，并生成 `task-<hash>`；权威产物位于：
@@ -51,8 +56,13 @@ OpenCode 将一个主会话视为一个 GNU Radio 任务，并生成 `task-<hash
 
 Planner 把该 `task_id` 传给 Reviewer，因此子会话读取同一任务目录；不同主会话即使产生
 相同 IR 哈希，也不会复用彼此的 Review。Block Index 和环境快照仍是共享的只读事实层。
-直接调用 Python CLI 时使用 `--state-dir` 选择任务；省略它仅用于兼容旧顶层缓存。
+Review 和 IR 的 Python CLI 省略 `--state-dir` 时仍兼容旧顶层缓存；GRC 入口则要求显式
+`--state-dir` 和匹配的 `--task-id`。
 继续同一个 OpenCode 会话会继续同一任务状态；启动新的 OpenCode 会话会得到新的任务目录。
+生成器只接受能通过 Clearance Resolver 的任务状态，默认写入
+`<state-dir>/generated/<IR ID>/<task-id>.grc`。文件名与 GRC 内部 ID 均绑定对话任务 ID；
+不同获批 IR 分目录保存。它使用安装的 GRC 对象模型构造、保存并重载流图；此步不运行
+`grcc`，也不仿真。
 
 详细组件边界见 [`docs/block-search-agent.md`](docs/block-search-agent.md)，工具到 Python
 入口以及各 JSON 产物的连接见

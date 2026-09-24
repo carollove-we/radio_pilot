@@ -2,8 +2,7 @@
 
 本实验不使用 Scenario 白名单，也不维护完整 DSP 静态规则库。Planner 从真实环境和
 Block 目录取得事实，并直接设计 `flowgraph-ir/v1`；程序不会把另一种宽松中间表示自动
-转换成流图。当前边界止于 Planner/Reviewer 两个 Agent 的对抗循环，GRC 生成与仿真属于
-下一阶段。
+转换成流图。Reviewer 许可后的 `.grc` 生成已实现；`grcc` 编译、仿真和测量属于后续阶段。
 
 ## 独立组件
 
@@ -21,6 +20,7 @@ Block 目录取得事实，并直接设计 `flowgraph-ir/v1`；程序不会把�
 | `ReviewArtifactStore` | Flowgraph 与证据状态 | 已有 Review 或需送审 | 状态复用测试 |
 | `ReviewerClearanceRecorder` | `plausible` Review 与精确 IR | 只含内容 ID 的薄许可 | Review/IR 身份测试 |
 | `ReviewerClearanceResolver` | 薄许可、不可变历史和两个快照 | 被许可的精确 IR | 替换、篡改和陈旧证据拒绝测试 |
+| `GrcEmitter` | Resolver 输出的精确 IR、安装的 GRC | 经 GRC 重载的 `.grc` | 对象校验、保存/重载一致性和 `grcc` 集成测试 |
 | `task-state.ts` | OpenCode 主会话 ID | `task-<hash>` 和任务状态目录 | 不同目录不复用 Review 的测试 |
 
 `config/block_semantics.yaml` 只增强检索，不是准入白名单；搜索分数是确定性文本匹配分数，
@@ -95,6 +95,25 @@ Reviewer 通过 `gnu-radio-dsp-review_context` 得到精确 IR、其实际引用
 同一任务目录下 `flowgraphs/` 和 `reviews/` 的内容寻址历史解析并复核精确 IR；不得改读可变的
 `flowgraph-ir.json`。许可及解析出的 IR 仍未经过 GRC 生成、编译或仿真。
 
+## Clearance 到 GRC
+
+`gnu-radio-grc_generate` 只使用 Planner 主会话的任务目录。Python 入口先读取薄许可，
+通过 `ReviewerClearanceResolver` 从任务内不可变的 `flowgraphs/`、`reviews/` 历史解析
+精确 IR，并复核两个快照；不读取可变的当前 `flowgraph-ir.json`。Resolver 失败则不生成
+文件。
+
+`GrcEmitter` 检查目标 GNU Radio 版本与本机一致，使用安装的 GRC Core 对象模型创建
+Options、Variable、Block 和 Connection，只映射 IR 已有的参数和连接，不重新设计 DSP。
+后端目前固定生成 Python/no-GUI 流图，运行选项为 `run`，但生成器自身不运行它。GRC
+先校验对象，再保存 YAML 格式 `.grc`，重新加载、校验并比较 Block/参数/连接；一致后才
+写入 `<state-dir>/generated/<IR ID>/<task-id>.grc`。文件名使用 OpenCode 主会话派生的
+`task_id`，GRC 内部 ID 将其中连字符换成下划线；CLI 会检查任务目录名与 ID 相同。
+同一任务中不同获批 IR 分目录保存。如同一路径已有不同内容，拒绝覆盖。
+
+返回 `grc_generated_uncompiled`、任务 ID、IR ID、Clearance ID、`.grc` 路径和 SHA-256，不代表
+`grcc` 编译、仿真或运行通过。后端使用的是 GRC 内部 Python 接口，GNU Radio 版本变化
+须重新验证；目前的集成测试针对 3.10.9.2。
+
 一个 OpenCode 主会话就是一个 GNU Radio 任务，其 `sessionID` 被确定性映射成
 `task-<hash>`。Planner 工具自动使用该目录，
 并把 `task_id` 交给 Reviewer 子会话；Reviewer 的 context/submit 工具只接受符合格式的
@@ -110,6 +129,7 @@ Block Index 和环境快照保持全局共享，因为它们是被 IR 以 Snapsh
 - `.opencode/tools/gnu-radio-environment.ts`：只读环境扫描；
 - `.opencode/tools/gnu-radio-flowgraph-ir.ts`：记录正式 IR；
 - `.opencode/tools/gnu-radio-dsp-review.ts`：读取审查上下文、状态、提交报告并解析许可；
+- `.opencode/tools/gnu-radio-grc.ts`：从任务的 Reviewer Clearance 生成 `.grc`；
 - `.opencode/lib/task-state.ts`：从主会话生成不可注入路径的任务状态 ID；
 - `.opencode/lib/json-schema.ts`：把同一份 JSON Schema 转为模型可见工具参数；
 - `.opencode/agents/gnu-radio-block-planner.md`：设计和重设计完整 IR；
@@ -118,5 +138,5 @@ Block Index 和环境快照保持全局共享，因为它们是被 IR 以 Snapsh
 应注册的工具是：`gnu-radio-environment_scan`、`gnu-radio-blocks_search`、
 `gnu-radio-blocks_describe`、`gnu-radio-flowgraph-ir_emit`、
 `gnu-radio-dsp-review_context`、`gnu-radio-dsp-review_status`、
-`gnu-radio-dsp-review_get`、`gnu-radio-dsp-review_submit` 和
-`gnu-radio-dsp-review_resolve`。
+`gnu-radio-dsp-review_get`、`gnu-radio-dsp-review_submit`、
+`gnu-radio-dsp-review_resolve` 和 `gnu-radio-grc_generate`。

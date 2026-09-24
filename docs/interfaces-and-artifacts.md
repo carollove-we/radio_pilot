@@ -1,8 +1,8 @@
 # OpenCode 工具、Python 接口与 Agent 产物连接
 
 本文描述当前 `experiment/block-search-agent` 分支的实际接口连接。权威链路是
-`flowgraph-ir/v1 → dsp-review/v1 → reviewer-clearance/v1 → resolved flowgraph-ir/v1`；旧 Candidate 文件只
-是迁移前的缓存，不再参与运行。
+`flowgraph-ir/v1 → dsp-review/v1 → reviewer-clearance/v1 → resolved flowgraph-ir/v1 → .grc`；
+旧 Candidate 文件只是迁移前的缓存，不再参与运行。
 
 ## 1. OpenCode 工具名如何产生
 
@@ -79,9 +79,10 @@ Flowgraph emit、Review status/get/resolve 自动使用主会话对应目录。R
 | `gnu-radio-dsp-review_submit` | 同文件的 `submit` | `python -m gnu_radio_review submit --state-dir ...` | 显式 `task_id`、Reviewer document、任务内当前 IR和两个快照 | 写任务内 Review；`plausible` 时同时写 Clearance |
 | `gnu-radio-dsp-review_get` | 同文件的 `get` | `python -m gnu_radio_review get --state-dir ...` | 主会话任务目录、快照、Review/Clearance | 返回当前证据状态的权威 Review |
 | `gnu-radio-dsp-review_resolve` | 同文件的 `resolve` | `python -m gnu_radio_review resolve --state-dir ...` | 任务内薄 Clearance、两个不可变历史目录和两个快照 | 复核身份后返回获批的精确 IR，不写文件 |
+| `gnu-radio-grc_generate` | `.opencode/tools/gnu-radio-grc.ts` 的 `generate` | `python -m gnu_radio_grc --state-dir ... --task-id ...` | 任务内薄 Clearance、两个不可变历史目录、Block/环境快照和本机 GRC | Resolver 通过后写 `generated/<IR ID>/<task-id>.grc`，返回任务 ID、路径和 SHA-256 |
 
-`pyproject.toml` 还提供 `gra-blocks`、`gra-environment`、`gra-flowgraph-ir` 和 `gra-review`
-四个安装后命令别名。OpenCode 工具不依赖这些别名是否安装，而是固定使用
+`pyproject.toml` 还提供 `gra-blocks`、`gra-environment`、`gra-flowgraph-ir`、`gra-review`
+和 `gra-grc` 五个安装后命令别名。OpenCode 工具不依赖这些别名是否安装，而是固定使用
 `/usr/bin/python3 -m ...` 并把项目 `src/` 加到 `PYTHONPATH`，因此项目内直接运行与打包后
 CLI 可以分别测试。
 
@@ -101,6 +102,7 @@ sequenceDiagram
     participant R as Reviewer Subagent
     participant RV as dsp-review tools
     participant CR as Clearance Resolver
+    participant GRC as GRC Emitter
 
     P->>ENV: 扫描当前环境
     ENV-->>P: Environment Snapshot ID
@@ -128,6 +130,10 @@ sequenceDiagram
     P->>RV: resolve
     RV->>CR: Clearance + 内容寻址历史 + 快照
     CR-->>P: 获批的精确 flowgraph-ir/v1
+    P->>GRC: generate(当前任务)
+    GRC->>CR: 重新解析同一薄许可和历史
+    CR-->>GRC: 获批的精确 IR
+    GRC-->>P: 经本机 GRC 重载的 .grc + SHA-256
 ```
 
 若 verdict 为 `revise`，Reviewer 只提交问题和反例。Planner 读取当前 Review 后重新生成
@@ -168,6 +174,8 @@ flowchart LR
     RH --> RR
     CL --> RR
     RR --> RI[resolved flowgraph-ir/v1]
+    RR --> GE[GRC Emitter]
+    GE --> GF[generated/IR-ID/task-ID.grc]
 ```
 
 内容 ID 不包含系统后来附加的 `artifact` 字段。这样可以校验记录后的文件是否被修改，
@@ -281,3 +289,15 @@ Agent 自己提供系统拥有的 `artifact`、`ir_id`、`review_id` 或 `review
 
 `ReviewerClearanceResolver` 没有 Agent 草稿 Schema，也不会生成新的语义产物。它把薄许可
 视为授权索引，从不可变历史解析已有 IR；解析失败即拒绝进入后续阶段。
+
+## 9. `.grc` 交接文件
+
+`gnu-radio-grc_generate` 与命令行 `PYTHONPATH=src /usr/bin/python3 -m gnu_radio_grc
+--state-dir <TASK_DIR> --task-id <TASK_ID>` 共用同一 Python 入口。入口要求任务目录名等于
+`task_id`，读取 Clearance、两个内容寻址历史和
+共享快照，再调用 `ReviewerClearanceResolver`；不会把当前 `flowgraph-ir.json` 当作许可。
+只有解析成功后，`GrcEmitter` 才使用本机 GNU Radio GRC Core 的对象模型创建流图，
+验证、保存并重新加载 `.grc`，要求导出的 Block、参数和连接完全一致。默认文件名绑定
+对话任务 ID，GRC 内部 ID 用其下划线形式；IR ID 作为 `generated/` 下的版本子目录。
+不同内容的已有文件不会被覆盖。
+输出回执状态为 `grc_generated_uncompiled`。目前此入口不运行 `grcc`、仿真或硬件。

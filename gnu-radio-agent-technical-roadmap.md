@@ -219,7 +219,7 @@ Environment Snapshot 与 Block Snapshot 是独立接口。环境探针只读，�
 .cache/gnu-radio-agent/runs/task-<hash>/dsp-review.json
 .cache/gnu-radio-agent/runs/task-<hash>/reviews/dsp-review-<id>.json
 .cache/gnu-radio-agent/runs/task-<hash>/reviewer-clearance.json
-.cache/gnu-radio-agent/runs/task-<hash>/generated/flowgraph.grc       # 后续
+.cache/gnu-radio-agent/runs/task-<hash>/generated/flowgraph-ir-<id>/task-<hash>.grc
 .cache/gnu-radio-agent/runs/task-<hash>/generated/flowgraph.py        # 后续
 .cache/gnu-radio-agent/runs/task-<hash>/verification-report.json      # 后续
 ```
@@ -227,8 +227,8 @@ Environment Snapshot 与 Block Snapshot 是独立接口。环境探针只读，�
 一个 OpenCode 主会话作为一个 GNU Radio 任务，其 ID 通过 SHA-256 截断映射为
 `task-<hash>`。Planner 工具自动选择该目录，
 Reviewer 子会话必须使用 Planner 传入的同一 `task_id`。任务目录隔离当前指针、历史和
-Review 复用范围；Block 与环境 Snapshot 作为只读事实层共享。Python CLI 用显式
-`--state-dir` 提供同一边界，旧顶层目录只保留向后兼容。
+Review 复用范围；Block 与环境 Snapshot 作为只读事实层共享。GRC Python CLI 要求显式
+`--state-dir` 和同名 `--task-id`；其他旧入口仍可兼容顶层目录。
 
 当前 OpenCode 工具：
 
@@ -241,17 +241,22 @@ Review 复用范围；Block 与环境 Snapshot 作为只读事实层共享。Pyt
 - `gnu-radio-dsp-review_get`
 - `gnu-radio-dsp-review_submit`
 - `gnu-radio-dsp-review_resolve`
+- `gnu-radio-grc_generate`
 
-下一阶段新增 GRC 生成、编译、沙箱运行和指标工具。工具描述必须声明它能证明和不能证明
-什么。
+当前已实现 GRC 生成；下一阶段增加 `grcc` 编译、沙箱运行和指标工具。工具描述必须
+声明它能证明和不能证明什么。
 
 ## 9. 后续验证链
 
 ### 9.1 GRC 生成与编译
 
-确定性后端把 Reviewer 许可的同一份 IR 序列化为 GNU Radio 3.10.9.2 `.grc`，再调用
-`grcc`。后端只映射 IR 中已经存在的对象，不参与 DSP 设计。相同 IR 和后端版本必须生成
-相同 GRC。
+已实现的确定性后端通过 Clearance Resolver 从内容寻址历史复核 IR，再用本机
+GNU Radio 3.10.9.2 的 GRC 对象模型生成 YAML 格式 `.grc`，保存后重新加载、校验并比较
+Block、参数与连接。后端只映射 IR 中已有对象，不参与 DSP 设计；`.grc` 文件名和 GRC
+内部 ID 绑定对话任务 ID，IR ID 用作版本目录。同一任务 ID、IR 和后端版本生成相同 GRC。
+输出状态 `grc_generated_uncompiled` 不表示编译成功。
+
+下一步才把该 `.grc` 交给 `grcc`，并记录结构化诊断。
 
 编译诊断必须结构化，至少给出阶段、错误代码、节点、参数或连接以及原始日志引用。
 编译成功只证明当前版本接受序列化并能生成/导入代码，不证明 DSP 输出正确。
@@ -280,7 +285,7 @@ Review 复用范围；Block 与环境 Snapshot 作为只读事实层共享。Pyt
 - GNU Radio、SDR、音频只读环境扫描；
 - OpenCode + DeepSeek 工具接入。
 
-### 阶段 B：Planner / Reviewer 正式 IR 循环（当前）
+### 阶段 B：Planner / Reviewer 正式 IR 循环（已完成）
 
 - Planner 直接输出 `flowgraph-ir/v1`；
 - JSON Schema 同时约束 OpenCode 工具和 Python 入口；
@@ -293,11 +298,11 @@ Review 复用范围；Block 与环境 Snapshot 作为只读事实层共享。Pyt
 完成标准：Reviewer 审查的 IR 与最终返回 IR 内容一致；不存在 Candidate 降级/升级或
 程序语义补全过程；错误 Block、参数、端口和明显类型冲突在 GRC 生成前被拒绝。
 
-### 阶段 C：GRC 后端
+### 阶段 C：GRC 后端（生成已完成，编译待接入）
 
-- GNU Radio 3.10.9.2 Options、Variable、Block、Connection 序列化；
-- 基础布局；
-- 确定性 `.grc` 输出；
+- GNU Radio 3.10.9.2 Options、Variable、Block、Connection 序列化（已完成）；
+- 基础布局（由 GRC 默认值提供）；
+- 确定性 `.grc` 输出与 GRC 重载检查（已完成）；
 - `grcc` 编译和结构化诊断。
 
 ### 阶段 D：沙箱仿真与测量

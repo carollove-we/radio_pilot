@@ -1,0 +1,46 @@
+import path from "node:path"
+import { tool } from "@opencode-ai/plugin"
+
+import { stateForSession } from "../lib/task-state"
+
+export const generate = tool({
+  description:
+    "Resolve this task's Reviewer clearance through immutable IR and Review history, then generate and round-trip-check a .grc file with installed GNU Radio. Does not compile, simulate, run, or access hardware.",
+  args: {},
+  async execute(_args, context) {
+    const state = stateForSession(context.worktree, context.sessionID)
+    const child = Bun.spawn(
+      [
+        "/usr/bin/python3",
+        "-m",
+        "gnu_radio_grc",
+        "--state-dir",
+        state.stateDir,
+        "--task-id",
+        state.taskID,
+      ],
+      {
+        cwd: context.worktree,
+        env: {
+          ...process.env,
+          PYTHONPATH: path.join(context.worktree, "src"),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    if (exitCode !== 0) {
+      throw new Error(stderr.trim() || `gra-grc exited with ${exitCode}`)
+    }
+    const receipt = JSON.parse(stdout)
+    if (receipt.task_id !== state.taskID) {
+      throw new Error("GRC receipt task ID does not match the current conversation")
+    }
+    return JSON.stringify(receipt, null, 2)
+  },
+})
