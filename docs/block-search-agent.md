@@ -2,7 +2,7 @@
 
 本实验不使用 Scenario 白名单，也不维护完整 DSP 静态规则库。Planner 从真实环境和
 Block 目录取得事实，并直接设计 `flowgraph-ir/v1`；程序不会把另一种宽松中间表示自动
-转换成流图。Reviewer 许可后的 `.grc` 生成已实现；`grcc` 编译、仿真和测量属于后续阶段。
+转换成流图。Reviewer 许可后的 `.grc` 生成及受控的离线编译、运行和测量已实现。
 
 ## 独立组件
 
@@ -21,6 +21,7 @@ Block 目录取得事实，并直接设计 `flowgraph-ir/v1`；程序不会把�
 | `ReviewerClearanceRecorder` | `plausible` Review 与精确 IR | 只含内容 ID 的薄许可 | Review/IR 身份测试 |
 | `ReviewerClearanceResolver` | 薄许可、不可变历史和两个快照 | 被许可的精确 IR | 替换、篡改和陈旧证据拒绝测试 |
 | `GrcEmitter` | Resolver 输出的精确 IR、安装的 GRC | 经 GRC 重载的 `.grc` | 对象校验、保存/重载一致性和 `grcc` 集成测试 |
+| `SimulationRunner` | 同任务 Clearance、历史 IR/Review、`.grc`、文件输入 | `simulation-run/v1` 报告、日志、私有输出 | 身份与哈希校验、禁网隔离、限时限大小、真实 IQ→WAV 集成测试 |
 | `task-state.ts` | OpenCode 主会话 ID | `task-<hash>` 和任务状态目录 | 不同目录不复用 Review 的测试 |
 
 `config/block_semantics.yaml` 只增强检索，不是准入白名单；搜索分数是确定性文本匹配分数，
@@ -114,6 +115,26 @@ Options、Variable、Block 和 Connection，只映射 IR 已有的参数和连�
 `grcc` 编译、仿真或运行通过。后端使用的是 GRC 内部 Python 接口，GNU Radio 版本变化
 须重新验证；目前的集成测试针对 3.10.9.2。
 
+## 仿真执行与独立分析
+
+`gnu-radio-simulation_run` 由 `simulation-analyst` 子会话调用，显式接收 Planner 的
+`task_id`；Planner 随后用 `gnu-radio-simulation_get` 读取持久化报告，不能把 task 返回
+文字当作证据。Python 入口重新解析同一 Clearance 与不可变历史，按 IR 重建预期 GRC，
+仅忽略编辑器坐标与旋转差异；可执行内容不同则拒绝。
+
+首个执行后端只支持无硬件绑定的有限文件输入、`/tmp` 下的文件输出。`grcc` 在任务内
+临时目录生成 Python；运行时 Bubblewrap 只挂载系统库和声明的输入，断开网络，提供
+基本 `/dev`，把 `/tmp` 映射到任务私有目录。编译和运行均有超时、CPU 时间、
+地址空间与单文件大小限制。
+输出路径在流图看来保持不变，但宿主机同名文件绝不被覆盖；报告明确记录运行路径和
+实际私有产物路径。
+
+`simulations/<IR ID>/<run-id>/report.json` 绑定任务、IR、Review、Clearance、快照、
+`.grc`、输入哈希和超时配置；同目录保存编译/运行日志、生成的 Python 和输出文件。
+`get` 复核报告内容、日志与输出哈希。结果 `executed` 不等于 DSP 通过；分析子智能体
+只能依据独立用户事实或测试夹具预期解释指标，不能拿 IR 假设自证正确。当前会测量
+WAV 格式、时长、振幅、削波与主频；没有独立预期时必须报告 DSP 结论未确定。
+
 一个 OpenCode 主会话就是一个 GNU Radio 任务，其 `sessionID` 被确定性映射成
 `task-<hash>`。Planner 工具自动使用该目录，
 并把 `task_id` 交给 Reviewer 子会话；Reviewer 的 context/submit 工具只接受符合格式的
@@ -130,13 +151,16 @@ Block Index 和环境快照保持全局共享，因为它们是被 IR 以 Snapsh
 - `.opencode/tools/gnu-radio-flowgraph-ir.ts`：记录正式 IR；
 - `.opencode/tools/gnu-radio-dsp-review.ts`：读取审查上下文、状态、提交报告并解析许可；
 - `.opencode/tools/gnu-radio-grc.ts`：从任务的 Reviewer Clearance 生成 `.grc`；
+- `.opencode/tools/gnu-radio-simulation.ts`：调用任务隔离的仿真执行器并读取证据；
 - `.opencode/lib/task-state.ts`：从主会话生成不可注入路径的任务状态 ID；
 - `.opencode/lib/json-schema.ts`：把同一份 JSON Schema 转为模型可见工具参数；
 - `.opencode/agents/gnu-radio-block-planner.md`：设计和重设计完整 IR；
 - `.opencode/agents/dsp-reviewer.md`：独立对抗审查。
+- `.opencode/agents/simulation-analyst.md`：调用仿真工具并解释测量结果。
 
 应注册的工具是：`gnu-radio-environment_scan`、`gnu-radio-blocks_search`、
 `gnu-radio-blocks_describe`、`gnu-radio-flowgraph-ir_emit`、
 `gnu-radio-dsp-review_context`、`gnu-radio-dsp-review_status`、
 `gnu-radio-dsp-review_get`、`gnu-radio-dsp-review_submit`、
-`gnu-radio-dsp-review_resolve` 和 `gnu-radio-grc_generate`。
+`gnu-radio-dsp-review_resolve`、`gnu-radio-grc_generate`、
+`gnu-radio-simulation_run` 和 `gnu-radio-simulation_get`。

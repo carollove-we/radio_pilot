@@ -1,7 +1,7 @@
 # OpenCode 工具、Python 接口与 Agent 产物连接
 
 本文描述当前 `experiment/block-search-agent` 分支的实际接口连接。权威链路是
-`flowgraph-ir/v1 → dsp-review/v1 → reviewer-clearance/v1 → resolved flowgraph-ir/v1 → .grc`；
+`flowgraph-ir/v1 → dsp-review/v1 → reviewer-clearance/v1 → resolved flowgraph-ir/v1 → .grc → simulation-run/v1`；
 旧 Candidate 文件只是迁移前的缓存，不再参与运行。
 
 ## 1. OpenCode 工具名如何产生
@@ -80,15 +80,20 @@ Flowgraph emit、Review status/get/resolve 自动使用主会话对应目录。R
 | `gnu-radio-dsp-review_get` | 同文件的 `get` | `python -m gnu_radio_review get --state-dir ...` | 主会话任务目录、快照、Review/Clearance | 返回当前证据状态的权威 Review |
 | `gnu-radio-dsp-review_resolve` | 同文件的 `resolve` | `python -m gnu_radio_review resolve --state-dir ...` | 任务内薄 Clearance、两个不可变历史目录和两个快照 | 复核身份后返回获批的精确 IR，不写文件 |
 | `gnu-radio-grc_generate` | `.opencode/tools/gnu-radio-grc.ts` 的 `generate` | `python -m gnu_radio_grc --state-dir ... --task-id ...` | 任务内薄 Clearance、两个不可变历史目录、Block/环境快照和本机 GRC | Resolver 通过后写 `generated/<IR ID>/<task-id>.grc`，返回任务 ID、路径和 SHA-256 |
+| `gnu-radio-simulation_run` | `.opencode/tools/gnu-radio-simulation.ts` 的 `run` | `python -m gnu_radio_simulation run --state-dir ... --task-id ...` | Planner 传给子会话的任务 ID、薄 Clearance、历史 IR/Review、快照、`.grc`、声明的输入文件 | 在任务内写 `simulations/<IR ID>/<run-id>/report.json`、日志和私有输出 |
+| `gnu-radio-simulation_get` | 同文件的 `get` | `python -m gnu_radio_simulation get --state-dir ... --task-id ...` | 主会话当前任务和持久化仿真证据 | 复核身份及哈希并返回报告，不重新运行 |
 
-`pyproject.toml` 还提供 `gra-blocks`、`gra-environment`、`gra-flowgraph-ir`、`gra-review`
-和 `gra-grc` 五个安装后命令别名。OpenCode 工具不依赖这些别名是否安装，而是固定使用
+`pyproject.toml` 还提供 `gra-blocks`、`gra-environment`、`gra-flowgraph-ir`、
+`gra-review`、`gra-grc` 和 `gra-simulation` 六个安装后命令别名。OpenCode 工具
+不依赖这些别名是否安装，而是固定使用
 `/usr/bin/python3 -m ...` 并把项目 `src/` 加到 `PYTHONPATH`，因此项目内直接运行与打包后
 CLI 可以分别测试。
 
 OpenCode 内置 `task` 接口负责启动 `dsp-reviewer` 子智能体。它不产生权威 Review；子智能体
 必须调用 `gnu-radio-dsp-review_submit`，Planner 随后必须调用
 `gnu-radio-dsp-review_get`。Task 返回的自然语言文本不能代替 JSON 产物。
+同理，Planner 将父任务 ID 交给 `simulation-analyst` 子智能体，后者调用
+`gnu-radio-simulation_run`；Planner 必须再调用 `gnu-radio-simulation_get` 读取权威证据。
 
 ## 4. 正常调用时序
 
@@ -103,6 +108,8 @@ sequenceDiagram
     participant RV as dsp-review tools
     participant CR as Clearance Resolver
     participant GRC as GRC Emitter
+    participant SA as Simulation Analyst
+    participant SIM as Simulation Runner
 
     P->>ENV: 扫描当前环境
     ENV-->>P: Environment Snapshot ID
@@ -134,6 +141,12 @@ sequenceDiagram
     GRC->>CR: 重新解析同一薄许可和历史
     CR-->>GRC: 获批的精确 IR
     GRC-->>P: 经本机 GRC 重载的 .grc + SHA-256
+    P->>SA: task(simulation-analyst, parent task_id)
+    SA->>SIM: run(parent task_id)
+    SIM->>SIM: 复核许可/GRC，grcc，隔离运行，测量
+    SIM-->>SA: 持久化 simulation-run/v1
+    P->>SIM: get(当前主会话任务)
+    SIM-->>P: 复核后的证据报告
 ```
 
 若 verdict 为 `revise`，Reviewer 只提交问题和反例。Planner 读取当前 Review 后重新生成
@@ -176,6 +189,7 @@ flowchart LR
     RR --> RI[resolved flowgraph-ir/v1]
     RR --> GE[GRC Emitter]
     GE --> GF[generated/IR-ID/task-ID.grc]
+    GF --> SR[simulations/IR-ID/run-ID/report.json]
 ```
 
 内容 ID 不包含系统后来附加的 `artifact` 字段。这样可以校验记录后的文件是否被修改，
@@ -243,6 +257,14 @@ IR。该文件不是编译或仿真通过证明。
 Clearance 的内容寻址历史，与当前 Clearance 内容相同但文件名固定为 `clearance_id`，用于
 审计和后续仿真引用。
 
+### `simulations/<IR ID>/<run-id>/report.json`
+
+系统生成的 `simulation-run/v1` 证据，而非 Agent 草稿。它引用同任务的 IR、Review、
+Clearance、快照和实际 `.grc` 哈希，记录输入哈希、编译与运行状态、输出测量、日志路径和
+私有输出路径。其结构由 `src/gnu_radio_artifact_schema/schemas/simulation-run-v1.schema.json`
+约束。`run-id` 包含执行器版本、输入内容与运行配置；同一条件重复调用会读取
+并校验已有报告，不覆盖它。`executed` 不是 DSP 正确性许可。
+
 ## 7. 顶层目录中可见的非标准或遗留 JSON
 
 旧版 OpenCode 测试曾直接写 `.cache/gnu-radio-agent/` 顶层。它们不属于新的会话隔离接口；
@@ -301,3 +323,28 @@ Agent 自己提供系统拥有的 `artifact`、`ir_id`、`review_id` 或 `review
 对话任务 ID，GRC 内部 ID 用其下划线形式；IR ID 作为 `generated/` 下的版本子目录。
 不同内容的已有文件不会被覆盖。
 输出回执状态为 `grc_generated_uncompiled`。目前此入口不运行 `grcc`、仿真或硬件。
+
+## 10. `simulation-run/v1` 证据
+
+`gnu-radio-simulation_run` 只接受 `task_id`，不接受 Agent 自选 `.grc` 或输出路径。Python
+入口重新解析 Clearance 和历史 IR/Review，重建预期 GRC；仅编辑器坐标、旋转可不同，
+Block、参数、连接等可执行内容不同即拒绝。报告绑定任务 ID、IR ID、Review ID、
+Clearance ID、两个快照 ID、实际 `.grc` SHA-256、输入 SHA-256 与本次运行 ID。
+
+当前执行后端要求无硬件绑定、输入为有限的真实文件、输出位于 `/tmp`。Bubblewrap 在运行时
+把 `/tmp` 重映射到任务专属私有目录；GRC 和 IR 本身不被改写，宿主机同名输出也不被覆盖。
+`grcc` 编译、程序运行均限时限文件大小，网络和非基本设备不可见。报告及其日志、编译
+Python、输出文件位于：
+
+```text
+.cache/gnu-radio-agent/runs/<task-id>/simulations/<IR ID>/<run-id>/
+  report.json
+  compile.log
+  runtime.log
+  compiled/<task_id_with_underscores>.py
+  private-tmp/<declared-output-name>
+```
+
+`get` 重新验证当前 Clearance/GRC/输入及报告、日志、输出哈希。`outcome=executed`
+只表示编译、有限运行和输出产生，不表示 DSP 正确。当前 WAV 测量包含采样率、声道、位宽、
+时长、峰值、RMS、削波与主频；由独立用户事实或测试信号设定预期，子智能体只分析证据。

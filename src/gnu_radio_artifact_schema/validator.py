@@ -30,6 +30,9 @@ REVIEW_SCHEMA_VERSION = _schema("dsp-review-v1.schema.json")["properties"]["sche
 CLEARANCE_SCHEMA_VERSION = _schema("reviewer-clearance-v1.schema.json")["properties"][
     "schema_version"
 ]["const"]
+SIMULATION_SCHEMA_VERSION = _schema("simulation-run-v1.schema.json")["properties"][
+    "schema_version"
+]["const"]
 
 
 def _validate(document: Any, filename: str, label: str) -> None:
@@ -58,3 +61,7 @@ def validate_clearance_artifact(document: Any) -> None:
         "reviewer-clearance-v1.schema.json",
         "reviewer clearance",
     )
+
+
+def validate_simulation_report(document: Any) -> None:
+    _validate(document, "simulation-run-v1.schema.json", "simulation report")

@@ -1,0 +1,51 @@
+import path from "node:path"
+import { tool } from "@opencode-ai/plugin"
+
+import { stateForSession, stateForTaskID, taskIDPattern } from "../lib/task-state"
+
+async function invoke(action: "run" | "get", worktree: string, taskID: string, stateDir: string) {
+  const child = Bun.spawn(
+    [
+      "/usr/bin/python3", "-m", "gnu_radio_simulation", action,
+      "--state-dir", stateDir, "--task-id", taskID,
+    ],
+    {
+      cwd: worktree,
+      env: { ...process.env, PYTHONPATH: path.join(worktree, "src") },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ])
+  if (exitCode !== 0) throw new Error(stderr.trim() || `gra-simulation exited with ${exitCode}`)
+  const report = JSON.parse(stdout)
+  if (report.task_id !== taskID) throw new Error("simulation report belongs to another task")
+  return JSON.stringify(report, null, 2)
+}
+
+export const run = tool({
+  description:
+    "Compile and run the exact reviewer-cleared GRC in an offline, network-isolated file sandbox. Persist measured evidence; never edit IR/GRC or claim DSP correctness.",
+  args: {
+    task_id: tool.schema.string().regex(taskIDPattern)
+      .describe("Planner-supplied parent task ID; never use the child session ID"),
+  },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("run", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
+export const get = tool({
+  description:
+    "Re-read and verify the current task's persisted simulation report, exact clearance/GRC binding, input hashes, and output hashes.",
+  args: {},
+  async execute(_args, context) {
+    const state = stateForSession(context.worktree, context.sessionID)
+    return invoke("get", context.worktree, state.taskID, state.stateDir)
+  },
+})
