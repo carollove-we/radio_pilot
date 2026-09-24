@@ -93,7 +93,9 @@ OpenCode 内置 `task` 接口负责启动 `dsp-reviewer` 子智能体。它不�
 必须调用 `gnu-radio-dsp-review_submit`，Planner 随后必须调用
 `gnu-radio-dsp-review_get`。Task 返回的自然语言文本不能代替 JSON 产物。
 同理，Planner 将父任务 ID 交给 `simulation-analyst` 子智能体，后者调用
-`gnu-radio-simulation_run`；Planner 必须再调用 `gnu-radio-simulation_get` 读取权威证据。
+`gnu-radio-simulation_run` 并作 `release`、`revise` 或 `blocked` 分流。运行已保存报告时，
+Planner 调用 `gnu-radio-simulation_get` 核对权威证据；`release` 结束设计循环，只有
+可归因于流图的 `revise` 才把诊断送回 Planner 重设计。前置拒绝且无报告时不调用 `get`。
 
 ## 4. 正常调用时序
 
@@ -145,8 +147,18 @@ sequenceDiagram
     SA->>SIM: run(parent task_id)
     SIM->>SIM: 复核许可/GRC，grcc，隔离运行，测量
     SIM-->>SA: 持久化 simulation-run/v1
-    P->>SIM: get(当前主会话任务)
-    SIM-->>P: 复核后的证据报告
+    SA-->>P: release / revise / blocked + 证据引用
+    opt 已持久化 report
+        P->>SIM: get(当前主会话任务)
+        SIM-->>P: 复核后的证据报告
+    end
+    alt release 且 outcome=executed
+        P-->>P: 放行离线仿真结果，结束设计循环
+    else revise 且流图缺陷可修复
+        P-->>P: 生成完整新 IR，再次审查和仿真
+    else blocked 或证据冲突
+        P-->>P: 停止并报告诊断
+    end
 ```
 
 若 verdict 为 `revise`，Reviewer 只提交问题和反例。Planner 读取当前 Review 后重新生成

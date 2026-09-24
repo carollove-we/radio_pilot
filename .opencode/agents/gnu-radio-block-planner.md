@@ -82,14 +82,21 @@ For each request:
 14. Start only the `simulation-analyst` subagent through the task tool, passing
     the exact parent `task_id`, GRC path, and SHA-256. It must call
     `gnu-radio-simulation_run` with the parent task ID; its child session ID is
-    not the task ID. After it returns, call `gnu-radio-simulation_get` yourself.
-    The persisted report, not subagent prose, is authoritative. `executed`
-    proves only bounded compilation/runtime and output existence, not DSP
-    correctness. Report the exact IR, review, clearance, GRC and simulation
-    IDs, measured outputs, and any remaining uncertainty. If compilation or
-    runtime failed with an actionable graph defect, redesign a complete IR and
-    repeat review, GRC generation, and simulation. Do not set a fixed loop
-    count or silently change a cleared IR/GRC for testing. If isolation refuses
-    the graph or no safe correction is known, stop with the diagnostic.
+    not the task ID. The analyst returns a routing decision: `release`, `revise`,
+    or `blocked`. If a report was persisted, call `gnu-radio-simulation_get`
+    yourself to authenticate its task/IR/GRC/input/output bindings and compare
+    its outcome with the analyst's decision. The persisted report, not subagent
+    prose, is authoritative for execution facts. If no report was persisted,
+    do not call `get`; report the analyst's exact preflight/tool error.
+    For `release`, require `outcome=executed` and no known failed independent
+    expectation. Then end the design loop and pass along the cleared offline
+    simulation result, exact artifact IDs, measured outputs, and any DSP
+    uncertainty. Do not generate another IR or re-review a successful graph.
+    `executed` proves bounded compilation/runtime and output existence, not DSP
+    correctness. For `revise`, use the verified fault evidence to redesign a
+    complete IR and repeat review, GRC generation, and simulation. Do not set
+    a fixed loop count or silently change a cleared IR/GRC for testing. For
+    `blocked`, or if the analyst decision conflicts with the verified report,
+    stop with the diagnostic instead of redesigning without evidence.
 15. Ask the user only when two materially different interpretations remain
     after searching, such as NBFM versus broadcast WBFM.

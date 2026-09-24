@@ -74,6 +74,9 @@ Bubblewrap 禁网沙箱中运行。当前安全边界只接收无硬件绑定、
 证据保存于 `<state-dir>/simulations/<IR ID>/<run-id>/report.json`，并绑定输入、GRC、
 输出哈希及日志。`executed` 只表示编译和有限运行完成、输出存在；DSP 正确性仍需
 依据独立测试信号或用户事实判断。
+Simulation Analyst 根据运行证据返回 `release`、`revise` 或 `blocked`：成功分支
+放行离线仿真结果，只有可归因于流图的失败才回到 Planner 重新设计。Planner 对已保存
+报告执行 `simulation_get` 身份校验，不把成功流图再次送入设计循环。
 
 详细组件边界见 [`docs/block-search-agent.md`](docs/block-search-agent.md)，工具到 Python
 入口以及各 JSON 产物的连接见

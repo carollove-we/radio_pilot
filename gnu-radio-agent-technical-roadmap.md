@@ -275,11 +275,18 @@ Block、参数与连接。后端只映射 IR 中已有对象，不参与 DSP 设
 Simulation Analyst 依据独立测试信号或用户事实解释结果，不能以 Planner 的 IR 假设
 自证。后续再按任务扩展 SNR、带外功率、BER、EVM 等指标与阈值。
 
+Simulation Analyst 根据持久化运行证据进行阶段分流：执行完成且没有独立预期失败时
+`release` 离线仿真结果；可归因于流图的失败给出 `revise` 诊断供 Planner 重设计；
+环境、输入、隔离限制或缺少必要判据等无法归因的问题标为 `blocked`。Planner 对已有
+报告仍执行 `simulation_get` 身份校验，但成功分支直接放行，不再次进入设计循环。
+`release` 不自动证明 DSP 正确性，也不授权真实硬件运行。
+
 ### 9.3 验证失败后的重新设计
 
-编译或仿真返回结构化诊断后，由 Planner 产生新的完整 Flowgraph IR，并通过 lineage
-引用父 IR 和诊断来源。新 IR 再次进入 Reviewer 和后续验证。确定性框架不根据诊断自动
-修改语义字段。
+只有编译或仿真诊断表明流图存在可修复缺陷时，Planner 才产生新的完整 Flowgraph IR，
+并通过 lineage 引用父 IR 和诊断来源。新 IR 再次进入 Reviewer 和后续验证。
+`release` 直接结束当前离线验证阶段；`blocked` 停止并报告外部阻碍。确定性框架不根据
+诊断自动修改语义字段。
 
 ## 10. 分阶段计划
 

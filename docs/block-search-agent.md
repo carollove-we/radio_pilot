@@ -135,6 +135,14 @@ Options、Variable、Block 和 Connection，只映射 IR 已有的参数和连�
 只能依据独立用户事实或测试夹具预期解释指标，不能拿 IR 假设自证正确。当前会测量
 WAV 格式、时长、振幅、削波与主频；没有独立预期时必须报告 DSP 结论未确定。
 
+Simulation Analyst 在运行后负责分流：`executed` 且没有与独立预期矛盾的观测时，
+返回 `release`，放行离线仿真阶段，不要求 Planner 再设计；有证据表明流图存在可修复
+缺陷时返回 `revise`，附失败阶段、观测、日志和原因供 Planner 生成完整新 IR；输入或
+环境故障、沙箱拒绝、无法归因的失败以及缺少所需独立判据时返回 `blocked`。
+若已持久化 report，Planner 仍调用 `get` 校验其身份和哈希，但在 `release` 分支只转交
+放行结果，不重新进行设计循环。若前置检查失败、没有 report，则不调用 `get`，只处理
+明确的错误诊断。放行不表示 DSP 正确性已经得到独立证明，也不自动进入真实 SDR。
+
 一个 OpenCode 主会话就是一个 GNU Radio 任务，其 `sessionID` 被确定性映射成
 `task-<hash>`。Planner 工具自动使用该目录，
 并把 `task_id` 交给 Reviewer 子会话；Reviewer 的 context/submit 工具只接受符合格式的
