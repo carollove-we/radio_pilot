@@ -61,7 +61,7 @@ OpenCode 自定义工具名由 `.opencode/tools/<文件名>.ts` 和导出的变�
 | `dsp-experiments/<id>/experiment.json` | 同上 | 内容寻址实验历史；重新读取时从原 IR 重新物化并逐字段比较 |
 | `dsp-experiment-review.json`、`dsp-experiments/<id>/reviews/<id>.json` | 第二次 Reviewer | 当前第二次审查与历史；更换实验使旧 Review 失效 |
 | `dsp-analysis.json`、`dsp-experiments/<id>/analyses/<id>.json` | Analyst | 故障阶段、自检、证据引用、接收方与剩余不确定性；系统核验引用 |
-| `dsp-experiments/<id>/fixtures/` | `submit` | 可选的声明式实余弦/复指数输入 `.f32`/`.cf32`，生成器版本与实验 ID 绑定，文件哈希冻结 |
+| `dsp-experiments/<id>/fixtures/` | `submit` | 必需的 Analyst 声明式实余弦/复指数输入 `.f32`/`.cf32`；生成器版本与实验 ID 绑定，文件哈希在审查前冻结 |
 | `dsp-experiments/<id>/generated/<task-id>.grc` | `generate` | 仅包含核心和测试适配器的无硬件/无 GUI 图 |
 | `dsp-experiments/<id>/compilation/` | `compile` | `report.json`、`compile.log`、编译 Python；不运行 Python |
 | `dsp-experiments/<id>/simulation/` | `run` | `report.json`、`runtime.log`、私有输出；含冻结预测逐项比较 |
@@ -74,6 +74,13 @@ OpenCode 自定义工具名由 `.opencode/tools/<文件名>.ts` 和导出的变�
 解析的历史原 IR 深拷贝；跨核心输入/输出边也按原图记录。实验适配器在独立字段，
 不能混入核心。`FlowgraphReferenceValidator` 再验证拼合后的仿真图。此机制防止“修好
 仿真 GRC 却没有修好原 IR”。
+
+`simulation_plan.fixtures` 至少包含一个生成信号，且与每个输入资产一一匹配；输入
+只能写作 `fixture://<asset_id>`。提交时工具生成实际文件、复算哈希，并检查所有进入
+DSP 核心的适配器路径均可从生成输入到达。已有文件（即使在原 IR 声明且 SHA-256
+已知）不能作为仿真输入；原 IR 的输入资产本身不被改动。
+这一门禁收紧后，旧版使用外部 IQ 的实验 JSON 仍保留作历史记录，但不符合当前提交/
+复核契约，不能在新工作流中继续生成、运行或据其 `release`。
 
 Planner 因下游失败重写完整原 IR 时，`lineage.source_review_id` 仍绑定原设计第一次
 Reviewer 报告；新增 `lineage.source_failure` 指向真正触发修订的第二次实验审查、

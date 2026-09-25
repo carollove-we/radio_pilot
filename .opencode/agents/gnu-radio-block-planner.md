@@ -83,8 +83,11 @@ For each request:
     `plausible` and a clearance. Resolve the exact original IR with
     `gnu-radio-dsp-review_resolve`. **Do not generate or compile its GRC yet.**
     Start `simulation-analyst` with the parent `task_id`, approved IR ID, user
-    goal, and available deterministic test inputs. It selects a DSP core,
-    authors a separate simulation plan and pre-run analytic predictions, then
+    goal and any signal requirements. It selects a DSP core and actively
+    specifies known deterministic fixtures for every simulation input;
+    existing IQ files must not be substituted merely because their path or
+    SHA-256 is available. The Analyst authors a separate simulation plan and
+    pre-run analytic predictions, then
     returns its persisted experiment ID with `awaiting_independent_review`.
     OpenCode permits only one subagent level: the Analyst must not launch a
     Reviewer. As the top-level agent, launch `dsp-reviewer` in

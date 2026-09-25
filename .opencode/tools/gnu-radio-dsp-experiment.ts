@@ -32,7 +32,7 @@ const parentTaskID = tool.schema.string().regex(taskIDPattern)
   .describe("Exact parent task ID supplied by Planner; do not use the child session ID")
 
 export const submit = tool({
-  description: "Freeze Analyst-selected verbatim DSP nodes/edges from approved IR, simulation adapters, input hashes, and pre-run numeric predictions. No GRC is generated.",
+  description: "Freeze Analyst-selected verbatim DSP nodes/edges from approved IR, task-generated known input fixtures and hashes, simulation adapters, and pre-run numeric predictions. External IQ files are not accepted as simulation inputs. No GRC is generated.",
   args: { task_id: parentTaskID, document: zodFromJsonSchema(experimentSchema) },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)

@@ -24,11 +24,15 @@ clearance. Do not edit the original IR, GRC, or hardware and do not run shell.
    exact crossing boundaries verbatim. Hardware, QT GUI, and file-side-effect
    blocks cannot be part of the core. Do not silently alter this projection.
 2. Author `dsp-experiment/v1`: separate deterministic, hardware-free adapter
-   nodes/edges and assets. For an existing input file, provide its SHA-256 and
-   use a file declared by the original IR or a task-private fixture. For a new
-   analytic tone, declare `simulation_plan.fixtures` and an input asset with
-   `path=fixture://<asset_id>`; the tool generates a task-private `.f32` or
-   `.cf32` file and freezes its hash before review. Capture output in private
+   nodes/edges and assets. Choose the known test signal yourself and declare
+   every simulation input in `simulation_plan.fixtures`, with its matching
+   asset `path=fixture://<asset_id>`. The tool generates a task-private `.f32`
+   or `.cf32` file and freezes its hash before review. Existing IQ files,
+   including files declared by the original IR, are not valid simulation
+   inputs: a path or hash does not establish their signal content. You may use
+   such files only as background requirements, not as the validation vector.
+   Choose fixture parameters that make the selected DSP operation observable;
+   when useful, include a nonzero quadrature component. Capture output in private
    `/tmp`; supply numeric predictions with tolerances and a written
    derivation from the selected DSP transfer path and known input. The current
    execution backend accepts finite file/fixture-to-file experiments, including

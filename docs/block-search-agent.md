@@ -7,7 +7,7 @@
 | 事实收集 | Planner | 本机 Block 目录、只读环境探针 | Block / Environment Snapshot |
 | 原设计 | Planner | 用户目标、快照 | 完整 `flowgraph-ir/v1`，不生成 GRC |
 | 原设计审查 | Reviewer | 精确 IR、快照和 Block 描述 | `dsp-review/v1`；`plausible` 才产生薄 Clearance |
-| 核心抽取与实验 | Analyst | 获批原 IR | `dsp-experiment/v1`：节点选择、独立适配器、冻结输入和解析预测 |
+| 核心抽取与实验 | Analyst | 获批原 IR | `dsp-experiment/v1`：节点选择、主动声明生成的已知输入、独立适配器和解析预测 |
 | 实验审查 | Reviewer | 原 IR、原样投影核心、仿真图、预测 | `dsp-experiment-review/v1`；`approved` 才能生成仿真图 |
 | DSP 仿真与归因 | Analyst + 确定性工具 | 第二次审查结果 | 仿真 GRC、编译/运行证据、`dsp-analysis/v1` 自检与交付路由 |
 | 完整图交付 | Analyst + 确定性工具 | `outcome=passed` | 原 IR 的完整 GRC、Python、编译报告、`delivery.json` |
@@ -38,10 +38,12 @@ Analyst 在 `core_node_ids` 中选择原 IR 节点。程序按获批历史精确
 
 Analyst 对每个输出声明至少一个信号行为数值判据：`metric`、`minimum`、`maximum`、
 `derivation`。目前支持文件大小、WAV 帧数/采样率/时长/主频/幅度/削波等指标；
-`.f32` 和 `.cf32` 可测帧数及幅度。已有输入文件需要 SHA-256；也可在
-`simulation_plan.fixtures` 中声明实余弦或复指数的采样率、频率、幅度、偏置、相位、
-样本数和格式，系统在任务私有目录生成 `.f32`/`.cf32` 并冻结哈希。输入资产用
-`fixture://<asset_id>` 引用，不接收自由 Python 表达式。测试计划与预测的内容 ID
+`.f32` 和 `.cf32` 可测帧数及幅度。Analyst 必须在 `simulation_plan.fixtures` 中
+主动声明每个输入的实余弦或复指数、采样率、频率、幅度、偏置、相位、样本数和格式；
+系统在任务私有目录生成 `.f32`/`.cf32` 并在第二次审查前冻结哈希。所有仿真输入
+资产必须用 `fixture://<asset_id>` 引用，进入核心的适配器路径必须源于这些输入。
+原 IR 所声明的已有 IQ 文件也不能代替已知仿真向量：路径和 SHA-256 只识别字节，
+不能证明信号内容。当前生成器不接收自由 Python 表达式。测试计划与预测的内容 ID
 在运行前写入历史。Reviewer 检查推导与容差；运行器不能事后改预期让失败变通过。
 仅检查“输出文件存在/有多少字节”不足以放行 DSP 实验。
 
@@ -79,7 +81,7 @@ DSP 编译/仿真和原图编译报告。`release` 必须同时具备预测通�
 | 缺少文件、沙箱/依赖不可用、无可归因证据 | `blocked`，报告精确阻碍，不猜测修改 IR |
 
 当前旧 `SimulationRunner` 的原图 file-to-file 入口保留作兼容与单独诊断；新 Agent
-工作流调用 `DspExperimentWorkflow`。新实验执行器可使用系统生成的有限测试信号，
+工作流调用 `DspExperimentWorkflow`。新实验执行器要求使用系统生成的有限测试信号，
 但仍要求文件输出采集和禁网 Bubblewrap 运行，不提供显示会话或硬件设备。完整原图
 只编译，不在离线沙箱执行硬件或 GUI。
 

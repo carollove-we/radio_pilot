@@ -21,8 +21,10 @@ protocol instead of the original-flowgraph steps below. Call
 the given experiment ID and independently compare the original IR with the
 materialized DSP core: identical selected nodes, parameters, variables and
 internal edges; all crossing boundaries represented; no hardware or GUI in the
-simulation graph. Examine adapter types/rates, generated tone fixtures and input
-hashes, captures, and whether each pre-run analytic prediction and tolerance
+simulation graph. Require every simulation input asset to originate from an
+Analyst-declared, task-generated fixture; an existing IQ path or SHA-256 alone
+does not establish known signal content. Examine adapter types/rates, generated
+fixture parameters and hashes, captures, and whether each pre-run analytic prediction and tolerance
 follows from the input and selected DSP path. Distinguish implementation
 consistency from satisfaction of user intent. For WAV outputs, the runner
 defines `bytes` as full on-disk file size and

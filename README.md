@@ -19,7 +19,7 @@ Reviewer: 第二次审查 ──> DSP 仿真 GRC / Python ──> 隔离运行�
 ```
 
 原 IR 含 SDR 设备并不直接阻止 DSP 核心的离线实验：硬件源/汇可留在核心边界外，实验
-图用已知文件或由声明式参数生成的确定性测试信号适配输入并捕获输出。**这验证的是被截取的 DSP 运算及该测试条件，
+图必须使用 Analyst 声明、由工具生成并冻结哈希的确定性测试信号适配输入，再捕获输出。**这验证的是被截取的 DSP 运算及该测试条件，
 不是 SDR 驱动、时序、射频链路或 QT 窗口。** 当前执行后端仍是受限的 Bubblewrap 禁网
 沙箱，输出捕获须在私有 `/tmp`；GUI 与真实设备运行属于后续独立验证。
 
@@ -54,6 +54,7 @@ dsp-experiment-review.json            第二次 Reviewer 审查
 dsp-analysis.json                     Analyst 结构化故障归因/放行报告
 dsp-experiments/<experiment-id>/
   experiment.json                     不可变实验版本
+  fixtures/                           Analyst 声明、工具生成的已知输入与哈希
   reviews/<review-id>.json            不可变第二次审查
   analyses/<analysis-id>.json         不可变 Analyst 交付判断
   generated/<task-id>.grc             仅仿真用图
@@ -92,5 +93,6 @@ Planner，由 Planner 启动第二次独立 Reviewer；获批后 Planner 再次�
 执行编译、仿真和完整图交付。`awaiting_independent_review` 只是中间交接，不是
 `blocked`，也不能替代第二次审查产物。
 
-一次真实 IQ→WAV 全链路验证的输入、门禁、指标、产物与限制记录在
+一次旧版外部 IQ 文件回放验证的输入、门禁、指标、产物与限制记录在
 [`docs/2026-09-25-iq-to-wav-e2e-report.md`](docs/2026-09-25-iq-to-wav-e2e-report.md)。
+它未验证本版强制的 Analyst 生成输入路径，不能用作当前仿真门禁的通过证据。

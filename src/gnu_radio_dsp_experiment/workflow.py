@@ -128,6 +128,8 @@ def _fixture_bytes(spec: dict[str, Any]) -> bytes:
         raise ValueError("fixture amplitude/sample_count is outside supported range")
     if spec["waveform"] == "complex_exponential" and spec["sample_format"] != "cf32_le":
         raise ValueError("complex exponential fixture requires cf32_le")
+    if spec["sample_format"] == "f32_le" and spec["offset_imag"] != 0:
+        raise ValueError("real float32 fixture cannot represent an imaginary offset")
     result = bytearray()
     for sample in range(spec["sample_count"]):
         phase = 2 * math.pi * frequency * sample / rate + spec["phase_rad"]
@@ -268,16 +270,17 @@ class DspExperimentWorkflow:
             for binding in node["parameters"].values():
                 if binding["kind"] == "asset_ref":
                     asset_users.setdefault(binding["asset_id"], set()).add(node["id"])
-        fixture_ids = {fixture["asset_id"] for fixture in plan.get("fixtures", [])}
-        if len(fixture_ids) != len(plan.get("fixtures", [])):
+        fixture_ids = {fixture["asset_id"] for fixture in plan["fixtures"]}
+        if len(fixture_ids) != len(plan["fixtures"]):
             raise ValueError("duplicate fixture asset_id")
+        input_assets = {asset["id"] for asset in plan["assets"]
+                        if asset["direction"] == "input"}
+        if fixture_ids != input_assets:
+            raise ValueError("every simulation input must have an Analyst-generated fixture")
         for asset in plan["assets"]:
             fixture_uri = f"fixture://{asset['id']}"
-            if asset["direction"] == "input" and asset["path"] == fixture_uri:
-                if asset["id"] not in fixture_ids:
-                    raise ValueError(f"fixture input has no generator: {asset['id']}")
-            elif asset["direction"] == "input" and "sha256" not in asset:
-                raise ValueError(f"simulation input must freeze its SHA-256: {asset['id']}")
+            if asset["direction"] == "input" and asset["path"] != fixture_uri:
+                raise ValueError(f"simulation input must use an Analyst-generated fixture: {asset['id']}")
             users = asset_users.get(asset["id"], set())
             if not users:
                 raise ValueError(f"simulation asset has no adapter node: {asset['id']}")
@@ -301,9 +304,18 @@ class DspExperimentWorkflow:
             if not any(item["asset_id"] == output_id and item["metric"] in signal_metrics
                        for item in plan["predictions"]):
                 raise ValueError(f"output needs a signal-behavior prediction: {output_id}")
-        if fixture_ids != {asset["id"] for asset in plan["assets"]
-                           if asset["direction"] == "input" and asset["path"] == f"fixture://{asset['id']}"}:
-            raise ValueError("every fixture must name a matching fixture:// input asset")
+        fixture_users = {node for asset_id in fixture_ids
+                         for node in asset_users.get(asset_id, set())}
+        fixture_reachable: set[str] = set()
+        pending = list(fixture_users)
+        while pending:
+            node_id = pending.pop()
+            if node_id not in fixture_reachable:
+                fixture_reachable.add(node_id)
+                pending.extend(forward.get(node_id, ()))
+        if any(reaches(node["id"], selected) and node["id"] not in fixture_reachable
+               for node in adapters):
+            raise ValueError("every simulation path into the DSP core must originate from a generated fixture")
         return core, graph
 
     def _experiment_id(self, document: dict[str, Any]) -> str:
@@ -313,7 +325,7 @@ class DspExperimentWorkflow:
     def _attach_fixtures(self, document: dict[str, Any], graph: dict[str, Any],
                          experiment_id: str, create: bool) -> None:
         assets = {asset["id"]: asset for asset in graph["assets"]}
-        for fixture in document["simulation_plan"].get("fixtures", []):
+        for fixture in document["simulation_plan"]["fixtures"]:
             asset = assets[fixture["asset_id"]]
             expected = _fixture_bytes(fixture)
             digest = hashlib.sha256(expected).hexdigest()
@@ -343,7 +355,8 @@ class DspExperimentWorkflow:
         core, graph = self._materialize(document, original, index, environment)
         experiment_id = self._experiment_id(document)
         self._attach_fixtures(document, graph, experiment_id, create=True)
-        self._assets({"simulation_flowgraph": graph})
+        self._assets({"document": document, "simulation_flowgraph": graph,
+                      "artifact": {"experiment_id": experiment_id}})
         graph["artifact"] = {"ir_id": experiment_id}
         artifact = {
             "document": copy.deepcopy(document), "core": core, "simulation_flowgraph": graph,
@@ -527,16 +540,16 @@ class DspExperimentWorkflow:
 
     def _assets(self, experiment: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         inputs, outputs = [], []
-        original, _, _, _ = self._original()
-        original_inputs = {asset["path"] for asset in original["assets"]
-                           if asset["direction"] == "input"}
+        fixture_assets = {fixture["asset_id"] for fixture in
+                          experiment["document"]["simulation_plan"]["fixtures"]}
+        fixture_directory = self._stage_dir(experiment) / "fixtures"
         for asset in experiment["simulation_flowgraph"]["assets"]:
             path = Path(asset["path"])
             if not path.is_absolute() or path.is_symlink() or path.resolve() != path:
                 raise ValueError(f"simulation asset path must be absolute and non-symlinked: {path}")
             if asset["direction"] == "input":
-                if str(path) not in original_inputs and not path.is_relative_to(self.state_dir):
-                    raise ValueError("simulation input must be an original declared input or task-private fixture")
+                if asset["id"] not in fixture_assets or not path.is_relative_to(fixture_directory):
+                    raise ValueError("simulation input must be an Analyst-generated fixture")
                 if not path.is_file() or path.stat().st_size > SimulationRunner.MAX_INPUT_BYTES:
                     raise ValueError(f"simulation input missing or too large: {path}")
                 if _sha256(path) != asset["sha256"]:
