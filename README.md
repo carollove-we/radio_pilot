@@ -96,3 +96,5 @@ Planner，由 Planner 启动第二次独立 Reviewer；获批后 Planner 再次�
 一次旧版外部 IQ 文件回放验证的输入、门禁、指标、产物与限制记录在
 [`docs/2026-09-25-iq-to-wav-e2e-report.md`](docs/2026-09-25-iq-to-wav-e2e-report.md)。
 它未验证本版强制的 Analyst 生成输入路径，不能用作当前仿真门禁的通过证据。
+新版 Analyst 生成确定性 IQ 的全流程验证记录在
+[`docs/2026-09-25-generated-iq-e2e-report.md`](docs/2026-09-25-generated-iq-e2e-report.md)。
