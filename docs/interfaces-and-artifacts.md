@@ -101,13 +101,16 @@ sequenceDiagram
     R-->>P: plausible + Reviewer Clearance
     P->>A: 获批原 IR ID + parent task_id
     A->>X: context / submit 核心选择、测试计划、预测
-    A->>R: 第二次实验审查
+    A-->>P: 冻结实验 ID，等待独立审查（非终态）
+    P->>R: 第二次实验审查（顶层发起）
     R->>X: review
+    R-->>P: 持久化审查 ID 与结论
     alt revise_analyst
-        R-->>A: 改实验，重新审查
+        P->>A: findings；改实验并再次交回 Planner 审查
     else revise_planner
-        R-->>P: 改原 IR，重走原审查
+        P->>P: 改原 IR，重走原审查
     else approved
+        P->>A: 获批实验 ID + 审查 ID
         A->>X: generate 仅仿真 GRC
         A->>X: compile DSP 图
         X->>C: 隔离 grcc

@@ -24,7 +24,12 @@ internal edges; all crossing boundaries represented; no hardware or GUI in the
 simulation graph. Examine adapter types/rates, generated tone fixtures and input
 hashes, captures, and whether each pre-run analytic prediction and tolerance
 follows from the input and selected DSP path. Distinguish implementation
-consistency from satisfaction of user intent. Submit exactly one
+consistency from satisfaction of user intent. For WAV outputs, the runner
+defines `bytes` as full on-disk file size and
+`dominant_frequency_hz` as the largest non-DC `rfft` bin after PCM16 `/32768`
+normalization, mean subtraction, and a Hann window. Challenge predictions
+against those definitions, not against an assumed rectangular window or a
+raw FFT that includes the DC bin. Submit exactly one
 `gnu-radio-dsp-experiment_review` with `schema_version`
 `dsp-experiment-review/v1`, original IR ID, experiment ID, verdict
 `approved | revise_analyst | revise_planner | blocked`, summary, and findings

@@ -83,12 +83,25 @@ For each request:
     `plausible` and a clearance. Resolve the exact original IR with
     `gnu-radio-dsp-review_resolve`. **Do not generate or compile its GRC yet.**
     Start `simulation-analyst` with the parent `task_id`, approved IR ID, user
-    goal, and available deterministic test inputs. It selects a DSP core from
-    that IR, authors a separate simulation plan and pre-run analytic predictions,
-    and obtains a second independent `dsp-reviewer` review. The second review
-    is a new artifact; the original `dsp-review/v1` is not reused as approval.
-14. On Analyst return, read `gnu-radio-dsp-experiment_status` and, if an
-    Analyst report was persisted, `gnu-radio-dsp-experiment_analysis_get`;
+    goal, and available deterministic test inputs. It selects a DSP core,
+    authors a separate simulation plan and pre-run analytic predictions, then
+    returns its persisted experiment ID with `awaiting_independent_review`.
+    OpenCode permits only one subagent level: the Analyst must not launch a
+    Reviewer. As the top-level agent, launch `dsp-reviewer` in
+    **experiment-review mode** with the same parent `task_id`, exact experiment
+    ID, and original IR ID. The second review is a new artifact; the original
+    `dsp-review/v1` is not reused as approval. Read
+    `gnu-radio-dsp-experiment_status` after the Reviewer returns and trust only
+    the persisted second-review artifact. On `approved`, start a new
+    `simulation-analyst` invocation with the same parent `task_id` and exact
+    experiment and review IDs to perform generation, compilation, simulation,
+    and finalization. On `revise_analyst`, pass the findings to Analyst for a
+    corrected experiment, then repeat the second review. On `revise_planner`,
+    redesign the original IR and repeat the initial review. On `blocked`, stop
+    without compiling and report the missing fact. Never call the second-review
+    submit tool yourself or skip the independent Reviewer.
+14. On Analyst return, read `gnu-radio-dsp-experiment_status` and, if a
+    terminal Analyst report was persisted, `gnu-radio-dsp-experiment_analysis_get`;
     the persisted Analyst route and
     self-check must match its cited reports. For persisted DSP compilation and
     simulation, call `gnu-radio-dsp-experiment_compile_get` and

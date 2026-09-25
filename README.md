@@ -86,3 +86,11 @@ Planner、Reviewer 和 Analyst 的权限定义分别位于 `.opencode/agents/`�
 `gnu-radio-grc_generate`、`gnu-radio-compile_run` 与
 `gnu-radio-simulation_run` 入口仍保留作兼容和单独诊断，但不属于 Agent 当前主工作流；
 Agent 权限不允许跳过第二次审查和预测门禁。
+
+OpenCode 当前仅允许一层子 Agent：Analyst 提交并冻结实验后先将实验 ID 交还顶层
+Planner，由 Planner 启动第二次独立 Reviewer；获批后 Planner 再次调用 Analyst
+执行编译、仿真和完整图交付。`awaiting_independent_review` 只是中间交接，不是
+`blocked`，也不能替代第二次审查产物。
+
+一次真实 IQ→WAV 全链路验证的输入、门禁、指标、产物与限制记录在
+[`docs/2026-09-25-iq-to-wav-e2e-report.md`](docs/2026-09-25-iq-to-wav-e2e-report.md)。

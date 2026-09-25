@@ -15,6 +15,10 @@
 Planner 对原 IR 每次修订都重写完整文档，不提交 GRC Patch。两次 Reviewer 审查使用同一个
 子 Agent 的不同协议，但生成**不同的产物**：原设计 `plausible` 只许可核心实验，不能
 代替第二次抽取/预测审查。第二次 `approved` 也不宣称 DSP 或硬件已经通过。
+OpenCode 只允许一层子 Agent，因而 Analyst 冻结实验后将实验 ID 交回顶层 Planner；
+Planner 发起第二次 Reviewer 并核对持久化结论，再调用 Analyst 继续。若 Reviewer
+要求修订，Planner 把具体 findings 交给 Analyst，后者提交新实验再返回等待新审查。
+这一等待是非终态，不写 `dsp-analysis/v1` 失败报告，也不绕过 Reviewer 门禁。
 
 ## 核心抽取的可证明部分
 
@@ -40,6 +44,11 @@ Analyst 对每个输出声明至少一个信号行为数值判据：`metric`、`
 `fixture://<asset_id>` 引用，不接收自由 Python 表达式。测试计划与预测的内容 ID
 在运行前写入历史。Reviewer 检查推导与容差；运行器不能事后改预期让失败变通过。
 仅检查“输出文件存在/有多少字节”不足以放行 DSP 实验。
+
+当前 WAV 测量中，`bytes` 是整个输出文件的磁盘字节数，不是 data chunk 长度；
+`dominant_frequency_hz` 对 PCM16 样本先归一化、去均值、乘 Hann 窗，再在正频
+FFT 结果中排除 DC 取最大幅度对应频率。预测推导应按这个测量定义写，尤其是保留
+DC 的波形不能把原始含 DC 的 FFT 最大峰误当成音调频率。
 
 从已知输入和核心系统函数解析推导输出是合理的测试 oracle。匹配说明指定条件下执行
 符合该函数；若原 IR 本身选错滤波器等，解析预测也可能忠实预测一个错误设计。所以
