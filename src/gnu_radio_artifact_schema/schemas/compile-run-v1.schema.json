@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gnu-radio-agent.local/schemas/compile-run-v1.schema.json",
+  "title": "GNU Radio isolated GRC compilation evidence v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "compile_id", "report_id", "task_id", "flowgraph_ir_id", "review_id", "clearance_id", "block_snapshot_id", "environment_snapshot_id", "grc_sha256", "grc_path", "python_path", "python_sha256", "stage", "diagnostic_excerpt", "outcome", "recorded_at"],
+  "properties": {
+    "schema_version": {"const": "compile-run/v1"},
+    "compile_id": {"type": "string", "pattern": "^compile-[0-9a-f]{16}$"},
+    "report_id": {"type": "string", "pattern": "^compile-report-[0-9a-f]{16}$"},
+    "task_id": {"type": "string", "pattern": "^task-[0-9a-f]{16}$"},
+    "flowgraph_ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
+    "review_id": {"type": "string", "pattern": "^dsp-review-[0-9a-f]{16}$"},
+    "clearance_id": {"type": "string", "pattern": "^review-clearance-[0-9a-f]{16}$"},
+    "block_snapshot_id": {"type": "string", "minLength": 1},
+    "environment_snapshot_id": {"type": "string", "minLength": 1},
+    "grc_sha256": {"$ref": "#/$defs/hash"},
+    "grc_path": {"type": "string", "minLength": 1},
+    "python_path": {"type": ["string", "null"]},
+    "python_sha256": {"oneOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]},
+    "stage": {
+      "type": "object", "additionalProperties": false,
+      "required": ["exit_code", "timed_out", "log_truncated", "isolation", "log", "log_sha256"],
+      "properties": {
+        "exit_code": {"type": ["integer", "null"]},
+        "timed_out": {"type": "boolean"},
+        "log_truncated": {"type": "boolean"},
+        "isolation": {"type": "string", "minLength": 1},
+        "log": {"type": "string", "minLength": 1},
+        "log_sha256": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "diagnostic_excerpt": {"type": "string", "maxLength": 8192},
+    "outcome": {"enum": ["compiled", "compile_failed", "compile_timed_out"]},
+    "recorded_at": {"type": "string", "format": "date-time"}
+  },
+  "$defs": {"hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+}

@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gnu-radio-agent.local/schemas/dsp-experiment-v1.schema.json",
+  "title": "Analyst-authored DSP core selection and frozen simulation plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "flowgraph_ir_id", "core_node_ids", "simulation_plan"],
+  "properties": {
+    "schema_version": {"const": "dsp-experiment/v1"},
+    "flowgraph_ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
+    "core_node_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "simulation_plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["assets", "variables", "adapter_nodes", "adapter_connections", "predictions"],
+      "properties": {
+        "assets": {"type": "array", "items": {"$ref": "#/$defs/asset"}},
+        "variables": {"type": "array", "items": {"$ref": "#/$defs/variable"}},
+        "adapter_nodes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/node"}},
+        "adapter_connections": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/connection"}},
+        "fixtures": {"type": "array", "items": {"$ref": "#/$defs/fixture"}},
+        "predictions": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["asset_id", "metric", "minimum", "maximum", "derivation"],
+            "properties": {
+              "asset_id": {"type": "string", "minLength": 1},
+              "metric": {"enum": ["bytes", "frames", "sample_rate_hz", "duration_seconds", "dominant_frequency_hz", "peak_amplitude", "rms_amplitude", "mean_amplitude", "clipped_samples"]},
+              "minimum": {"type": "number"},
+              "maximum": {"type": "number"},
+              "derivation": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "fixture": {
+      "type": "object", "additionalProperties": false,
+      "required": ["asset_id", "waveform", "sample_format", "sample_rate_hz", "sample_count", "frequency_hz", "amplitude", "offset_real", "offset_imag", "phase_rad"],
+      "properties": {
+        "asset_id": {"type": "string", "minLength": 1},
+        "waveform": {"enum": ["real_cosine", "complex_exponential"]},
+        "sample_format": {"enum": ["f32_le", "cf32_le"]},
+        "sample_rate_hz": {"type": "number", "exclusiveMinimum": 0},
+        "sample_count": {"type": "integer", "minimum": 1, "maximum": 1000000},
+        "frequency_hz": {"type": "number", "minimum": 0},
+        "amplitude": {"type": "number", "minimum": 0},
+        "offset_real": {"type": "number"},
+        "offset_imag": {"type": "number"},
+        "phase_rad": {"type": "number"}
+      }
+    },
+    "asset": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind", "direction", "path"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "kind": {"const": "file"},
+        "direction": {"enum": ["input", "output"]},
+        "path": {"type": "string", "minLength": 1},
+        "format": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "metadata": {"type": "object"}
+      }
+    },
+    "variable": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "value_type", "value"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "value_type": {"enum": ["string", "integer", "number", "boolean", "null"]},
+        "value": {"type": ["string", "integer", "number", "boolean", "null"]},
+        "note": {"type": "string"}
+      }
+    },
+    "node": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "block_id", "role", "parameters"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "block_id": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1},
+        "parameters": {"type": "object", "additionalProperties": {"$ref": "#/$defs/binding"}},
+        "notes": {"type": "string"}
+      }
+    },
+    "connection": {
+      "type": "object", "additionalProperties": false,
+      "required": ["from", "to"],
+      "properties": {
+        "from": {"$ref": "#/$defs/endpoint"},
+        "to": {"$ref": "#/$defs/endpoint"}
+      }
+    },
+    "endpoint": {
+      "type": "object", "additionalProperties": false,
+      "required": ["node", "port"],
+      "properties": {
+        "node": {"type": "string", "minLength": 1},
+        "port": {"type": "string", "minLength": 1}
+      }
+    },
+    "binding": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false,
+         "required": ["kind", "value_type", "value"],
+         "properties": {"kind": {"const": "literal"},
+                        "value_type": {"enum": ["string", "integer", "number", "boolean", "null"]},
+                        "value": {"type": ["string", "integer", "number", "boolean", "null"]}}},
+        {"type": "object", "additionalProperties": false,
+         "required": ["kind", "variable_id"],
+         "properties": {"kind": {"const": "variable_ref"}, "variable_id": {"type": "string", "minLength": 1}}},
+        {"type": "object", "additionalProperties": false,
+         "required": ["kind", "asset_id"],
+         "properties": {"kind": {"const": "asset_ref"}, "asset_id": {"type": "string", "minLength": 1}}},
+        {"type": "object", "additionalProperties": false,
+         "required": ["kind", "value"],
+         "properties": {"kind": {"const": "catalog_symbol"}, "value": {"type": "string", "minLength": 1}}}
+      ]
+    }
+  }
+}

@@ -11,8 +11,11 @@ permission:
   gnu-radio-dsp-review_status: allow
   gnu-radio-dsp-review_get: allow
   gnu-radio-dsp-review_resolve: allow
-  gnu-radio-grc_generate: allow
-  gnu-radio-simulation_get: allow
+  gnu-radio-dsp-experiment_status: allow
+  gnu-radio-dsp-experiment_compile_get: allow
+  gnu-radio-dsp-experiment_run_get: allow
+  gnu-radio-dsp-experiment_analysis_get: allow
+  gnu-radio-compile_get: allow
   task:
     "*": deny
     dsp-reviewer: allow
@@ -67,36 +70,45 @@ For each request:
     facts and catalog evidence let you address the findings, redesign and emit a
     complete replacement flowgraph. Never submit a patch. Add `lineage` with the
     exact `parent_flowgraph_ir_id`, `source_review_id`, and addressed finding
-    codes, then return to step 10. The recorder rejects a lineage-only revision.
+    codes, then return to step 10. For a downstream failure, keep
+    `source_review_id` bound to the original first review and also add
+    `lineage.source_failure` with `kind` = `experiment_review`,
+    `dsp_simulation`, or `original_compile` and its verified artifact ID.
+    The recorder checks that report; do not cite a task's prose. The recorder
+    rejects a lineage-only revision.
 12. Do not set a loop count. A repeated flowgraph and evidence state reuses its
     existing review. For `blocked`, stop without returning a final IR and request
     only the missing fact that cannot be obtained from the available tools.
-13. End the two-agent review loop only when `gnu-radio-dsp-review_get` returns verdict
-    `plausible` and a non-null `clearance_output`. Then call
-    `gnu-radio-dsp-review_resolve`; this must resolve the thin clearance through
-    immutable history and return the exact authorized flowgraph IR. Call
-    `gnu-radio-grc_generate` to generate a `.grc` from that clearance. Its file
-    name and internal graph ID must be bound to the current conversation task ID. Return
-    If GRC generation fails, report its actual diagnostic; do not claim the
-    file was generated.
-14. Start only the `simulation-analyst` subagent through the task tool, passing
-    the exact parent `task_id`, GRC path, and SHA-256. It must call
-    `gnu-radio-simulation_run` with the parent task ID; its child session ID is
-    not the task ID. The analyst returns a routing decision: `release`, `revise`,
-    or `blocked`. If a report was persisted, call `gnu-radio-simulation_get`
-    yourself to authenticate its task/IR/GRC/input/output bindings and compare
-    its outcome with the analyst's decision. The persisted report, not subagent
-    prose, is authoritative for execution facts. If no report was persisted,
-    do not call `get`; report the analyst's exact preflight/tool error.
-    For `release`, require `outcome=executed` and no known failed independent
-    expectation. Then end the design loop and pass along the cleared offline
-    simulation result, exact artifact IDs, measured outputs, and any DSP
-    uncertainty. Do not generate another IR or re-review a successful graph.
-    `executed` proves bounded compilation/runtime and output existence, not DSP
-    correctness. For `revise`, use the verified fault evidence to redesign a
-    complete IR and repeat review, GRC generation, and simulation. Do not set
-    a fixed loop count or silently change a cleared IR/GRC for testing. For
-    `blocked`, or if the analyst decision conflicts with the verified report,
-    stop with the diagnostic instead of redesigning without evidence.
-15. Ask the user only when two materially different interpretations remain
+13. End the original-IR review loop only when `gnu-radio-dsp-review_get` returns
+    `plausible` and a clearance. Resolve the exact original IR with
+    `gnu-radio-dsp-review_resolve`. **Do not generate or compile its GRC yet.**
+    Start `simulation-analyst` with the parent `task_id`, approved IR ID, user
+    goal, and available deterministic test inputs. It selects a DSP core from
+    that IR, authors a separate simulation plan and pre-run analytic predictions,
+    and obtains a second independent `dsp-reviewer` review. The second review
+    is a new artifact; the original `dsp-review/v1` is not reused as approval.
+14. On Analyst return, read `gnu-radio-dsp-experiment_status` and, if an
+    Analyst report was persisted, `gnu-radio-dsp-experiment_analysis_get`;
+    the persisted Analyst route and
+    self-check must match its cited reports. For persisted DSP compilation and
+    simulation, call `gnu-radio-dsp-experiment_compile_get` and
+    `gnu-radio-dsp-experiment_run_get`. For a final original-IR compile report,
+    call `gnu-radio-compile_get`. Treat persisted reports and hashes, not agent
+    prose, as authoritative. Do not call a `get` for a stage with no report.
+15. Route based on source, not on mere failure: an extraction, adapter, vector,
+    or prediction problem belongs to Analyst for a corrected experiment and
+    renewed second review; a demonstrated original DSP design fault or a
+    design-attributable original compile error belongs to Planner for a full
+    replacement IR and initial review; missing input, environment, sandbox, or
+    un-attributable compiler failure is `blocked`. On a prediction mismatch,
+    Analyst must first analyze its own derivation and test plan before sending
+    evidence of a genuine original-IR defect to Planner. Do not automatically
+    redesign for an Analyst-owned problem.
+16. `release` requires a second-review `approved`, DSP simulation `passed`,
+    original compile `compiled`, and matching evidence. Then deliver the full
+    original GRC/Python paths, hashes, predictions, measurements, and limitations.
+    This is offline DSP validation and full-graph code generation, **not**
+    validation of actual SDR operation or QT display. Never send a successful
+    graph back for redesign. Do not set a fixed loop count.
+17. Ask the user only when two materially different interpretations remain
     after searching, such as NBFM versus broadcast WBFM.

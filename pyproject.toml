@@ -14,7 +14,9 @@ gra-environment = "gnu_radio_environment.cli:main"
 gra-flowgraph-ir = "gnu_radio_flowgraph_ir.cli:main"
 gra-review = "gnu_radio_review.cli:main"
 gra-grc = "gnu_radio_grc.cli:main"
+gra-compile = "gnu_radio_compile.cli:main"
 gra-simulation = "gnu_radio_simulation.cli:main"
+gra-dsp-experiment = "gnu_radio_dsp_experiment.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

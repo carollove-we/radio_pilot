@@ -99,6 +99,7 @@ class GrcIntegrationTests(unittest.TestCase):
             self.assertEqual(ir["artifact"]["ir_id"], receipt["flowgraph_ir_id"])
             self.assertEqual(state.name, receipt["task_id"])
             self.assertEqual(clearance["artifact"]["clearance_id"], receipt["clearance_id"])
+            self.assertEqual("no_gui", receipt["generate_options"])
             grc_file = Path(receipt["grc_output"])
             self.assertEqual(
                 state / "generated" / ir["artifact"]["ir_id"] / f"{state.name}.grc",
@@ -136,6 +137,47 @@ class GrcIntegrationTests(unittest.TestCase):
                 )
                 self.assertEqual(0, compiled.returncode, compiled.stdout + compiled.stderr)
                 self.assertTrue((root / f"{state.name.replace('-', '_')}.py").exists())
+
+    def test_qt_sink_generates_qt_gui_grc_and_compiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ir = FlowgraphIrRecorder().record(flowgraph_document(), BLOCK_INDEX, ENVIRONMENT)
+            ir["nodes"].append({
+                "id": "spectrum",
+                "block_id": "qtgui_freq_sink_x",
+                "role": "spectrum display",
+                "parameters": {
+                    "type": {"kind": "catalog_symbol", "value": "complex"},
+                    "bw": {"kind": "variable_ref", "variable_id": "audio_rate"},
+                },
+            })
+            ir["connections"].append({
+                "from": {"node": "source", "port": "0"},
+                "to": {"node": "spectrum", "port": "0"},
+            })
+            output = root / "task-aaaaaaaaaaaaaaaa.grc"
+            receipt = GrcEmitter().emit(ir, "task-aaaaaaaaaaaaaaaa", output)
+            self.assertEqual("qt_gui", receipt["generate_options"])
+
+            from gnuradio import gr
+            from gnuradio.grc.core.platform import Platform
+
+            platform = Platform(
+                name="GRC QT generation test",
+                prefs=gr.prefs(),
+                version=gr.version(),
+                version_parts=(gr.major_version(), gr.api_version(), gr.minor_version()),
+            )
+            parsed = platform.parse_flow_graph(str(output))
+            self.assertEqual("qt_gui", parsed["options"]["parameters"]["generate_options"])
+            if shutil.which("grcc"):
+                compiled = subprocess.run(
+                    ["grcc", "-o", str(root), str(output)],
+                    capture_output=True, text=True, timeout=30, check=False,
+                )
+                self.assertEqual(0, compiled.returncode, compiled.stdout + compiled.stderr)
+                python = (root / "task_aaaaaaaaaaaaaaaa.py").read_text(encoding="utf-8")
+                self.assertIn("from PyQt5 import Qt", python)
 
     def test_rejects_tampered_clearance_without_output(self):
         with tempfile.TemporaryDirectory() as directory:

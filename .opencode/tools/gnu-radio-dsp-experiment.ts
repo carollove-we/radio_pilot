@@ -1,0 +1,140 @@
+import path from "node:path"
+import { tool } from "@opencode-ai/plugin"
+import experimentSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-experiment-v1.schema.json"
+import experimentReviewSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-experiment-review-v1.schema.json"
+import analysisSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-analysis-v1.schema.json"
+
+import { zodFromJsonSchema } from "../lib/json-schema"
+import { stateForSession, stateForTaskID, taskIDPattern } from "../lib/task-state"
+
+async function invoke(action: string, worktree: string, taskID: string,
+                      stateDir: string, document?: object): Promise<string> {
+  const args = ["/usr/bin/python3", "-m", "gnu_radio_dsp_experiment", action,
+    "--state-dir", stateDir, "--task-id", taskID]
+  if (document !== undefined) args.push("--document", JSON.stringify(document))
+  const child = Bun.spawn(args, {
+    cwd: worktree,
+    env: { ...process.env, PYTHONPATH: path.join(worktree, "src") },
+    stdout: "pipe", stderr: "pipe",
+  })
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+  ])
+  if (code !== 0) throw new Error(stderr.trim() || `gra-dsp-experiment exited with ${code}`)
+  const result = JSON.parse(stdout)
+  if (result.task_id !== undefined && result.task_id !== taskID) {
+    throw new Error("DSP experiment result belongs to another task")
+  }
+  return JSON.stringify(result, null, 2)
+}
+
+const parentTaskID = tool.schema.string().regex(taskIDPattern)
+  .describe("Exact parent task ID supplied by Planner; do not use the child session ID")
+
+export const submit = tool({
+  description: "Freeze Analyst-selected verbatim DSP nodes/edges from approved IR, simulation adapters, input hashes, and pre-run numeric predictions. No GRC is generated.",
+  args: { task_id: parentTaskID, document: zodFromJsonSchema(experimentSchema) },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("submit", context.worktree, state.taskID, state.stateDir, args.document)
+  },
+})
+
+export const context = tool({
+  description: "Load exact original IR, DSP core projection, simulation graph, and current independent experiment review for the Planner-supplied task.",
+  args: { task_id: parentTaskID },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("context", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
+export const review = tool({
+  description: "Reviewer records the second, independent review of core extraction, boundaries, adapters, and pre-run predictions. Only approved verdict opens simulation.",
+  args: { task_id: parentTaskID, document: zodFromJsonSchema(experimentReviewSchema) },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("review", context.worktree, state.taskID, state.stateDir, args.document)
+  },
+})
+
+export const status = tool({
+  description: "Planner reads the current DSP experiment and independent review from its own task state.",
+  args: {},
+  async execute(_args, context) {
+    const state = stateForSession(context.worktree, context.sessionID)
+    return invoke("context", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
+export const generate = tool({
+  description: "After independent approval, generate only the headless DSP simulation GRC, not the original full graph.",
+  args: { task_id: parentTaskID },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("generate", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
+export const compile = tool({
+  description: "Compile approved DSP simulation GRC in network-isolated grcc, retaining Python and diagnostic evidence.",
+  args: { task_id: parentTaskID },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("compile", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
+export const compile_get = tool({
+  description: "Planner verifies persisted DSP compilation report and Python hash.",
+  args: {},
+  async execute(_args, context) {
+    const state = stateForSession(context.worktree, context.sessionID)
+    return invoke("compile-get", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
+export const run = tool({
+  description: "Run approved compiled DSP experiment with deterministic inputs and compare outputs to frozen Analyst predictions.",
+  args: { task_id: parentTaskID },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("run", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
+export const run_get = tool({
+  description: "Planner verifies persisted DSP simulation report, prediction checks, input, output, and runtime log hashes.",
+  args: {},
+  async execute(_args, context) {
+    const state = stateForSession(context.worktree, context.sessionID)
+    return invoke("run-get", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
+export const finalize = tool({
+  description: "Only after DSP predictions pass, generate and compile original approved full IR; return GRC/Python delivery or compiler fault.",
+  args: { task_id: parentTaskID },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("finalize", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
+export const report = tool({
+  description: "Persist Analyst fault attribution or release report, with self-check and verified review/compile/simulation evidence IDs.",
+  args: { task_id: parentTaskID, document: zodFromJsonSchema(analysisSchema) },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("report", context.worktree, state.taskID, state.stateDir, args.document)
+  },
+})
+
+export const analysis_get = tool({
+  description: "Planner verifies the current persisted Analyst attribution and its linked evidence before routing a fault or release.",
+  args: {},
+  async execute(_args, context) {
+    const state = stateForSession(context.worktree, context.sessionID)
+    return invoke("analysis-get", context.worktree, state.taskID, state.stateDir)
+  },
+})

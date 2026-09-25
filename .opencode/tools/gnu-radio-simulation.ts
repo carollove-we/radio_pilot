@@ -29,7 +29,7 @@ async function invoke(action: "run" | "get", worktree: string, taskID: string, s
 
 export const run = tool({
   description:
-    "Compile and run the exact reviewer-cleared GRC in an offline, network-isolated file sandbox. Persist measured evidence; never edit IR/GRC or claim DSP correctness.",
+    "Run a separately compiled, reviewer-cleared GRC Python artifact in an offline, network-isolated file sandbox. Requires a successful persisted compile report; never edit IR/GRC or claim DSP correctness.",
   args: {
     task_id: tool.schema.string().regex(taskIDPattern)
       .describe("Planner-supplied parent task ID; never use the child session ID"),

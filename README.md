@@ -1,105 +1,88 @@
 # GNU Radio Open Agent Experiment
 
-本分支让 Planner 直接产生正式 `flowgraph-ir/v1`，不再保留“宽松 Candidate IR → 程序
-补全 → 正式 IR”的中间层。系统以本机事实作为 Agent 的检索上下文：
+本分支的主工作流从自然语言目标出发，让 Planner 编写完整 `flowgraph-ir/v1`，先由
+Reviewer 审查原设计，再让 Analyst 从获批 IR **原样投影 DSP 核心**，另行设计确定性输入、
+输出采集与运行前解析预测。Reviewer 第二次审查核心边界和实验；只有获批后才生成并编译
+仿真 GRC、运行比较。仿真通过后才生成和编译**原** IR，交付完整 `.grc` 与 `.py`。
 
 ```text
-已安装 *.block.yml ─> Block Snapshot ─┐
-                                      ├─> Planner ─> 完整 Flowgraph IR
-只读环境探测 ───────> Environment ────┘                    │
-                                                 Reviewer <─┘
-                                                     │
-                                        reviewer-clearance/v1
-                                                     │
-                                          GRC 对象模型 → .grc
-                                                     │
-                                     Simulation Analyst → grcc + 隔离运行/测量
+Planner: 原 IR ──> Reviewer: 原设计许可
+                         │
+                         ▼
+Analyst: DSP 核心投影 + SimulationPlan + 冻结预测
+                         │
+                         ▼
+Reviewer: 第二次审查 ──> DSP 仿真 GRC / Python ──> 隔离运行与预测比较
+                                                    │ 通过
+                                                    ▼
+                                      原 IR → 完整 GRC → 完整 Python
 ```
 
-Planner 对每次设计和修订负责，并提交完整替代 IR，不提交 Patch。`FlowgraphIrRecorder`
-不选择拓扑、不填默认值、不改参数，只做可由 Schema、Block Snapshot 和 Environment
-Snapshot 直接证明的检查，然后原样持久化。Reviewer 独立审查这份精确 IR；只有返回
-`plausible` 且不存在矛盾和待答问题时，确定性程序才生成 Reviewer 许可产物。该许可仅
-表示可以进入必经仿真，并不表示已经编译或验证。
+原 IR 含 SDR 设备并不直接阻止 DSP 核心的离线实验：硬件源/汇可留在核心边界外，实验
+图用已知文件或由声明式参数生成的确定性测试信号适配输入并捕获输出。**这验证的是被截取的 DSP 运算及该测试条件，
+不是 SDR 驱动、时序、射频链路或 QT 窗口。** 当前执行后端仍是受限的 Bubblewrap 禁网
+沙箱，输出捕获须在私有 `/tmp`；GUI 与真实设备运行属于后续独立验证。
 
-## 独立接口
+解析预测可以从 DSP-IR 的函数和已知输入推导。系统记录并在运行前冻结预测及容差；
+仿真一致说明执行与这份设计的推导一致，不能单凭它证明原设计满足用户需求。Reviewer
+还需检查目标与设计是否相符。失败时按原因分流：实验切取、适配器或预测问题由 Analyst
+修订并重新送第二次审查；证实的原 IR 设计问题由 Planner 重写完整 IR；环境、输入、沙箱
+或无法归因的问题报告 `blocked`。成功结果不再回 Planner 重新设计。
+
+## 本地检查
 
 ```bash
-# 完整单元测试
 make check
-
-# 扫描本机 GNU Radio Block 和只读环境
 make block-index
 make environment-scan
-
-# 检索 Block
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search search \
-  'WBFM 解调到音频' --input-type complex --output-type float
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_block_search describe analog_wfm_rcv
-
-# 查看当前正式 IR 的冻结审查上下文和审查状态
-GRA_TASK_ID=task-0123456789abcdef  # 换成实际 OpenCode 回执中的 task_id
-GRA_STATE_DIR=".cache/gnu-radio-agent/runs/$GRA_TASK_ID"
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review context --state-dir "$GRA_STATE_DIR"
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review status --state-dir "$GRA_STATE_DIR"
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review get --state-dir "$GRA_STATE_DIR"
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_review resolve --state-dir "$GRA_STATE_DIR"
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_grc \
-  --state-dir "$GRA_STATE_DIR" --task-id "$GRA_TASK_ID"
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_simulation run \
-  --state-dir "$GRA_STATE_DIR" --task-id "$GRA_TASK_ID"
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_simulation get \
-  --state-dir "$GRA_STATE_DIR" --task-id "$GRA_TASK_ID"
 ```
 
-OpenCode 将一个主会话视为一个 GNU Radio 任务，并生成 `task-<hash>`；权威产物位于：
+测试包括原 IR 与 Review 身份、DSP 核心原样投影及边界、第二次审查门禁、运行前预测
+匹配、原流图后置编译与产物防篡改。真实隔离运行集成测试要求主机允许 Bubblewrap
+创建 network namespace；不允许时该项测试跳过，不能解释为实际运行已通过。
 
-- `.cache/gnu-radio-agent/runs/task-<hash>/flowgraph-ir.json`
-- `.cache/gnu-radio-agent/runs/task-<hash>/dsp-review.json`
-- `.cache/gnu-radio-agent/runs/task-<hash>/reviewer-clearance.json`
+## 任务产物
 
-Planner 把该 `task_id` 传给 Reviewer，因此子会话读取同一任务目录；不同主会话即使产生
-相同 IR 哈希，也不会复用彼此的 Review。Block Index 和环境快照仍是共享的只读事实层。
-Review 和 IR 的 Python CLI 省略 `--state-dir` 时仍兼容旧顶层缓存；GRC 入口则要求显式
-`--state-dir` 和匹配的 `--task-id`。
-继续同一个 OpenCode 会话会继续同一任务状态；启动新的 OpenCode 会话会得到新的任务目录。
-生成器只接受能通过 Clearance Resolver 的任务状态，默认写入
-`<state-dir>/generated/<IR ID>/<task-id>.grc`。文件名与 GRC 内部 ID 均绑定对话任务 ID；
-不同获批 IR 分目录保存。它使用安装的 GRC 对象模型构造、保存并重载流图；此步不运行
-`grcc`，也不仿真。
+OpenCode 主会话映射到 `.cache/gnu-radio-agent/runs/task-<hash>/`。关键产物是：
 
-仿真执行器会重新解析 Clearance 和精确 IR，核对 `.grc` 的可执行内容，编译后在
-Bubblewrap 禁网沙箱中运行。当前安全边界只接收无硬件绑定、文件输入且输出路径位于
-`/tmp` 的离线流图；运行时 `/tmp` 映射到任务私有目录，不覆盖宿主机同名文件。
-证据保存于 `<state-dir>/simulations/<IR ID>/<run-id>/report.json`，并绑定输入、GRC、
-输出哈希及日志。`executed` 只表示编译和有限运行完成、输出存在；DSP 正确性仍需
-依据独立测试信号或用户事实判断。
-Simulation Analyst 根据运行证据返回 `release`、`revise` 或 `blocked`：成功分支
-放行离线仿真结果，只有可归因于流图的失败才回到 Planner 重新设计。Planner 对已保存
-报告执行 `simulation_get` 身份校验，不把成功流图再次送入设计循环。
+```text
+flowgraph-ir.json                     Planner 当前 IR
+dsp-review.json                       原设计 Review
+reviewer-clearance.json               原设计薄许可
+dsp-experiment.json                   Analyst 核心选择、原样投影、实验计划与预测
+dsp-experiment-review.json            第二次 Reviewer 审查
+dsp-analysis.json                     Analyst 结构化故障归因/放行报告
+dsp-experiments/<experiment-id>/
+  experiment.json                     不可变实验版本
+  reviews/<review-id>.json            不可变第二次审查
+  analyses/<analysis-id>.json         不可变 Analyst 交付判断
+  generated/<task-id>.grc             仅仿真用图
+  compilation/report.json            DSP 图编译证据和 Python 哈希
+  simulation/report.json             输入、输出、预测比较及日志证据
+  delivery.json                       全部通过后的完整图交付索引
+generated/<original-ir-id>/<task-id>.grc  原 IR 的完整 GRC
+compilations/<original-ir-id>/<compile-id>/  原 IR 的 Python 与编译证据
+```
 
-详细组件边界见 [`docs/block-search-agent.md`](docs/block-search-agent.md)，工具到 Python
-入口以及各 JSON 产物的连接见
-[`docs/interfaces-and-artifacts.md`](docs/interfaces-and-artifacts.md)，总体路线见
+`.cache/` 不进入 Git。Agent 提交的文档由 `src/gnu_radio_artifact_schema/schemas/`
+约束；物化核心与仿真图会被重新从获批原 IR 和实验计划计算并核对，不能以可变指针冒充
+已许可内容。完整工具、调用关系和格式见
+[`docs/interfaces-and-artifacts.md`](docs/interfaces-and-artifacts.md)，组件边界和失败路由见
+[`docs/block-search-agent.md`](docs/block-search-agent.md)，路线见
 [`gnu-radio-agent-technical-roadmap.md`](gnu-radio-agent-technical-roadmap.md)。
 
-## OpenCode + DeepSeek
+## OpenCode 与 DeepSeek
 
-OpenCode `v1.18.31` 的本地二进制位于被忽略的
-`.cache/tools/opencode-v1.18.31/opencode`。密钥只从环境变量读取：
+本机 OpenCode `v1.18.31` 二进制位于被忽略的
+`.cache/tools/opencode-v1.18.31/opencode`。密钥仅从环境变量读取：
 
 ```bash
 export DEEPSEEK_API_KEY='...'
 .cache/tools/opencode-v1.18.31/opencode
 ```
 
-主 Agent 只能调用项目工具并启动 `dsp-reviewer`。Reviewer 只能读取冻结上下文、检索
-Block 并提交审查报告；不能修改 IR、重扫环境、执行 shell、任意联网或操作射频硬件。
-任务状态 ID 由 `.opencode/lib/task-state.ts` 对主会话 ID 做 SHA-256 截断后生成，不由
-Agent 自由命名。
-
-Agent 和系统产物的契约位于 `src/gnu_radio_artifact_schema/schemas/`：
-
-- `flowgraph-ir-v1.schema.json`：Planner 直接生成的正式流图；
-- `dsp-review-v1.schema.json`：Reviewer 咨询性审查；
-- `reviewer-clearance-v1.schema.json`：系统生成的薄许可清单，只引用精确 IR 和 Review。
+Planner、Reviewer 和 Analyst 的权限定义分别位于 `.opencode/agents/`。三者仅通过
+项目内工具交接正式产物；任务返回的自然语言文本不能替代持久化报告。代码中旧的
+`gnu-radio-grc_generate`、`gnu-radio-compile_run` 与
+`gnu-radio-simulation_run` 入口仍保留作兼容和单独诊断，但不属于 Agent 当前主工作流；
+Agent 权限不允许跳过第二次审查和预测门禁。

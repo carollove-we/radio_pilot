@@ -142,6 +142,15 @@
           "type": "array",
           "items": {"type": "string", "minLength": 1},
           "uniqueItems": true
+        },
+        "source_failure": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "artifact_id"],
+          "properties": {
+            "kind": {"enum": ["experiment_review", "dsp_simulation", "original_compile"]},
+            "artifact_id": {"type": "string", "pattern": "^(dsp-experiment-review|dsp-simulation-report|compile-report)-[0-9a-f]{16}$"}
+          }
         }
       }
     }

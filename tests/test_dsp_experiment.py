@@ -1,0 +1,409 @@
+from __future__ import annotations
+
+import copy
+import hashlib
+import io
+import json
+import math
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+import wave
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from gnu_radio_compile import GrcCompiler
+from gnu_radio_dsp_experiment import DspExperimentWorkflow
+from gnu_radio_flowgraph_ir.cli import main as flowgraph_main
+from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_review import DspReviewRecorder, ReviewerClearanceRecorder
+from gnu_radio_simulation import SimulationRunner
+
+from .test_simulation import _fixture, _installed_grc
+from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
+from .test_review import review_document
+
+
+def _document(workflow: DspExperimentWorkflow, source: Path, frequency: int = 1000) -> dict:
+    original = json.loads((workflow.state_dir / "flowgraph-ir.json").read_text()) if (
+        workflow.state_dir / "flowgraph-ir.json").exists() else next(
+        json.loads(path.read_text()) for path in (workflow.state_dir / "flowgraphs").glob("*.json")
+    )
+    return {
+        "schema_version": "dsp-experiment/v1",
+        "flowgraph_ir_id": original["artifact"]["ir_id"],
+        "core_node_ids": ["envelope"],
+        "simulation_plan": {
+            "assets": [
+                {"id": "test_input", "kind": "file", "direction": "input", "path": str(source),
+                 "format": "complex-f32-le", "sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
+                {"id": "test_output", "kind": "file", "direction": "output",
+                 "path": "/tmp/analyst-output.wav", "format": "wav"},
+            ],
+            "variables": [{"id": "test_rate", "value_type": "integer", "value": 48000}],
+            "adapter_nodes": [
+                {"id": "test_source", "block_id": "blocks_file_source", "role": "deterministic IQ",
+                 "parameters": {"file": {"kind": "asset_ref", "asset_id": "test_input"},
+                                "type": {"kind": "catalog_symbol", "value": "complex"},
+                                "repeat": {"kind": "catalog_symbol", "value": "False"}}},
+                {"id": "test_sink", "block_id": "blocks_wavfile_sink", "role": "capture",
+                 "parameters": {"file": {"kind": "asset_ref", "asset_id": "test_output"},
+                                "samp_rate": {"kind": "variable_ref", "variable_id": "test_rate"}}},
+            ],
+            "adapter_connections": [
+                {"from": {"node": "test_source", "port": "0"},
+                 "to": {"node": "envelope", "port": "0"}},
+                {"from": {"node": "envelope", "port": "0"},
+                 "to": {"node": "test_sink", "port": "0"}},
+            ],
+            "predictions": [{"asset_id": "test_output", "metric": "dominant_frequency_hz",
+                             "minimum": frequency - 5, "maximum": frequency + 5,
+                             "derivation": "AM envelope A + B cos(2*pi*1000*t) has a 1 kHz AC component"}],
+        },
+    }
+
+
+def _review(document: dict, experiment_id: str, verdict: str = "approved") -> dict:
+    return {"schema_version": "dsp-experiment-review/v1",
+            "flowgraph_ir_id": document["flowgraph_ir_id"], "experiment_id": experiment_id,
+            "verdict": verdict, "summary": "core and frozen oracle checked",
+            "findings": [] if verdict == "approved" else [
+                {"code": "BAD_VECTOR", "evidence": "simulation_plan.predictions",
+                 "reason": "test vector is not yet justified"}]}
+
+
+def _compiled_command(_command, cwd, _timeout):
+    (cwd / "compiled" / "task_aaaaaaaaaaaaaaaa.py").write_text("print('compiled')\n")
+    return {"exit_code": 0, "timed_out": False, "stdout": "ok\n",
+            "stderr": "", "log_truncated": False}
+
+
+def _runtime_command(_command, cwd, _timeout):
+    output = cwd / "private-tmp" / "analyst-output.wav"
+    with wave.open(str(output), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(48000)
+        samples = [int(10000 * math.sin(2 * math.pi * 1000 * n / 48000)) for n in range(4800)]
+        stream.writeframes(struct.pack("<" + "h" * len(samples), *samples))
+    return {"exit_code": 0, "timed_out": False, "stdout": "",
+            "stderr": "", "log_truncated": False}
+
+
+@unittest.skipUnless(_installed_grc(), "requires installed GNU Radio GRC")
+class DspExperimentTests(unittest.TestCase):
+    def _workflow(self, root: Path, hardware: bool = False) -> tuple[DspExperimentWorkflow, dict]:
+        runner, original_grc = _fixture(root, hardware_required=hardware)
+        original_grc.unlink()
+        workflow = DspExperimentWorkflow(runner.state_dir, runner.task_id,
+                                         runner.block_index, runner.environment)
+        return workflow, _document(workflow, root / "tone.cf32")
+
+    def test_verbatim_projection_review_gate_and_hardware_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory), hardware=True)
+            self.assertIsNone(workflow.context()["experiment"])
+            receipt = workflow.submit(document)
+            context = workflow.context()
+            self.assertTrue(context["original_ir"]["hardware_binding"]["required"])
+            self.assertEqual(["envelope"], [node["id"] for node in context["experiment"]["core"]["nodes"]])
+            self.assertFalse(context["experiment"]["simulation_flowgraph"]["hardware_binding"]["required"])
+            self.assertEqual(1, len(context["experiment"]["core"]["boundary_inputs"]))
+            self.assertEqual(1, len(context["experiment"]["core"]["boundary_outputs"]))
+            with self.assertRaisesRegex(ValueError, "not received an independent review"):
+                workflow.generate()
+            workflow.review(_review(document, receipt["experiment_id"], "revise_analyst"))
+            with self.assertRaisesRegex(ValueError, "not been approved"):
+                workflow.generate()
+            workflow.review(_review(document, receipt["experiment_id"]))
+            self.assertFalse(workflow.context()["review_required"])
+            self.assertEqual("dsp_simulation", workflow.generate()["stage"])
+
+    def test_new_experiment_invalidates_old_second_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            first = workflow.submit(document)
+            workflow.review(_review(document, first["experiment_id"]))
+            changed = copy.deepcopy(document)
+            changed["simulation_plan"]["predictions"][0]["maximum"] = 1006
+            second = workflow.submit(changed)
+            self.assertNotEqual(first["experiment_id"], second["experiment_id"])
+            self.assertTrue(workflow.context()["review_required"])
+            with self.assertRaisesRegex(ValueError, "stale"):
+                workflow.generate()
+
+    def test_rejects_undeclared_host_input_before_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflow, document = self._workflow(root)
+            alternate = root / "other.cf32"
+            alternate.write_bytes((root / "tone.cf32").read_bytes())
+            document["simulation_plan"]["assets"][0]["path"] = str(alternate)
+            with self.assertRaisesRegex(ValueError, "original declared input or task-private"):
+                workflow.submit(document)
+
+    def test_analyst_declared_tone_fixture_is_generated_and_frozen(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory), hardware=True)
+            asset = document["simulation_plan"]["assets"][0]
+            asset["path"] = "fixture://test_input"
+            asset.pop("sha256")
+            document["simulation_plan"]["fixtures"] = [{
+                "asset_id": "test_input", "waveform": "real_cosine",
+                "sample_format": "cf32_le", "sample_rate_hz": 48000,
+                "sample_count": 9600, "frequency_hz": 1000,
+                "amplitude": 0.3, "offset_real": 0.5, "offset_imag": 0.0,
+                "phase_rad": 0.0,
+            }]
+            receipt = workflow.submit(document)
+            experiment = workflow.context()["experiment"]
+            generated = experiment["simulation_flowgraph"]["assets"][0]
+            self.assertTrue(Path(generated["path"]).is_file())
+            self.assertEqual(9600 * 8, Path(generated["path"]).stat().st_size)
+            self.assertEqual(generated["sha256"], hashlib.sha256(Path(generated["path"]).read_bytes()).hexdigest())
+            self.assertEqual(receipt["experiment_id"], workflow.submit(document)["experiment_id"])
+            workflow.review(_review(document, receipt["experiment_id"]))
+            self.assertEqual("dsp_simulation", workflow.generate()["stage"])
+            Path(generated["path"]).write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "fixture missing or modified"):
+                workflow.context()
+
+    def test_hardware_only_original_can_generate_headless_core_experiment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "task-aaaaaaaaaaaaaaaa"
+            (state / "flowgraphs").mkdir(parents=True)
+            (state / "reviews").mkdir()
+            index = copy.deepcopy(BLOCK_INDEX)
+            index["blocks"][0]["parameters"].append({
+                "id": "repeat", "dtype": "enum", "has_default": True,
+                "default": "True", "options": ["True", "False"],
+            })
+            index["blocks"] += [
+                {"id": "uhd_usrp_source", "parameters": [], "inputs": [],
+                 "outputs": [{"id": "0", "domain": "stream", "dtype": "complex"}],
+                 "semantics": {"hardware_related": True}},
+                {"id": "uhd_usrp_sink", "parameters": [],
+                 "inputs": [{"id": "0", "domain": "stream", "dtype": "float"}],
+                 "outputs": [], "semantics": {"hardware_related": True}},
+            ]
+            original = flowgraph_document()
+            original["hardware_binding"] = {"required": True, "devices": []}
+            original["assets"] = []
+            original["variables"] = []
+            original["nodes"][0].update({"block_id": "uhd_usrp_source", "parameters": {}})
+            original["nodes"][2].update({"block_id": "uhd_usrp_sink", "parameters": {}})
+            ir = FlowgraphIrRecorder().record(original, index, ENVIRONMENT)
+            draft = review_document(ir["artifact"]["ir_id"])
+            draft["verdict"] = "plausible"
+            review = DspReviewRecorder().record(draft, ir, index, ENVIRONMENT)
+            clearance = ReviewerClearanceRecorder().record(ir, review, index, ENVIRONMENT)
+            for path, value in (
+                (root / "index.json", index), (root / "environment.json", ENVIRONMENT),
+                (state / "flowgraphs" / f"{ir['artifact']['ir_id']}.json", ir),
+                (state / "reviews" / f"{review['artifact']['review_id']}.json", review),
+                (state / "reviewer-clearance.json", clearance),
+            ):
+                path.write_text(json.dumps(value))
+            workflow = DspExperimentWorkflow(state, state.name, root / "index.json",
+                                             root / "environment.json")
+            (root / "unused.cf32").write_bytes(b"")
+            document = _document(workflow, root / "unused.cf32")
+            input_asset = document["simulation_plan"]["assets"][0]
+            input_asset["path"] = "fixture://test_input"
+            input_asset.pop("sha256")
+            document["simulation_plan"]["fixtures"] = [{
+                "asset_id": "test_input", "waveform": "real_cosine",
+                "sample_format": "cf32_le", "sample_rate_hz": 48000,
+                "sample_count": 9600, "frequency_hz": 1000, "amplitude": 0.3,
+                "offset_real": 0.5, "offset_imag": 0.0, "phase_rad": 0.0,
+            }]
+            receipt = workflow.submit(document)
+            workflow.review(_review(document, receipt["experiment_id"]))
+            generated = workflow.generate()
+            self.assertEqual("no_gui", generated["generate_options"])
+            self.assertFalse((state / "generated" / ir["artifact"]["ir_id"] /
+                              f"{state.name}.grc").exists())
+
+    def test_planner_revision_lineage_verifies_second_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            original, clearance, _, _ = workflow._original()
+            original_review = json.loads((workflow.state_dir / "reviews" /
+                                          f"{clearance['review_id']}.json").read_text())
+            (workflow.state_dir / "flowgraph-ir.json").write_text(json.dumps(original))
+            (workflow.state_dir / "dsp-review.json").write_text(json.dumps(original_review))
+            receipt = workflow.submit(document)
+            second = workflow.review(_review(document, receipt["experiment_id"], "revise_planner"))
+            revised = copy.deepcopy(original)
+            revised.pop("artifact")
+            revised["assumptions"].append("Corrected after second review.")
+            revised["lineage"] = {
+                "parent_flowgraph_ir_id": original["artifact"]["ir_id"],
+                "source_review_id": original_review["artifact"]["review_id"],
+                "addressed_findings": ["BAD_VECTOR"],
+                "source_failure": {"kind": "experiment_review",
+                                   "artifact_id": second["review_id"]},
+            }
+            args = ["--state-dir", str(workflow.state_dir), "--index", str(workflow.block_index),
+                    "--environment", str(workflow.environment), "--document", json.dumps(revised)]
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                code = flowgraph_main(args)
+            self.assertEqual(0, code, out.getvalue())
+            self.assertEqual(second["review_id"], json.loads(out.getvalue())["lineage"]["source_failure"]["artifact_id"])
+
+    def test_generated_dsp_grc_compiles_with_installed_grcc(self):
+        if not shutil.which("grcc"):
+            self.skipTest("grcc unavailable")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflow, document = self._workflow(root)
+            receipt = workflow.submit(document)
+            workflow.review(_review(document, receipt["experiment_id"]))
+            generated = workflow.generate()
+            output = root / "grcc-output"
+            output.mkdir()
+            result = subprocess.run(["grcc", "-o", str(output), generated["grc_output"]],
+                                    capture_output=True, text=True, check=False, timeout=30)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue((output / "task_aaaaaaaaaaaaaaaa.py").is_file())
+
+    def test_rejects_missing_boundary_and_core_side_effect(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            bad = copy.deepcopy(document)
+            bad["simulation_plan"]["adapter_connections"].pop()
+            with self.assertRaisesRegex(ValueError, "cover every original DSP boundary"):
+                workflow.submit(bad)
+            bad = copy.deepcopy(document)
+            bad["core_node_ids"] = ["source", "envelope"]
+            with self.assertRaisesRegex(ValueError, "side effects"):
+                workflow.submit(bad)
+            bad = copy.deepcopy(document)
+            bad["simulation_plan"]["assets"][0].pop("sha256")
+            with self.assertRaisesRegex(ValueError, "freeze its SHA-256"):
+                workflow.submit(bad)
+            bad = copy.deepcopy(document)
+            bad["simulation_plan"]["predictions"][0]["metric"] = "bytes"
+            with self.assertRaisesRegex(ValueError, "signal-behavior prediction"):
+                workflow.submit(bad)
+
+    def test_compile_simulate_then_original_compile_and_tamper_detection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            receipt = workflow.submit(document)
+            workflow.review(_review(document, receipt["experiment_id"]))
+            workflow.generate()
+            with self.assertRaisesRegex(FileNotFoundError, "report.json"):
+                workflow.finalize()
+            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
+                compiled = workflow.compile()
+            self.assertEqual("compiled", compiled["outcome"])
+            with mock.patch.object(SimulationRunner, "_sandbox_command", return_value=["python"]), \
+                    mock.patch.object(SimulationRunner, "_command", side_effect=_runtime_command):
+                simulated = workflow.run()
+            self.assertEqual("passed", simulated["outcome"])
+            self.assertTrue(simulated["prediction_checks"][0]["passed"])
+            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
+                delivered = workflow.finalize()
+            self.assertEqual("release", delivered["route"])
+            self.assertTrue(Path(delivered["grc_path"]).is_file())
+            self.assertTrue(Path(delivered["python_path"]).is_file())
+            analysis = {
+                "schema_version": "dsp-analysis/v1", "flowgraph_ir_id": document["flowgraph_ir_id"],
+                "experiment_id": receipt["experiment_id"],
+                "experiment_review_id": workflow.context()["review"]["review_id"],
+                "dsp_compile_report_id": compiled["report_id"],
+                "simulation_report_id": simulated["report_id"],
+                "original_compile_report_id": delivered["compile_report_id"],
+                "route": "release", "stage": "delivery", "summary": "offline test passed",
+                "evidence": ["prediction frequency within frozen interval"],
+                "self_check": ["verified 48 kHz input and envelope derivation"],
+                "remaining_uncertainty": ["SDR hardware not exercised"],
+            }
+            report_receipt = workflow.report(analysis)
+            self.assertEqual("release", report_receipt["route"])
+            self.assertEqual(report_receipt["analysis_id"], workflow.analysis_get()["analysis_id"])
+            Path(simulated["outputs"][0]["artifact"]).write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "output was modified"):
+                workflow.run_get()
+            with self.assertRaisesRegex(ValueError, "output was modified"):
+                workflow.analysis_get()
+
+    def test_prediction_mismatch_blocks_final_original_compile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            document["simulation_plan"]["predictions"][0]["minimum"] = 1995
+            document["simulation_plan"]["predictions"][0]["maximum"] = 2005
+            receipt = workflow.submit(document)
+            workflow.review(_review(document, receipt["experiment_id"]))
+            workflow.generate()
+            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
+                workflow.compile()
+            with mock.patch.object(SimulationRunner, "_sandbox_command", return_value=["python"]), \
+                    mock.patch.object(SimulationRunner, "_command", side_effect=_runtime_command):
+                result = workflow.run()
+            self.assertEqual("prediction_mismatch", result["outcome"])
+            with self.assertRaisesRegex(ValueError, "prediction passes"):
+                workflow.finalize()
+            analysis = {
+                "schema_version": "dsp-analysis/v1", "flowgraph_ir_id": document["flowgraph_ir_id"],
+                "experiment_id": receipt["experiment_id"],
+                "experiment_review_id": workflow.context()["review"]["review_id"],
+                "dsp_compile_report_id": workflow.compile_get()["report_id"],
+                "simulation_report_id": result["report_id"],
+                "original_compile_report_id": None, "route": "revise_analyst",
+                "stage": "prediction", "summary": "Analyst predicted wrong frequency",
+                "evidence": ["1 kHz measured, Analyst predicted 2 kHz"],
+                "self_check": [], "remaining_uncertainty": [],
+            }
+            with self.assertRaisesRegex(ValueError, "Analyst revision"):
+                workflow.report(analysis)
+            analysis["self_check"] = ["found a 2 kHz error in my own analytic prediction"]
+            self.assertEqual("revise_analyst", workflow.report(analysis)["route"])
+
+    def test_original_compile_failure_is_handed_to_planner_with_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            receipt = workflow.submit(document)
+            workflow.review(_review(document, receipt["experiment_id"]))
+            workflow.generate()
+            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
+                dsp_compile = workflow.compile()
+            with mock.patch.object(SimulationRunner, "_sandbox_command", return_value=["python"]), \
+                    mock.patch.object(SimulationRunner, "_command", side_effect=_runtime_command):
+                simulated = workflow.run()
+            failed = {"exit_code": 1, "timed_out": False, "stdout": "",
+                      "stderr": "original graph has an invalid block parameter",
+                      "log_truncated": False}
+            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "_command", return_value=failed):
+                delivery = workflow.finalize()
+            self.assertEqual("needs_attribution", delivery["route"])
+            self.assertEqual("compile_failed", delivery["compile_outcome"])
+            self.assertIsNone(delivery["python_path"])
+            analysis = {
+                "schema_version": "dsp-analysis/v1", "flowgraph_ir_id": document["flowgraph_ir_id"],
+                "experiment_id": receipt["experiment_id"],
+                "experiment_review_id": workflow.context()["review"]["review_id"],
+                "dsp_compile_report_id": dsp_compile["report_id"],
+                "simulation_report_id": simulated["report_id"],
+                "original_compile_report_id": delivery["compile_report_id"],
+                "route": "revise_planner", "stage": "original_compile",
+                "summary": "Original graph parameter rejected by grcc",
+                "evidence": [delivery["diagnostic_excerpt"]], "self_check": [],
+                "remaining_uncertainty": [],
+            }
+            self.assertEqual("revise_planner", workflow.report(analysis)["route"])
+            self.assertEqual("revise_planner", workflow.analysis_get()["document"]["route"])
+
+
+if __name__ == "__main__":
+    unittest.main()

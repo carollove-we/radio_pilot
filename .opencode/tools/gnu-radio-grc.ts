@@ -5,7 +5,7 @@ import { stateForSession } from "../lib/task-state"
 
 export const generate = tool({
   description:
-    "Resolve this task's Reviewer clearance through immutable IR and Review history, then generate and round-trip-check a .grc file with installed GNU Radio. Does not compile, simulate, run, or access hardware.",
+    "Resolve this task's Reviewer clearance through immutable IR and Review history, then generate and round-trip-check a .grc file. Select qt_gui when the IR has qtgui_* blocks, otherwise no_gui. Does not compile, render a GUI, run, or access hardware.",
   args: {},
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID)

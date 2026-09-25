@@ -62,12 +62,50 @@ def main(argv: list[str] | None = None) -> int:
             )
         parent_flowgraph = current_flowgraph if lineage is not None else None
         source_review = _read_object(review_path) if lineage is not None else None
+        source_failure = None
+        if lineage is not None and lineage.get("source_failure") is not None:
+            declared = lineage["source_failure"]
+            kind, artifact_id = declared["kind"], declared["artifact_id"]
+            from gnu_radio_dsp_experiment import DspExperimentWorkflow
+            from gnu_radio_compile import GrcCompiler
+
+            task_id = args.state_dir.name
+            if kind == "experiment_review":
+                workflow = DspExperimentWorkflow(args.state_dir, task_id,
+                                                 args.index, args.environment)
+                review = workflow._review()
+                if review["document"]["verdict"] != "revise_planner":
+                    raise ValueError("experiment review is not a Planner revision finding")
+                verified_id = review["review_id"]
+                verified_ir_id = review["document"]["flowgraph_ir_id"]
+            elif kind == "dsp_simulation":
+                workflow = DspExperimentWorkflow(args.state_dir, task_id,
+                                                 args.index, args.environment)
+                report = workflow.run_get()
+                if report["outcome"] == "passed":
+                    raise ValueError("passing DSP simulation cannot trigger Planner revision")
+                verified_id = report["report_id"]
+                verified_ir_id = workflow._experiment()["document"]["flowgraph_ir_id"]
+            elif kind == "original_compile":
+                report = GrcCompiler(args.state_dir, task_id, args.index,
+                                     args.environment).get()
+                if report["outcome"] == "compiled":
+                    raise ValueError("successful original compilation cannot trigger Planner revision")
+                verified_id = report["report_id"]
+                verified_ir_id = report["flowgraph_ir_id"]
+            else:
+                raise ValueError(f"unsupported failure evidence: {kind}")
+            if verified_id != artifact_id:
+                raise ValueError("lineage source failure ID differs from verified report")
+            source_failure = {"kind": kind, "artifact_id": verified_id,
+                              "flowgraph_ir_id": verified_ir_id}
         artifact = FlowgraphIrRecorder().record(
             document,
             index,
             environment,
             parent_flowgraph=parent_flowgraph,
             source_review=source_review,
+            source_failure=source_failure,
         )
         history_dir.mkdir(parents=True, exist_ok=True)
         if current_flowgraph is not None:

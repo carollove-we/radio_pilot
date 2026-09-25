@@ -33,6 +33,11 @@ CLEARANCE_SCHEMA_VERSION = _schema("reviewer-clearance-v1.schema.json")["propert
 SIMULATION_SCHEMA_VERSION = _schema("simulation-run-v1.schema.json")["properties"][
     "schema_version"
 ]["const"]
+COMPILE_SCHEMA_VERSION = _schema("compile-run-v1.schema.json")["properties"][
+    "schema_version"
+]["const"]
+DSP_EXPERIMENT_SCHEMA_VERSION = _schema("dsp-experiment-v1.schema.json")["properties"]["schema_version"]["const"]
+DSP_EXPERIMENT_REVIEW_SCHEMA_VERSION = _schema("dsp-experiment-review-v1.schema.json")["properties"]["schema_version"]["const"]
 
 
 def _validate(document: Any, filename: str, label: str) -> None:
@@ -65,3 +70,27 @@ def validate_clearance_artifact(document: Any) -> None:
 
 def validate_simulation_report(document: Any) -> None:
     _validate(document, "simulation-run-v1.schema.json", "simulation report")
+
+
+def validate_compile_report(document: Any) -> None:
+    _validate(document, "compile-run-v1.schema.json", "compile report")
+
+
+def validate_dsp_experiment(document: Any) -> None:
+    _validate(document, "dsp-experiment-v1.schema.json", "DSP experiment")
+
+
+def validate_dsp_experiment_review(document: Any) -> None:
+    _validate(document, "dsp-experiment-review-v1.schema.json", "DSP experiment review")
+
+
+def validate_dsp_compile_report(document: Any) -> None:
+    _validate(document, "dsp-compile-run-v1.schema.json", "DSP compilation report")
+
+
+def validate_dsp_simulation_report(document: Any) -> None:
+    _validate(document, "dsp-simulation-run-v1.schema.json", "DSP simulation report")
+
+
+def validate_dsp_analysis(document: Any) -> None:
+    _validate(document, "dsp-analysis-v1.schema.json", "DSP Analyst report")

@@ -29,6 +29,12 @@ class GrcEmitter:
         return task_id.replace("-", "_")
 
     @staticmethod
+    def _generate_options(flowgraph_ir: dict[str, Any]) -> str:
+        return ("qt_gui" if any(
+            node["block_id"].startswith("qtgui_") for node in flowgraph_ir["nodes"]
+        ) else "no_gui")
+
+    @staticmethod
     def _binding(
         binding: dict[str, Any],
         assets: dict[str, dict[str, Any]],
@@ -80,7 +86,9 @@ class GrcEmitter:
         graph.options_block.params["id"].set_value(graph_id)
         graph.options_block.params["title"].set_value(f"Reviewer-cleared {task_id} ({ir_id})")
         graph.options_block.params["output_language"].set_value("python")
-        graph.options_block.params["generate_options"].set_value("no_gui")
+        graph.options_block.params["generate_options"].set_value(
+            self._generate_options(flowgraph_ir)
+        )
         graph.options_block.params["run_options"].set_value("run")
 
         assets = {asset["id"]: asset for asset in flowgraph_ir["assets"]}
@@ -171,6 +179,7 @@ class GrcEmitter:
             "flowgraph_ir_id": flowgraph_ir["artifact"]["ir_id"],
             "grc_output": str(output),
             "grc_sha256": hashlib.sha256(generated).hexdigest(),
+            "generate_options": self._generate_options(flowgraph_ir),
             "checks": ["grc_object_validation", "grc_yaml_schema", "grc_round_trip"],
             "not_checked": ["grcc_compilation", "simulation", "runtime_safety"],
         }

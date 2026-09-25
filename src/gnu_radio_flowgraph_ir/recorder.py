@@ -27,10 +27,11 @@ class FlowgraphIrRecorder:
         environment: dict[str, Any],
         parent_flowgraph: dict[str, Any] | None = None,
         source_review: dict[str, Any] | None = None,
+        source_failure: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         checked = self.validator.validate(document, block_index, environment)
         lineage_checked = self._validate_revision_lineage(
-            document, parent_flowgraph, source_review
+            document, parent_flowgraph, source_review, source_failure
         )
 
         artifact = copy.deepcopy(document)
@@ -58,6 +59,7 @@ class FlowgraphIrRecorder:
         document: dict[str, Any],
         parent_flowgraph: dict[str, Any] | None,
         source_review: dict[str, Any] | None,
+        source_failure: dict[str, Any] | None,
     ) -> bool:
         lineage = document.get("lineage")
         if lineage is None:
@@ -89,6 +91,13 @@ class FlowgraphIrRecorder:
             raise ValueError("lineage.source_review_id does not match the current review")
         if source_review.get("flowgraph_ir_id") != parent_ir_id:
             raise ValueError("source review does not belong to the parent flowgraph")
+        declared_failure = lineage.get("source_failure")
+        if declared_failure is not None:
+            if source_failure is None or any(
+                source_failure.get(key) != declared_failure.get(key)
+                for key in ("kind", "artifact_id")
+            ) or source_failure.get("flowgraph_ir_id") != parent_ir_id:
+                raise ValueError("lineage source failure is missing or does not match verified evidence")
 
         revised_content = copy.deepcopy(document)
         revised_content.pop("lineage", None)

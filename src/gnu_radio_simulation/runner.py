@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from gnu_radio_artifact_schema import validate_simulation_report
+from gnu_radio_compile import GrcCompiler
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_review import ReviewerClearanceResolver
 import yaml
@@ -97,7 +98,7 @@ def _wav_metrics(path: Path) -> dict[str, Any]:
 
 
 class SimulationRunner:
-    """Compile and run one exact clearance/GRC pair without changing either one.
+    """Run one independently compiled clearance/GRC pair without changing it.
 
     This first runtime backend supports finite file-to-file graphs whose declared
     outputs are under /tmp. Bubblewrap maps /tmp to a task-private directory,
@@ -106,7 +107,7 @@ class SimulationRunner:
 
     MAX_INPUT_BYTES = 512 * 1024 * 1024
     MAX_OUTPUT_BYTES = 64 * 1024 * 1024
-    VERSION = "simulation-runner/v2"
+    VERSION = "simulation-runner/v3"
 
     def __init__(
         self,
@@ -278,54 +279,41 @@ class SimulationRunner:
             "--proc", "/proc", "--dev", "/dev",
         ]
 
-    def _compile_command(self, grc: Path, compiled_dir: Path) -> list[str]:
-        if not shutil.which("bwrap"):
-            raise RuntimeError("bubblewrap (bwrap) is required for isolated compilation")
-        return self._bubblewrap_base() + [
-            "--tmpfs", "/tmp", "--dir", "/input",
-            "--ro-bind", str(grc), "/input/flowgraph.grc",
-            "--bind", str(compiled_dir), "/work", "--chdir", "/work",
-            "/usr/bin/grcc", "-o", "/work", "/input/flowgraph.grc",
-        ]
+    def _compiler(self) -> GrcCompiler:
+        return GrcCompiler(
+            self.state_dir, self.task_id, self.block_index, self.environment,
+            self.timeout_seconds,
+        )
 
     def run(self) -> dict[str, Any]:
         context = self._prepare()
+        compilation = self._compiler().get()
+        if compilation["outcome"] != "compiled":
+            raise ValueError(f"compilation is not successful: {compilation['outcome']}")
+        compiled = Path(compilation["python_path"])
         destination = self.state_dir / "simulations" / context["ir"]["artifact"]["ir_id"] / context["run_id"]
         if (destination / "report.json").is_file():
             return self.get()
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".simulation-", dir=destination.parent) as directory:
             staging = Path(directory)
-            compiled_dir = staging / "compiled"
-            compiled_dir.mkdir()
             private_tmp = staging / "private-tmp"
             private_tmp.mkdir()
             for output in context["outputs"]:
                 (private_tmp / Path(output["path"]).relative_to("/tmp")).parent.mkdir(
                     parents=True, exist_ok=True)
-            compile_result = self._command(
-                self._compile_command(context["grc"], compiled_dir), staging,
-                self.timeout_seconds,
+            if any(_sha256(Path(item["path"])) != item["sha256"] for item in context["inputs"]):
+                raise ValueError("input changed before execution")
+            execution = self._command(
+                self._sandbox_command(compiled, private_tmp, context["inputs"]),
+                staging, self.timeout_seconds,
             )
-            (staging / "compile.log").write_text(
-                compile_result["stdout"] + compile_result["stderr"], encoding="utf-8"
+            (staging / "runtime.log").write_text(
+                execution["stdout"] + execution["stderr"], encoding="utf-8"
             )
-            compiled = compiled_dir / f"{self.task_id.replace('-', '_')}.py"
-            execution = None
-            outcome = "compile_timed_out" if compile_result["timed_out"] else "compile_failed"
-            if compile_result["exit_code"] == 0 and compiled.is_file():
-                if any(_sha256(Path(item["path"])) != item["sha256"] for item in context["inputs"]):
-                    raise ValueError("input changed during compilation")
-                execution = self._command(
-                    self._sandbox_command(compiled, private_tmp, context["inputs"]),
-                    staging, self.timeout_seconds,
-                )
-                (staging / "runtime.log").write_text(
-                    execution["stdout"] + execution["stderr"], encoding="utf-8"
-                )
-                outcome = "timed_out" if execution["timed_out"] else (
-                    "runtime_failed" if execution["exit_code"] != 0 else "executed"
-                )
+            outcome = "timed_out" if execution["timed_out"] else (
+                "runtime_failed" if execution["exit_code"] != 0 else "executed"
+            )
             observed = []
             for item in context["outputs"]:
                 file = private_tmp / Path(item["path"]).relative_to("/tmp")
@@ -361,15 +349,11 @@ class SimulationRunner:
                 "environment_snapshot_id": context["ir"]["provenance"]["environment_snapshot_id"],
                 "grc_sha256": context["grc_hash"],
                 "grc_path": str(context["grc"]),
-                "compiled_python_sha256": _sha256(compiled) if compiled.is_file() else None,
+                "compile_report_id": compilation["report_id"],
+                "compiled_python_sha256": compilation["python_sha256"],
                 "inputs": context["inputs"], "outputs": observed,
-                "compile": {"exit_code": compile_result["exit_code"],
-                            "timed_out": compile_result["timed_out"],
-                            "log_truncated": compile_result["log_truncated"],
-                            "isolation": "bubblewrap: read-only system libraries, private work/output, no network, basic /dev",
-                            "log": str(destination / "compile.log"),
-                            "log_sha256": _sha256(staging / "compile.log")},
-                "runtime": None if execution is None else {
+                "compile": compilation["stage"],
+                "runtime": {
                     "exit_code": execution["exit_code"], "timed_out": execution["timed_out"],
                     "log_truncated": execution["log_truncated"],
                     "log": str(destination / "runtime.log"),
@@ -414,15 +398,15 @@ class SimulationRunner:
             if item["exists"]:
                 if expected.is_symlink() or not expected.is_file() or _sha256(expected) != item["sha256"]:
                     raise ValueError("simulation output was modified after recording")
-        compiled = destination / "compiled" / f"{self.task_id.replace('-', '_')}.py"
-        if report["compiled_python_sha256"] is not None:
-            if not compiled.is_file() or _sha256(compiled) != report["compiled_python_sha256"]:
-                raise ValueError("compiled Python was modified after recording")
-        for name, stage in (("compile", report["compile"]), ("runtime", report["runtime"])):
-            expected = destination / f"{name}.log"
-            if stage is not None and (
-                stage["log"] != str(expected) or not expected.is_file()
-                or _sha256(expected) != stage["log_sha256"]
-            ):
-                raise ValueError("simulation log was modified after recording")
+        compilation = self._compiler().get()
+        if (compilation["outcome"] != "compiled" or
+            compilation["report_id"] != report["compile_report_id"] or
+            compilation["python_sha256"] != report["compiled_python_sha256"] or
+            compilation["stage"] != report["compile"]):
+            raise ValueError("simulation compilation evidence does not match")
+        runtime_log = destination / "runtime.log"
+        if (report["runtime"]["log"] != str(runtime_log) or
+            not runtime_log.is_file() or
+            _sha256(runtime_log) != report["runtime"]["log_sha256"]):
+            raise ValueError("simulation log was modified after recording")
         return report

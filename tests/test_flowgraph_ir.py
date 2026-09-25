@@ -321,6 +321,28 @@ class FlowgraphIrRecorderTests(unittest.TestCase):
                 source_review=review,
             )
 
+    def test_downstream_failure_lineage_requires_matching_verified_evidence(self):
+        parent = self.recorder.record(flowgraph_document(), BLOCK_INDEX, ENVIRONMENT)
+        review = source_review(parent, "plausible")
+        revised = flowgraph_document()
+        revised["assumptions"] = ["Corrected after a failed DSP experiment."]
+        revised["lineage"] = {
+            "parent_flowgraph_ir_id": parent["artifact"]["ir_id"],
+            "source_review_id": review["artifact"]["review_id"],
+            "addressed_findings": ["DSP_GAIN"],
+            "source_failure": {"kind": "dsp_simulation",
+                               "artifact_id": "dsp-simulation-report-0123456789abcdef"},
+        }
+        with self.assertRaisesRegex(ValueError, "source failure is missing"):
+            self.recorder.record(revised, BLOCK_INDEX, ENVIRONMENT,
+                                 parent_flowgraph=parent, source_review=review)
+        evidence = {**revised["lineage"]["source_failure"],
+                    "flowgraph_ir_id": parent["artifact"]["ir_id"]}
+        artifact = self.recorder.record(revised, BLOCK_INDEX, ENVIRONMENT,
+                                        parent_flowgraph=parent, source_review=review,
+                                        source_failure=evidence)
+        self.assertIn("revision_lineage", artifact["artifact"]["checked"])
+
 
 class FlowgraphIrCliTests(unittest.TestCase):
     def test_state_directory_derives_current_and_history_paths(self):
