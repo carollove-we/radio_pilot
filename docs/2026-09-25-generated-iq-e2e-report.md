@@ -1,5 +1,9 @@
 # Analyst 生成 IQ → WAV 全流程测试报告（2026-09-25）
 
+> 归档说明（2026-09-26）：应用户要求，旧任务缓存与 OpenCode 事件日志已删除。
+> 本文的历史结论保留，但下列 `.cache/` 产物路径现在已不可访问；新一轮可复核运行见
+> [`2026-09-26-hardware-gate-and-iq-wav-e2e.md`](2026-09-26-hardware-gate-and-iq-wav-e2e.md)。
+
 ## 结论与边界
 
 在 `experiment/block-search-agent` 分支、提交 `fd053fd` 上，使用 OpenCode
