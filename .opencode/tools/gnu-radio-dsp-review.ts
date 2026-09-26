@@ -10,6 +10,29 @@ import {
   type TaskState,
 } from "../lib/task-state"
 
+async function refreshEnvironment(worktree: string): Promise<void> {
+  const child = Bun.spawn(
+    [
+      "/usr/bin/python3", "-m", "gnu_radio_environment", "scan",
+      "--output", path.join(worktree, ".cache/gnu-radio-environment/snapshot.json"),
+    ],
+    {
+      cwd: worktree,
+      env: { ...process.env, PYTHONPATH: path.join(worktree, "src") },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ])
+  if (exitCode !== 0) {
+    throw new Error(stderr.trim() || `fresh environment scan exited with ${exitCode}`)
+  }
+}
+
 async function runReviewTool(
   args: string[],
   worktree: string,
@@ -59,6 +82,7 @@ export const context = tool({
   args: { task_id: taskIDArgument },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)
+    await refreshEnvironment(context.worktree)
     return runReviewTool(["context"], context.worktree, state)
   },
 })
@@ -69,6 +93,7 @@ export const status = tool({
   args: {},
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID)
+    await refreshEnvironment(context.worktree)
     return runReviewTool(["status"], context.worktree, state)
   },
 })
@@ -79,6 +104,7 @@ export const get = tool({
   args: {},
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID)
+    await refreshEnvironment(context.worktree)
     return runReviewTool(["get"], context.worktree, state)
   },
 })
@@ -89,6 +115,7 @@ export const resolve = tool({
   args: {},
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID)
+    await refreshEnvironment(context.worktree)
     return runReviewTool(["resolve"], context.worktree, state, false)
   },
 })
@@ -102,6 +129,7 @@ export const submit = tool({
   },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)
+    await refreshEnvironment(context.worktree)
     return runReviewTool(
       ["submit", "--document", JSON.stringify(args.document)],
       context.worktree,

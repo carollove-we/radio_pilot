@@ -8,6 +8,8 @@ from typing import Any
 from gnu_radio_artifact_schema import FLOWGRAPH_SCHEMA_VERSION
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 
+from .hardware import hardware_review_issues
+
 
 class ReviewContextBuilder:
     """Build the reviewer's evidence bundle from recorded, current artifacts."""
@@ -93,6 +95,9 @@ class ReviewContextBuilder:
             "flowgraph_ir": copy.deepcopy(flowgraph_ir),
             "selected_block_descriptions": selected_block_descriptions,
             "environment": copy.deepcopy(environment),
+            "hardware_review_issues": hardware_review_issues(
+                flowgraph_ir, block_index, environment,
+            ),
         }
 
     @staticmethod

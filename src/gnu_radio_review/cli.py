@@ -185,6 +185,10 @@ def main(argv: list[str] | None = None) -> int:
             context["block_snapshot_id"],
             context["environment_snapshot_id"],
         )
+        if (existing is not None and existing[0]["verdict"] == "plausible"
+                and context["hardware_review_issues"]):
+            # A review issued before the strict hardware gate is not reusable.
+            existing = None
         if args.command == "context":
             result = {
                 **context,

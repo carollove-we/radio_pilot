@@ -9,6 +9,7 @@ from typing import Any, Callable
 from gnu_radio_artifact_schema import validate_review_draft
 
 from .context import ReviewContextBuilder
+from .hardware import hardware_review_issues
 
 
 class DspReviewRecorder:
@@ -33,6 +34,9 @@ class DspReviewRecorder:
             raise ValueError("block_snapshot_id does not match the review context")
         if provenance.get("environment_snapshot_id") != context["environment_snapshot_id"]:
             raise ValueError("environment_snapshot_id does not match the review context")
+        issues = hardware_review_issues(flowgraph_ir, block_index, environment)
+        if document["verdict"] == "plausible" and issues:
+            raise ValueError(f"hardware review prevents plausible verdict: {issues}")
 
         artifact = copy.deepcopy(document)
         artifact["review_state_id"] = context["review_state_id"]
@@ -51,6 +55,7 @@ class DspReviewRecorder:
                 "flowgraph_content_identity",
                 "block_snapshot_identity",
                 "environment_snapshot_identity",
+                "hardware_binding_snapshot_comparison",
             ],
             "not_checked": [
                 "dsp_correctness",

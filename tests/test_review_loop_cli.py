@@ -8,13 +8,41 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_review import ReviewContextBuilder
 from gnu_radio_review.cli import main as review_main
 
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
-from .test_review import review_document
+from .test_review import hardware_flowgraph, review_document
 
 
 class ReviewLoopCliTests(unittest.TestCase):
+    def test_old_plausible_review_for_unbound_hardware_is_not_reused(self):
+        flowgraph, index, environment = hardware_flowgraph([], [])
+        context = ReviewContextBuilder().build(flowgraph, index, environment)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state_dir = root / "runs" / "task-test"
+            state_dir.mkdir(parents=True)
+            (state_dir / "flowgraph-ir.json").write_text(json.dumps(flowgraph))
+            (state_dir / "dsp-review.json").write_text(json.dumps({
+                "review_state_id": context["review_state_id"],
+                "verdict": "plausible",
+                "artifact": {"review_id": "dsp-review-legacy"},
+            }))
+            index_path, environment_path = root / "index.json", root / "environment.json"
+            index_path.write_text(json.dumps(index))
+            environment_path.write_text(json.dumps(environment))
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                code = review_main([
+                    "status", "--state-dir", str(state_dir), "--index", str(index_path),
+                    "--environment", str(environment_path),
+                ])
+            result = json.loads(stdout.getvalue())
+        self.assertEqual(0, code)
+        self.assertTrue(result["review_required"])
+        self.assertIsNone(result["existing_review"])
+
     def test_plausible_submit_creates_clearance_and_status_reuses_review(self):
         flowgraph = FlowgraphIrRecorder().record(
             flowgraph_document(), BLOCK_INDEX, ENVIRONMENT

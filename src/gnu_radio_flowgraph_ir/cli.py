@@ -51,11 +51,20 @@ def main(argv: list[str] | None = None) -> int:
         environment = _read_object(args.environment)
         lineage = document.get("lineage")
         current_flowgraph = _read_object(output) if output.exists() else None
+        snapshot_rebase = False
+        if current_flowgraph is not None:
+            snapshot_rebase = (
+                current_flowgraph["provenance"]["environment_snapshot_id"]
+                != environment["snapshot_id"]
+                or current_flowgraph["provenance"]["block_snapshot_id"]
+                != index["snapshot_id"]
+            )
         if (
             current_flowgraph is not None
             and lineage is None
             and FlowgraphIrRecorder.content_id(document, "flowgraph-ir")
             != current_flowgraph.get("artifact", {}).get("ir_id")
+            and not snapshot_rebase
         ):
             raise ValueError(
                 "replacing the current flowgraph requires lineage to its parent and review"

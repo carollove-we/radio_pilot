@@ -75,6 +75,15 @@ OpenCode 自定义工具名由 `.opencode/tools/<文件名>.ts` 和导出的变�
 不能混入核心。`FlowgraphReferenceValidator` 再验证拼合后的仿真图。此机制防止“修好
 仿真 GRC 却没有修好原 IR”。
 
+第一次 Reviewer 的 OpenCode 工具在 `status/context/submit/get/resolve` 前刷新本机环境
+快照，审查上下文提供完整 IR、Block 目录和 `hardware_review_issues`。Block ID 不在目录中
+会在 IR 录入时被拒；硬件 Block 虽存在但本机没有兼容设备、`hardware_binding.devices`
+中的 `device_id` 不在扫描结果中，或绑定属性与扫描记录不同，则 `plausible` 和薄
+Clearance 的程序门禁均不接受。当前严格策略也不允许未绑定的硬件图进入 DSP 仿真。
+快照变化使旧 IR 失效，Planner 必须重提；旧版在相同快照下得到的、但违反本门禁的
+`plausible` 报告不再复用。此门禁证明扫描事实与 IR 的绑定一致，仍不证明设备运行稳定、
+驱动能力或射频安全。
+
 `simulation_plan.fixtures` 至少包含一个生成信号，且与每个输入资产一一匹配；输入
 只能写作 `fixture://<asset_id>`。提交时工具生成实际文件、复算哈希，并检查所有进入
 DSP 核心的适配器路径均可从生成输入到达。已有文件（即使在原 IR 声明且 SHA-256

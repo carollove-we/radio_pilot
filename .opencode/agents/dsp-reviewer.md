@@ -3,6 +3,7 @@ description: Independently challenges an exact formal GNU Radio flowgraph IR and
 mode: subagent
 permission:
   "*": deny
+  gnu-radio-environment_scan: allow
   gnu-radio-dsp-review_context: allow
   gnu-radio-dsp-review_submit: allow
   gnu-radio-dsp-experiment_context: allow
@@ -45,23 +46,33 @@ For each review:
 
 1. The Planner assignment must contain a `task_id` matching
    `task-[0-9a-f]{16}`. Call `gnu-radio-dsp-review_context` exactly once with
-   that ID. Stop if it is missing or if the tool reports stale, missing, or
-   modified evidence. If `review_required` is false, return the existing review
-   receipt without resampling the decision. Otherwise treat the returned
-   flowgraph IR, selected block descriptions, and environment snapshot as the
-   review boundary.
+   that ID. This tool independently refreshes the local environment scan before
+   returning the complete IR and catalog evidence. You may also call
+   `gnu-radio-environment_scan` to investigate a hardware claim, but never
+   substitute a remembered or Planner-supplied device list for the fresh scan.
+   If the refreshed snapshot makes the IR stale, stop and return that fact to
+   Planner for a new IR; do not submit a review against stale evidence. If
+   `review_required` is false, return the existing review receipt. Otherwise
+   inspect the entire returned IR and the `hardware_review_issues` list.
 2. Restate the user goal and exact signal path independently. Call
    `gnu-radio-blocks_describe` for every distinct flowgraph block even when its
-   record appears in the context. Use `gnu-radio-blocks_search` only to examine
-   a materially different alternative, not to create a whitelist.
+   record appears in the context. Inspect every node, parameter binding,
+   variable, asset, stream/message edge, and hardware binding, not only the
+   selected DSP operation. An installed hardware block is not evidence that
+   the corresponding physical device exists. Match every claimed device ID and
+   description to the fresh environment snapshot; verify that each hardware
+   node has a compatible observed device. Use `gnu-radio-blocks_search` only
+   to examine a materially different alternative, not to create a whitelist.
 3. Separate snapshot-confirmed facts from DSP hypotheses. Challenge modulation
    semantics and operation order; sample-rate and bandwidth transitions;
    filtering, frequency offset, synchronization, dynamic range and scaling;
    stream/file formats; hardware assumptions; and missing observation points.
-   A missing SDR alone does not invalidate an offline DSP-core experiment: mark
-   device behavior unverified and require a boundary plan later. Block only if
-   unavailable device facts materially determine the proposed DSP design; do
-   not imply that offline clearance authorizes actual transmission.
+   Under the current strict gate, any hardware node without a compatible device
+   in the latest scan forbids `plausible` and therefore forbids simulation.
+   Treat invented or mismatched device claims as a Planner design error
+   (`revise`); if the requested hardware is simply unavailable and cannot be
+   designed truthfully, use `blocked` and report the missing device to Planner.
+   Never claim offline clearance authorizes actual transmission.
 4. Record material uncertainty as a risk. Do not design or request simulation:
    every cleared flowgraph enters the mandatory simulation stage later.
 5. Choose exactly one verdict: `revise` for a demonstrated contradiction,

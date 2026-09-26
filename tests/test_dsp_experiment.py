@@ -200,7 +200,7 @@ class DspExperimentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fixture missing or modified"):
                 workflow.context()
 
-    def test_hardware_only_original_can_generate_headless_core_experiment(self):
+    def test_detected_hardware_original_can_generate_headless_core_experiment(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             state = root / "task-aaaaaaaaaaaaaaaa"
@@ -219,19 +219,26 @@ class DspExperimentTests(unittest.TestCase):
                  "inputs": [{"id": "0", "domain": "stream", "dtype": "float"}],
                  "outputs": [], "semantics": {"hardware_related": True}},
             ]
+            environment = copy.deepcopy(ENVIRONMENT)
+            environment["devices"] = [{
+                "device_id": "device-uhd-test", "kind": "sdr", "driver": "uhd",
+                "capabilities": ["rx", "tx"],
+            }]
             original = flowgraph_document()
-            original["hardware_binding"] = {"required": True, "devices": []}
+            original["hardware_binding"] = {
+                "required": True, "devices": [{"device_id": "device-uhd-test"}],
+            }
             original["assets"] = []
             original["variables"] = []
             original["nodes"][0].update({"block_id": "uhd_usrp_source", "parameters": {}})
             original["nodes"][2].update({"block_id": "uhd_usrp_sink", "parameters": {}})
-            ir = FlowgraphIrRecorder().record(original, index, ENVIRONMENT)
+            ir = FlowgraphIrRecorder().record(original, index, environment)
             draft = review_document(ir["artifact"]["ir_id"])
             draft["verdict"] = "plausible"
-            review = DspReviewRecorder().record(draft, ir, index, ENVIRONMENT)
-            clearance = ReviewerClearanceRecorder().record(ir, review, index, ENVIRONMENT)
+            review = DspReviewRecorder().record(draft, ir, index, environment)
+            clearance = ReviewerClearanceRecorder().record(ir, review, index, environment)
             for path, value in (
-                (root / "index.json", index), (root / "environment.json", ENVIRONMENT),
+                (root / "index.json", index), (root / "environment.json", environment),
                 (state / "flowgraphs" / f"{ir['artifact']['ir_id']}.json", ir),
                 (state / "reviews" / f"{review['artifact']['review_id']}.json", review),
                 (state / "reviewer-clearance.json", clearance),

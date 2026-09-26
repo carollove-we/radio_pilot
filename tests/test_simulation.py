@@ -59,19 +59,26 @@ def _fixture(root: Path, output_path: str | None = None,
     })
     document = flowgraph_document()
     document["hardware_binding"]["required"] = hardware_required
+    environment = copy.deepcopy(ENVIRONMENT)
+    if hardware_required:
+        environment["devices"] = [{
+            "device_id": "device-uhd-test", "kind": "sdr", "driver": "uhd",
+            "capabilities": ["rx", "tx"],
+        }]
+        document["hardware_binding"]["devices"] = [{"device_id": "device-uhd-test"}]
     document["assets"][0]["path"] = str(source)
     document["assets"][1]["path"] = output_path or f"/tmp/{task_id}-tone.wav"
     document["nodes"][0]["parameters"]["repeat"] = {
         "kind": "catalog_symbol", "value": "False",
     }
-    ir = FlowgraphIrRecorder().record(document, index, ENVIRONMENT)
+    ir = FlowgraphIrRecorder().record(document, index, environment)
     review_draft = review_document(ir["artifact"]["ir_id"])
     review_draft["verdict"] = "plausible"
-    review = DspReviewRecorder().record(review_draft, ir, index, ENVIRONMENT)
-    clearance = ReviewerClearanceRecorder().record(ir, review, index, ENVIRONMENT)
+    review = DspReviewRecorder().record(review_draft, ir, index, environment)
+    clearance = ReviewerClearanceRecorder().record(ir, review, index, environment)
     for path, value in (
         (root / "index.json", index),
-        (root / "environment.json", ENVIRONMENT),
+        (root / "environment.json", environment),
         (state / "flowgraphs" / f"{ir['artifact']['ir_id']}.json", ir),
         (state / "reviews" / f"{review['artifact']['review_id']}.json", review),
         (state / "reviewer-clearance.json", clearance),

@@ -30,8 +30,12 @@ graph is DSP-correct, compilable, runnable, or safe. Do not operate hardware.
 
 For each request:
 
-1. Use `gnu-radio-environment_scan` once before planning. Treat only returned
-   devices as present; a successfully installed driver is not a device.
+1. Use `gnu-radio-environment_scan` before planning. Treat only returned
+   devices as present; a successfully installed driver or Block is not a
+   device. A hardware node must be bound to a compatible scanned `device_id`;
+   do not emit an unbound hardware graph as though it were eligible for offline
+   simulation. If a device required by the user's task is absent, report the
+   missing prerequisite rather than inventing it.
 2. Use `gnu-radio-blocks_search` before naming block IDs. Start with the user's
    DSP intent, then add stream/message and input/output dtype filters when known.
 3. Use `gnu-radio-blocks_describe` for every block included in the flowgraph IR
@@ -64,7 +68,10 @@ For each request:
    `dsp-reviewer` subagent through the task tool, passing the exact `task_id`,
    flowgraph path, and IR ID. Tell it to supply that `task_id` to both
    `gnu-radio-dsp-review_context` and `gnu-radio-dsp-review_submit`. Do not
-   provide hidden reasoning or review your own flowgraph.
+   provide hidden reasoning or review your own flowgraph. Review tools refresh
+   the environment scan. If the snapshot changed and makes the IR stale,
+   rescan, recheck the catalog, and emit a complete replacement IR against the
+   new snapshot; do not reuse the old review or clearance.
 11. After the task finishes, call `gnu-radio-dsp-review_get`; its artifact, not
     task prose, is authoritative. If the verdict is `revise` and current user
     facts and catalog evidence let you address the findings, redesign and emit a
@@ -75,10 +82,14 @@ For each request:
     `lineage.source_failure` with `kind` = `experiment_review`,
     `dsp_simulation`, or `original_compile` and its verified artifact ID.
     The recorder checks that report; do not cite a task's prose. The recorder
-    rejects a lineage-only revision.
+    rejects a lineage-only revision. If Reviewer finds a fabricated or
+    unavailable hardware binding, do not substitute a fictional device or a
+    file source while claiming to fulfill a requested real-hardware task.
 12. Do not set a loop count. A repeated flowgraph and evidence state reuses its
-    existing review. For `blocked`, stop without returning a final IR and request
-    only the missing fact that cannot be obtained from the available tools.
+    existing review. For `blocked`, stop without returning a final IR and report
+    the missing prerequisite. If the latest scan found no required device,
+    say that the user must connect a compatible device or change the task;
+    do not ask for a device name as though that could make it present.
 13. End the original-IR review loop only when `gnu-radio-dsp-review_get` returns
     `plausible` and a clearance. Resolve the exact original IR with
     `gnu-radio-dsp-review_resolve`. **Do not generate or compile its GRC yet.**

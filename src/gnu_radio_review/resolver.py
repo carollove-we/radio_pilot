@@ -13,6 +13,7 @@ from gnu_radio_flowgraph_ir import FlowgraphIrRecorder, FlowgraphReferenceValida
 
 from .clearance import ReviewerClearanceRecorder
 from .context import ReviewContextBuilder
+from .hardware import hardware_review_issues
 
 
 class ReviewerClearanceResolver:
@@ -107,6 +108,11 @@ class ReviewerClearanceResolver:
             raise ValueError("resolved review provenance does not match clearance")
         if review.get("verdict") != "plausible":
             raise ValueError("resolved review is not plausible")
+        issues = hardware_review_issues(flowgraph, block_index, environment)
+        if issues:
+            raise ValueError(
+                f"resolved hardware binding is not supported by environment: {issues}"
+            )
         for field in ("contradictions", "questions"):
             if review.get(field) != []:
                 raise ValueError(f"resolved review has non-empty {field}")

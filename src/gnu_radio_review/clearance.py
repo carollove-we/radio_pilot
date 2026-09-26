@@ -9,6 +9,7 @@ from typing import Any, Callable
 from gnu_radio_artifact_schema import CLEARANCE_SCHEMA_VERSION, validate_clearance_artifact
 
 from .context import ReviewContextBuilder
+from .hardware import hardware_review_issues
 
 
 class ReviewerClearanceRecorder:
@@ -39,6 +40,9 @@ class ReviewerClearanceRecorder:
             raise ValueError("review state does not match the current flowgraph evidence")
         if review.get("verdict") != "plausible":
             raise ValueError("only a plausible review can clear a flowgraph for simulation")
+        issues = hardware_review_issues(flowgraph_ir, block_index, environment)
+        if issues:
+            raise ValueError(f"hardware review prevents simulation clearance: {issues}")
         for field in ("contradictions", "questions"):
             if review.get(field) != []:
                 raise ValueError(f"review clearance requires an empty {field} array")

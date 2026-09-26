@@ -345,6 +345,46 @@ class FlowgraphIrRecorderTests(unittest.TestCase):
 
 
 class FlowgraphIrCliTests(unittest.TestCase):
+    def test_ir_can_rebase_after_environment_changes_even_if_old_review_exists(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state_dir = root / "runs" / "task-test"
+            index_path = root / "index.json"
+            environment_path = root / "environment.json"
+            index_path.write_text(json.dumps(BLOCK_INDEX), encoding="utf-8")
+            environment_path.write_text(json.dumps(ENVIRONMENT), encoding="utf-8")
+            common = [
+                "--state-dir", str(state_dir), "--index", str(index_path),
+                "--environment", str(environment_path),
+            ]
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                first_code = flowgraph_main([
+                    "--document", json.dumps(flowgraph_document()), *common,
+                ])
+            changed_environment = {**ENVIRONMENT, "snapshot_id": "environment-new"}
+            environment_path.write_text(json.dumps(changed_environment), encoding="utf-8")
+            rebased = flowgraph_document()
+            rebased["provenance"]["environment_snapshot_id"] = "environment-new"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rebase_code = flowgraph_main(["--document", json.dumps(rebased), *common])
+            current = json.loads((state_dir / "flowgraph-ir.json").read_text())
+            (state_dir / "dsp-review.json").write_text(json.dumps(source_review(current)))
+            newest_environment = {**ENVIRONMENT, "snapshot_id": "environment-newer"}
+            environment_path.write_text(json.dumps(newest_environment), encoding="utf-8")
+            replacement = flowgraph_document()
+            replacement["provenance"]["environment_snapshot_id"] = "environment-newer"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                second_rebase_code = flowgraph_main([
+                    "--document", json.dumps(replacement), *common,
+                ])
+            latest = json.loads((state_dir / "flowgraph-ir.json").read_text())
+
+        self.assertEqual(0, first_code)
+        self.assertEqual(0, rebase_code)
+        self.assertEqual("environment-new", current["provenance"]["environment_snapshot_id"])
+        self.assertEqual(0, second_rebase_code)
+        self.assertEqual("environment-newer", latest["provenance"]["environment_snapshot_id"])
+
     def test_state_directory_derives_current_and_history_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

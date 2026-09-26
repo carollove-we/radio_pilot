@@ -20,6 +20,16 @@ Planner 发起第二次 Reviewer 并核对持久化结论，再调用 Analyst �
 要求修订，Planner 把具体 findings 交给 Analyst，后者提交新实验再返回等待新审查。
 这一等待是非终态，不写 `dsp-analysis/v1` 失败报告，也不绕过 Reviewer 门禁。
 
+第一次 Reviewer 的工具入口会重新扫描本机环境，再审查完整 IR。审查上下文列出硬件
+绑定与最新设备快照的差异：安装了 UHD/Soapy 等 Block 不代表存在对应 SDR；凡
+声明需要硬件的 IR 必须绑定扫描确认的设备，每个已识别的硬件节点还须有兼容绑定。
+若设备未出现、绑定 ID 虚构或描述与
+快照不符，`plausible` 和仿真 Clearance 的确定性门禁均拒绝放行。虚构绑定退回
+Planner 修订；任务确实依赖但本机缺少设备时报告 `blocked`。这是当前严格策略：
+不再允许未绑定硬件图仅为了离线 DSP 实验而进入仿真。环境在 Planner 和 Reviewer
+之间变化时，旧 IR 快照与旧审查失效，Planner 必须以新快照重提完整 IR；快照重基
+不要求引用已失效的旧审查，但旧产物仍保存在历史目录。
+
 ## 核心抽取的可证明部分
 
 Analyst 在 `core_node_ids` 中选择原 IR 节点。程序按获批历史精确复制这些节点的

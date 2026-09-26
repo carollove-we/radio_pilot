@@ -41,6 +41,21 @@ def review_document(flowgraph_ir_id: str) -> dict:
     }
 
 
+def hardware_flowgraph(bindings: list[dict], devices: list[dict]):
+    index = copy.deepcopy(BLOCK_INDEX)
+    index["blocks"].append({
+        "id": "uhd_usrp_source", "parameters": [], "inputs": [],
+        "outputs": [{"id": "0", "domain": "stream", "dtype": "complex"}],
+        "semantics": {"hardware_related": True},
+    })
+    environment = copy.deepcopy(ENVIRONMENT)
+    environment["devices"] = devices
+    original = flowgraph_document()
+    original["nodes"][0].update({"block_id": "uhd_usrp_source", "parameters": {}})
+    original["hardware_binding"] = {"required": True, "devices": bindings}
+    return FlowgraphIrRecorder().record(original, index, environment), index, environment
+
+
 class ReviewContextBuilderTests(unittest.TestCase):
     def setUp(self):
         self.flowgraph = FlowgraphIrRecorder(
@@ -81,6 +96,93 @@ class DspReviewRecorderTests(unittest.TestCase):
         self.recorder = DspReviewRecorder(
             clock=lambda: datetime(2026, 9, 21, tzinfo=timezone.utc)
         )
+
+    def test_fresh_context_identifies_unbound_hardware_and_prevents_plausible(self):
+        ir, index, environment = hardware_flowgraph([], [])
+        issues = ReviewContextBuilder().build(ir, index, environment)["hardware_review_issues"]
+        self.assertIn("HARDWARE_UNBOUND", {item["code"] for item in issues})
+        report = review_document(ir["artifact"]["ir_id"])
+        report["verdict"] = "plausible"
+        with self.assertRaisesRegex(ValueError, "HARDWARE_UNBOUND"):
+            self.recorder.record(report, ir, index, environment)
+        report["verdict"] = "blocked"
+        self.assertEqual("blocked", self.recorder.record(report, ir, index, environment)["verdict"])
+
+        requirement_only = flowgraph_document()
+        requirement_only["hardware_binding"]["required"] = True
+        ir = FlowgraphIrRecorder().record(requirement_only, BLOCK_INDEX, ENVIRONMENT)
+        report = review_document(ir["artifact"]["ir_id"])
+        report["verdict"] = "plausible"
+        with self.assertRaisesRegex(ValueError, "HARDWARE_UNBOUND"):
+            self.recorder.record(report, ir, BLOCK_INDEX, ENVIRONMENT)
+
+    def test_fabricated_or_incompatible_device_cannot_clear_hardware_ir(self):
+        observed = [{"device_id": "device-uhd-test", "kind": "sdr", "driver": "uhd"}]
+        for binding, expected_code in (
+            ({"device_id": "device-invented"}, "DEVICE_NOT_IN_LATEST_SCAN"),
+            ({"device_id": "device-uhd-test", "driver": "soapy"},
+             "DEVICE_CLAIM_DIFFERS_FROM_SCAN"),
+        ):
+            with self.subTest(binding=binding):
+                ir, index, environment = hardware_flowgraph([binding], observed)
+                report = review_document(ir["artifact"]["ir_id"])
+                report["verdict"] = "plausible"
+                with self.assertRaisesRegex(ValueError, expected_code):
+                    self.recorder.record(report, ir, index, environment)
+
+        ir, index, environment = hardware_flowgraph(
+            [{"device_id": "device-uhd-test"}],
+            [{"device_id": "device-uhd-test", "kind": "sdr", "driver": "soapy"}],
+        )
+        report = review_document(ir["artifact"]["ir_id"])
+        report["verdict"] = "plausible"
+        with self.assertRaisesRegex(ValueError, "NO_MATCHING_SCANNED_DEVICE_FOR_BLOCK"):
+            self.recorder.record(report, ir, index, environment)
+
+    def test_observed_compatible_device_can_clear_hardware_ir(self):
+        ir, index, environment = hardware_flowgraph(
+            [{"device_id": "device-uhd-test"}],
+            [{"device_id": "device-uhd-test", "kind": "sdr", "driver": "uhd"}],
+        )
+        self.assertEqual([], ReviewContextBuilder().build(
+            ir, index, environment)["hardware_review_issues"])
+        report = review_document(ir["artifact"]["ir_id"])
+        report["verdict"] = "plausible"
+        review = self.recorder.record(report, ir, index, environment)
+        clearance = ReviewerClearanceRecorder().record(ir, review, index, environment)
+        self.assertEqual("reviewer_cleared_for_simulation", clearance["clearance"]["status"])
+
+    def test_old_plausible_clearance_cannot_resolve_unbound_hardware(self):
+        ir, index, environment = hardware_flowgraph([], [])
+        context = ReviewContextBuilder().build(ir, index, environment)
+        review = review_document(ir["artifact"]["ir_id"])
+        review["verdict"] = "plausible"
+        review["review_state_id"] = context["review_state_id"]
+        review["artifact"] = {
+            "review_id": ReviewerClearanceRecorder._review_id(review),
+            "status": "advisory_unvalidated",
+        }
+        clearance = {
+            "schema_version": "reviewer-clearance/v1",
+            "flowgraph_ir_id": ir["artifact"]["ir_id"],
+            "review_id": review["artifact"]["review_id"],
+            "review_state_id": context["review_state_id"],
+            "provenance": copy.deepcopy(ir["provenance"]),
+            "clearance": {
+                "status": "reviewer_cleared_for_simulation",
+                "statement": "Historical clearance before the strict hardware gate.",
+            },
+            "artifact": {
+                "recorded_at": "2026-09-21T00:00:00Z",
+                "status": "reviewer_cleared_for_simulation",
+                "checked": [], "not_checked": [],
+            },
+        }
+        clearance["artifact"]["clearance_id"] = ReviewerClearanceRecorder.content_id(
+            clearance
+        )
+        with self.assertRaisesRegex(ValueError, "resolved hardware binding"):
+            ReviewerClearanceResolver().resolve(clearance, ir, review, index, environment)
 
     def test_records_advisory_report_without_modifying_flowgraph(self):
         original = copy.deepcopy(self.flowgraph)
