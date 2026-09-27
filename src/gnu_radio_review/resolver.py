@@ -10,10 +10,12 @@ from gnu_radio_artifact_schema import (
     validate_review_draft,
 )
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder, FlowgraphReferenceValidator
+from gnu_radio_flowgraph_ir.current import read_active_ir, require_current_ir
 
 from .clearance import ReviewerClearanceRecorder
 from .context import ReviewContextBuilder
 from .hardware import hardware_review_issues
+from .task_spec import TaskSpecStore
 
 
 class ReviewerClearanceResolver:
@@ -28,6 +30,17 @@ class ReviewerClearanceResolver:
         environment: dict[str, Any],
     ) -> dict[str, Any]:
         validate_clearance_artifact(clearance)
+        state_dir = flowgraph_history_dir.parent
+        if review_history_dir.parent != state_dir:
+            raise ValueError("flowgraph and review history must belong to the same task")
+        task_spec = TaskSpecStore().load(state_dir)
+        active_ir = require_current_ir(state_dir, clearance["flowgraph_ir_id"])
+        if active_ir is None:
+            raise ValueError("clearance resolution requires an active IR generation")
+        if clearance.get("task_spec_id") != task_spec["task_spec_id"]:
+            raise ValueError("clearance TaskSpec is not the current user request")
+        if clearance.get("active_ir_epoch") != active_ir["epoch"]:
+            raise ValueError("clearance active IR epoch is stale")
         flowgraph_ir_id = clearance["flowgraph_ir_id"]
         review_id = clearance["review_id"]
         flowgraph = self._read(
@@ -38,7 +51,10 @@ class ReviewerClearanceResolver:
             review_history_dir / f"{review_id}.json",
             "review history",
         )
-        return self.resolve(clearance, flowgraph, review, block_index, environment)
+        return self.resolve(
+            clearance, flowgraph, review, block_index, environment,
+            task_spec, active_ir,
+        )
 
     def resolve(
         self,
@@ -47,6 +63,8 @@ class ReviewerClearanceResolver:
         review: dict[str, Any],
         block_index: dict[str, Any],
         environment: dict[str, Any],
+        task_spec: dict[str, Any] | None = None,
+        active_ir: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         validate_clearance_artifact(clearance)
         clearance_artifact = clearance.get("artifact")
@@ -84,19 +102,25 @@ class ReviewerClearanceResolver:
         review_draft.pop("review_state_id", None)
         validate_review_draft(review_draft)
 
-        context = ReviewContextBuilder().build(flowgraph, block_index, environment)
+        context = ReviewContextBuilder().build(
+            flowgraph, block_index, environment, task_spec, active_ir,
+        )
         provenance = clearance["provenance"]
         expected = {
             "flowgraph_ir_id": context["flowgraph_ir_id"],
             "review_state_id": context["review_state_id"],
             "block_snapshot_id": context["block_snapshot_id"],
             "environment_snapshot_id": context["environment_snapshot_id"],
+            "task_spec_id": context["task_spec_id"],
+            "active_ir_epoch": context["active_ir_epoch"],
         }
         actual = {
             "flowgraph_ir_id": clearance["flowgraph_ir_id"],
             "review_state_id": clearance["review_state_id"],
             "block_snapshot_id": provenance["block_snapshot_id"],
             "environment_snapshot_id": provenance["environment_snapshot_id"],
+            "task_spec_id": clearance.get("task_spec_id"),
+            "active_ir_epoch": clearance.get("active_ir_epoch"),
         }
         if actual != expected:
             raise ValueError("clearance evidence state does not match resolved artifacts")
@@ -104,6 +128,11 @@ class ReviewerClearanceResolver:
             raise ValueError("resolved review does not belong to the cleared flowgraph")
         if review.get("review_state_id") != clearance["review_state_id"]:
             raise ValueError("resolved review state does not match clearance")
+        if context["task_spec_id"] is not None:
+            if review.get("task_spec_id") != context["task_spec_id"]:
+                raise ValueError("resolved review TaskSpec does not match current request")
+            if review.get("active_ir_epoch") != context["active_ir_epoch"]:
+                raise ValueError("resolved review active IR epoch is stale")
         if review.get("provenance") != provenance:
             raise ValueError("resolved review provenance does not match clearance")
         if review.get("verdict") != "plausible":

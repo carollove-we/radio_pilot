@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+from gnu_radio_flowgraph_ir.current import task_state_lock
+
 from .runner import SimulationRunner
 
 
@@ -18,10 +20,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=int, default=30)
     args = parser.parse_args(argv)
     try:
-        runner = SimulationRunner(
-            args.state_dir, args.task_id, args.index, args.environment, args.timeout
-        )
-        report = runner.run() if args.action == "run" else runner.get()
+        with task_state_lock(args.state_dir):
+            runner = SimulationRunner(
+                args.state_dir, args.task_id, args.index, args.environment, args.timeout
+            )
+            report = runner.run() if args.action == "run" else runner.get()
         json.dump(report, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return 0

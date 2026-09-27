@@ -1,7 +1,8 @@
 # GNU Radio Open Agent Experiment
 
-本分支的主工作流从自然语言目标出发，让 Planner 编写完整 `flowgraph-ir/v1`，先由
-Reviewer 审查原设计，再让 Analyst 从获批 IR **原样投影 DSP 核心**，另行设计确定性输入、
+本分支的主工作流先将 OpenCode 主会话中实际收到的用户消息记录为任务级 `TaskSpec`；
+Planner 编写完整 `flowgraph-ir/v1`，Reviewer 用独立于 Planner `intent` 的任务目标审查原设计，
+再让 Analyst 从获批 IR **原样投影 DSP 核心**，另行设计确定性输入、
 输出采集与运行前解析预测。Reviewer 第二次审查核心边界和实验；只有获批后才生成并编译
 仿真 GRC、运行比较。仿真通过后才生成和编译**原** IR，交付完整 `.grc` 与 `.py`。
 
@@ -48,6 +49,8 @@ make environment-scan
 OpenCode 主会话映射到 `.cache/gnu-radio-agent/runs/task-<hash>/`。关键产物是：
 
 ```text
+task-spec.json                       宿主记录的当前用户任务目标与内容 ID
+active-ir.json                       当前原 IR ID 与任务内版本
 flowgraph-ir.json                     Planner 当前 IR
 dsp-review.json                       原设计 Review
 reviewer-clearance.json               原设计薄许可
@@ -69,7 +72,8 @@ compilations/<original-ir-id>/<compile-id>/  原 IR 的 Python 与编译证据
 
 `.cache/` 不进入 Git。Agent 提交的文档由 `src/gnu_radio_artifact_schema/schemas/`
 约束；物化核心与仿真图会被重新从获批原 IR 和实验计划计算并核对，不能以可变指针冒充
-已许可内容。完整工具、调用关系和格式见
+已许可内容。原 IR 更新时旧的当前审批与实验指针失效；仿真阶段须指定预期的原 IR、
+实验和第二次审批 ID。完整工具、调用关系和格式见
 [`docs/interfaces-and-artifacts.md`](docs/interfaces-and-artifacts.md)，组件边界和失败路由见
 [`docs/block-search-agent.md`](docs/block-search-agent.md)，路线见
 [`gnu-radio-agent-technical-roadmap.md`](gnu-radio-agent-technical-roadmap.md)。
@@ -102,3 +106,5 @@ Planner，由 Planner 启动第二次独立 Reviewer；获批后 Planner 再次�
 [`docs/2026-09-25-generated-iq-e2e-report.md`](docs/2026-09-25-generated-iq-e2e-report.md)。
 清理旧任务缓存后，硬件缺失负例和新一轮 IQ→WAV 全流程验证记录在
 [`docs/2026-09-26-hardware-gate-and-iq-wav-e2e.md`](docs/2026-09-26-hardware-gate-and-iq-wav-e2e.md)。
+TaskSpec、当前 IR 版本门禁及 78 项无跳过回归和 DeepSeek 真实多 Agent 验证记录在
+[`docs/2026-09-27-trust-gates-regression.md`](docs/2026-09-27-trust-gates-regression.md)。

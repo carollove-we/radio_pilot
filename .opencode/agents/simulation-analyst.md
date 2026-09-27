@@ -58,11 +58,18 @@ clearance. Do not edit the original IR, GRC, or hardware and do not run shell.
    and return `awaiting_independent_review` again. If it says
    `revise_planner`, report exact findings for a new original IR; if `blocked`,
    report missing external facts. Do not compile without an `approved` review.
+   Retain `original_ir.artifact.ir_id`, `experiment.artifact.experiment_id`,
+   and `review.review_id` exactly as returned by the current context. Never
+   infer these identifiers from old task prose.
 5. On approved review call `gnu-radio-dsp-experiment_generate`, then
    `gnu-radio-dsp-experiment_compile`, then `gnu-radio-dsp-experiment_run` only
    if compilation succeeds. An environment/compiler failure without evidence
    of an original-IR defect is `blocked`; an adapter failure is yours to fix and
-   re-review. No DSP execution is a substitute for real SDR hardware testing.
+   re-review. Pass the current `expected_ir_id`, `expected_experiment_id`, and
+   `expected_review_id` to **each** generate, compile, run, and finalize call.
+   A stale-ID rejection means the task changed; stop rather than guessing new
+   IDs or treating it as a DSP failure. No DSP execution is a substitute for
+   real SDR hardware testing.
 6. If the simulation reports `prediction_mismatch`, first check your own
    derivation, test vector, boundary mapping, tolerance, units, and measurement.
    Correct an Analyst-owned flaw through a new experiment and review. Send a

@@ -15,6 +15,8 @@ from gnu_radio_review import (
     ReviewerClearanceRecorder,
     ReviewerClearanceResolver,
 )
+from gnu_radio_review.task_spec import TaskSpecStore
+from gnu_radio_flowgraph_ir.current import write_pointer
 
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 
@@ -252,15 +254,38 @@ class DspReviewRecorderTests(unittest.TestCase):
         self.assertIn("simulation_metrics", clearance["artifact"]["not_checked"])
 
     def test_clearance_resolves_exact_ir_from_immutable_history(self):
-        report = review_document(self.flowgraph["artifact"]["ir_id"])
-        report["verdict"] = "plausible"
-        review = self.recorder.record(report, self.flowgraph, BLOCK_INDEX, ENVIRONMENT)
-        clearance = ReviewerClearanceRecorder().record(
-            self.flowgraph, review, BLOCK_INDEX, ENVIRONMENT
-        )
-
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            source_session_id = "review-history-test"
+            root = Path(directory) / TaskSpecStore.task_id_for_session(source_session_id)
+            root.mkdir()
+            (root / "flowgraph-ir.json").write_text(
+                json.dumps(self.flowgraph), encoding="utf-8",
+            )
+            spec = TaskSpecStore().record(root, source_session_id, [
+                {"message_id": "msg-user-1", "text": "Convert IQ to WAV"},
+            ])
+            active = {
+                "schema_version": "active-ir/v1",
+                "flowgraph_ir_id": self.flowgraph["artifact"]["ir_id"],
+                "epoch": 1,
+            }
+            write_pointer(root / "active-ir.json", active)
+            context = ReviewContextBuilder().build(
+                self.flowgraph, BLOCK_INDEX, ENVIRONMENT, spec, active,
+            )
+            report = review_document(self.flowgraph["artifact"]["ir_id"])
+            report.update({
+                "verdict": "plausible",
+                "task_spec_id": context["task_spec_id"],
+                "active_ir_epoch": context["active_ir_epoch"],
+                "review_state_id": context["review_state_id"],
+            })
+            review = self.recorder.record(
+                report, self.flowgraph, BLOCK_INDEX, ENVIRONMENT, spec, active,
+            )
+            clearance = ReviewerClearanceRecorder().record(
+                self.flowgraph, review, BLOCK_INDEX, ENVIRONMENT, spec, active,
+            )
             flowgraphs = root / "flowgraphs"
             reviews = root / "reviews"
             flowgraphs.mkdir()
@@ -334,6 +359,46 @@ class ReviewArtifactStoreTests(unittest.TestCase):
         self.assertIsNotNone(found)
         self.assertEqual(review["artifact"]["review_id"], found[0]["artifact"]["review_id"])
         self.assertEqual("dsp-review.json", found[1].name)
+
+
+class TaskSpecStoreTests(unittest.TestCase):
+    def test_repeated_capture_is_stable_and_history_cannot_shrink(self):
+        source_session_id = "task-spec-stability"
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / TaskSpecStore.task_id_for_session(source_session_id)
+            messages = [{
+                "message_id": "msg-user-1",
+                "text": "Generate a known signal and analyze it",
+                "attachments": [{
+                    "kind": "file", "filename": "reference.pdf", "mime": "application/pdf",
+                    "descriptor_sha256": "a" * 64,
+                }],
+            }]
+            store = TaskSpecStore()
+            first = store.record(state, source_session_id, messages)
+            second = store.record(state, source_session_id, messages)
+            self.assertEqual(first["task_spec_id"], second["task_spec_id"])
+            self.assertIn("reference.pdf", store.request_text(first))
+            store.record(state, source_session_id, [
+                *messages, {"message_id": "msg-user-2", "text": "Use WAV output"},
+            ])
+            with self.assertRaisesRegex(ValueError, "truncated"):
+                store.record(state, source_session_id, messages)
+
+    def test_current_task_spec_must_match_content_addressed_history(self):
+        source_session_id = "task-spec-tamper"
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / TaskSpecStore.task_id_for_session(source_session_id)
+            store = TaskSpecStore()
+            store.record(state, source_session_id, [
+                {"message_id": "msg-user-1", "text": "Original user goal"},
+            ])
+            current = state / "task-spec.json"
+            modified = json.loads(current.read_text(encoding="utf-8"))
+            modified["messages"][0]["text"] = "Planner's replacement goal"
+            current.write_text(json.dumps(modified), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "does not match its ID"):
+                store.load(state)
 
 
 if __name__ == "__main__":

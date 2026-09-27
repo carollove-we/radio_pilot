@@ -345,6 +345,56 @@ class FlowgraphIrRecorderTests(unittest.TestCase):
 
 
 class FlowgraphIrCliTests(unittest.TestCase):
+    def test_active_ir_generation_invalidates_only_current_downstream_pointers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "runs" / "task-test"
+            index = root / "index.json"
+            environment_path = root / "environment.json"
+            index.write_text(json.dumps(BLOCK_INDEX), encoding="utf-8")
+            environment_path.write_text(json.dumps(ENVIRONMENT), encoding="utf-8")
+            common = ["--state-dir", str(state), "--index", str(index),
+                      "--environment", str(environment_path)]
+
+            def emit(document: dict) -> dict:
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = flowgraph_main(["--document", json.dumps(document), *common])
+                self.assertEqual(0, code, err.getvalue())
+                return json.loads(out.getvalue())
+
+            first = emit(flowgraph_document())
+            self.assertEqual(1, first["active_ir"]["epoch"])
+            pointer_names = ("dsp-review.json", "reviewer-clearance.json",
+                             "dsp-experiment.json", "dsp-experiment-review.json",
+                             "dsp-analysis.json")
+            for name in pointer_names:
+                (state / name).write_text("{}", encoding="utf-8")
+            immutable = state / "flowgraphs" / f"{first['artifact']['ir_id']}.json"
+            before = immutable.read_bytes()
+
+            rebased_environment = {**ENVIRONMENT, "snapshot_id": "environment-rebased"}
+            environment_path.write_text(json.dumps(rebased_environment), encoding="utf-8")
+            rebased_document = flowgraph_document()
+            rebased_document["provenance"]["environment_snapshot_id"] = "environment-rebased"
+            second = emit(rebased_document)
+            self.assertEqual(2, second["active_ir"]["epoch"])
+            self.assertNotEqual(first["artifact"]["ir_id"], second["artifact"]["ir_id"])
+            self.assertEqual(before, immutable.read_bytes())
+            self.assertTrue(all(not (state / name).exists() for name in pointer_names))
+
+            (state / "reviewer-clearance.json").write_text("{}", encoding="utf-8")
+            repeated = emit(rebased_document)
+            self.assertEqual(2, repeated["active_ir"]["epoch"])
+            self.assertTrue((state / "reviewer-clearance.json").exists())
+
+            environment_path.write_text(json.dumps(ENVIRONMENT), encoding="utf-8")
+            restored = emit(flowgraph_document())
+            self.assertEqual(3, restored["active_ir"]["epoch"])
+            self.assertEqual(first["artifact"]["ir_id"], restored["artifact"]["ir_id"])
+            self.assertEqual(before, immutable.read_bytes())
+            self.assertFalse((state / "reviewer-clearance.json").exists())
+
     def test_ir_can_rebase_after_environment_changes_even_if_old_review_exists(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

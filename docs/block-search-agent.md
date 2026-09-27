@@ -4,9 +4,10 @@
 
 | 阶段 | 责任方 | 输入 | 权威产物 / 门禁 |
 |---|---|---|---|
+| 任务目标 | OpenCode 宿主插件 | 主会话中的实际用户消息 | 内容寻址 `TaskSpec`，不由 Planner `intent` 代替 |
 | 事实收集 | Planner | 本机 Block 目录、只读环境探针 | Block / Environment Snapshot |
 | 原设计 | Planner | 用户目标、快照 | 完整 `flowgraph-ir/v1`，不生成 GRC |
-| 原设计审查 | Reviewer | 精确 IR、快照和 Block 描述 | `dsp-review/v1`；`plausible` 才产生薄 Clearance |
+| 原设计审查 | Reviewer | TaskSpec、精确 IR、快照和 Block 描述 | `dsp-review/v1`；`plausible` 才产生薄 Clearance |
 | 核心抽取与实验 | Analyst | 获批原 IR | `dsp-experiment/v1`：节点选择、主动声明生成的已知输入、独立适配器和解析预测 |
 | 实验审查 | Reviewer | 原 IR、原样投影核心、仿真图、预测 | `dsp-experiment-review/v1`；`approved` 才能生成仿真图 |
 | DSP 仿真与归因 | Analyst + 确定性工具 | 第二次审查结果 | 仿真 GRC、编译/运行证据、`dsp-analysis/v1` 自检与交付路由 |
@@ -19,6 +20,10 @@ OpenCode 只允许一层子 Agent，因而 Analyst 冻结实验后将实验 ID �
 Planner 发起第二次 Reviewer 并核对持久化结论，再调用 Analyst 继续。若 Reviewer
 要求修订，Planner 把具体 findings 交给 Analyst，后者提交新实验再返回等待新审查。
 这一等待是非终态，不写 `dsp-analysis/v1` 失败报告，也不绕过 Reviewer 门禁。
+
+当前原 IR 与任务目标都独立于 Planner 的自然语言交接。IR 更换时，旧当前审批与实验
+指针失效；即使再次提交与更早版本内容相同的 IR，也必须按新的任务内版本重新审批。
+执行阶段带入预期原 IR、实验和第二次审批 ID，若状态在交接期间改变则拒绝继续。
 
 第一次 Reviewer 的工具入口会重新扫描本机环境，再审查完整 IR。审查上下文列出硬件
 绑定与最新设备快照的差异：安装了 UHD/Soapy 等 Block 不代表存在对应 SDR；凡
@@ -104,7 +109,9 @@ PYTHONPATH=src /usr/bin/python3 -m gnu_radio_dsp_experiment context \
 ```
 
 `submit` 与 `review` CLI 另需 `--document '<JSON>'`；`generate`、`compile`、
-`compile-get`、`run`、`run-get`、`finalize`、`report`、`analysis-get` 都要求同一任务 ID。OpenCode 工具负责把
+`run`、`finalize` 还须分别带 `--expect-ir-id`、`--expect-experiment-id`、
+`--expect-review-id`，并由工具传入当前上下文给出的精确 ID。`compile-get`、
+`run-get`、`report`、`analysis-get` 均要求同一任务 ID。OpenCode 工具负责把
 主会话 ID 变成 `task-<hash>`，子 Agent 显式沿用该 ID。仿真编译和执行都隔离网络，
 有超时和文件大小限制。主机若不允许 Bubblewrap 建立 namespace，执行会阻塞而非降级
 为不受控直接运行；这类阻塞与流图错误分开报告。

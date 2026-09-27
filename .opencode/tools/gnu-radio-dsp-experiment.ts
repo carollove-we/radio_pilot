@@ -8,10 +8,16 @@ import { zodFromJsonSchema } from "../lib/json-schema"
 import { stateForSession, stateForTaskID, taskIDPattern } from "../lib/task-state"
 
 async function invoke(action: string, worktree: string, taskID: string,
-                      stateDir: string, document?: object): Promise<string> {
+                      stateDir: string, document?: object,
+                      expected?: { irID: string, experimentID: string, reviewID: string }): Promise<string> {
   const args = ["/usr/bin/python3", "-m", "gnu_radio_dsp_experiment", action,
     "--state-dir", stateDir, "--task-id", taskID]
   if (document !== undefined) args.push("--document", JSON.stringify(document))
+  if (expected !== undefined) args.push(
+    "--expect-ir-id", expected.irID,
+    "--expect-experiment-id", expected.experimentID,
+    "--expect-review-id", expected.reviewID,
+  )
   const child = Bun.spawn(args, {
     cwd: worktree,
     env: { ...process.env, PYTHONPATH: path.join(worktree, "src") },
@@ -30,6 +36,17 @@ async function invoke(action: string, worktree: string, taskID: string,
 
 const parentTaskID = tool.schema.string().regex(taskIDPattern)
   .describe("Exact parent task ID supplied by Planner; do not use the child session ID")
+const expectedIDs = {
+  expected_ir_id: tool.schema.string().regex(/^flowgraph-ir-[a-f0-9]{16}$/),
+  expected_experiment_id: tool.schema.string().regex(/^dsp-experiment-[a-f0-9]{16}$/),
+  expected_review_id: tool.schema.string().regex(/^dsp-experiment-review-[a-f0-9]{16}$/),
+}
+
+function expectation(args: { expected_ir_id: string, expected_experiment_id: string,
+                             expected_review_id: string }) {
+  return { irID: args.expected_ir_id, experimentID: args.expected_experiment_id,
+           reviewID: args.expected_review_id }
+}
 
 export const submit = tool({
   description: "Freeze Analyst-selected verbatim DSP nodes/edges from approved IR, task-generated known input fixtures and hashes, simulation adapters, and pre-run numeric predictions. External IQ files are not accepted as simulation inputs. No GRC is generated.",
@@ -69,19 +86,21 @@ export const status = tool({
 
 export const generate = tool({
   description: "After independent approval, generate only the headless DSP simulation GRC, not the original full graph.",
-  args: { task_id: parentTaskID },
+  args: { task_id: parentTaskID, ...expectedIDs },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)
-    return invoke("generate", context.worktree, state.taskID, state.stateDir)
+    return invoke("generate", context.worktree, state.taskID, state.stateDir,
+      undefined, expectation(args))
   },
 })
 
 export const compile = tool({
   description: "Compile approved DSP simulation GRC in network-isolated grcc, retaining Python and diagnostic evidence.",
-  args: { task_id: parentTaskID },
+  args: { task_id: parentTaskID, ...expectedIDs },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)
-    return invoke("compile", context.worktree, state.taskID, state.stateDir)
+    return invoke("compile", context.worktree, state.taskID, state.stateDir,
+      undefined, expectation(args))
   },
 })
 
@@ -96,10 +115,11 @@ export const compile_get = tool({
 
 export const run = tool({
   description: "Run approved compiled DSP experiment with deterministic inputs and compare outputs to frozen Analyst predictions.",
-  args: { task_id: parentTaskID },
+  args: { task_id: parentTaskID, ...expectedIDs },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)
-    return invoke("run", context.worktree, state.taskID, state.stateDir)
+    return invoke("run", context.worktree, state.taskID, state.stateDir,
+      undefined, expectation(args))
   },
 })
 
@@ -114,10 +134,11 @@ export const run_get = tool({
 
 export const finalize = tool({
   description: "Only after DSP predictions pass, generate and compile original approved full IR; return GRC/Python delivery or compiler fault.",
-  args: { task_id: parentTaskID },
+  args: { task_id: parentTaskID, ...expectedIDs },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)
-    return invoke("finalize", context.worktree, state.taskID, state.stateDir)
+    return invoke("finalize", context.worktree, state.taskID, state.stateDir,
+      undefined, expectation(args))
   },
 })
 

@@ -18,6 +18,7 @@ from gnu_radio_artifact_schema import (
     validate_dsp_experiment_review, validate_dsp_simulation_report,
 )
 from gnu_radio_compile.compiler import GrcCompiler, _json, _semantic_grc, _sha256
+from gnu_radio_flowgraph_ir.current import require_current_ir
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_review import ReviewerClearanceResolver
@@ -156,11 +157,17 @@ class DspExperimentWorkflow:
     FIXTURE_GENERATOR = "analytical-tone/v1"
 
     def __init__(self, state_dir: Path, task_id: str, block_index: Path,
-                 environment: Path, timeout_seconds: int = 30):
+                 environment: Path, timeout_seconds: int = 30, *,
+                 expected_ir_id: str | None = None,
+                 expected_experiment_id: str | None = None,
+                 expected_review_id: str | None = None):
         self.state_dir = Path(state_dir).resolve()
         self.task_id = task_id
         self.block_index = Path(block_index)
         self.environment = Path(environment)
+        self.expected_ir_id = expected_ir_id
+        self.expected_experiment_id = expected_experiment_id
+        self.expected_review_id = expected_review_id
         if self.state_dir.name != task_id:
             raise ValueError("state directory name does not match task ID")
         GrcEmitter._graph_id(task_id)
@@ -175,6 +182,10 @@ class DspExperimentWorkflow:
             clearance, self.state_dir / "flowgraphs", self.state_dir / "reviews",
             index, environment,
         )
+        require_current_ir(self.state_dir, original["artifact"]["ir_id"])
+        if (self.expected_ir_id is not None and
+            self.expected_ir_id != original["artifact"]["ir_id"]):
+            raise ValueError("expected IR ID differs from the active approved IR")
         return original, clearance, index, environment
 
     @staticmethod
@@ -318,8 +329,9 @@ class DspExperimentWorkflow:
             raise ValueError("every simulation path into the DSP core must originate from a generated fixture")
         return core, graph
 
-    def _experiment_id(self, document: dict[str, Any]) -> str:
+    def _experiment_id(self, document: dict[str, Any], clearance_id: str) -> str:
         return _id("dsp-experiment", {"document": document,
+                                      "original_clearance_id": clearance_id,
                                       "fixture_generator": self.FIXTURE_GENERATOR})
 
     def _attach_fixtures(self, document: dict[str, Any], graph: dict[str, Any],
@@ -353,7 +365,7 @@ class DspExperimentWorkflow:
     def submit(self, document: dict[str, Any]) -> dict[str, Any]:
         original, clearance, index, environment = self._original()
         core, graph = self._materialize(document, original, index, environment)
-        experiment_id = self._experiment_id(document)
+        experiment_id = self._experiment_id(document, clearance["artifact"]["clearance_id"])
         self._attach_fixtures(document, graph, experiment_id, create=True)
         self._assets({"document": document, "simulation_flowgraph": graph,
                       "artifact": {"experiment_id": experiment_id}})
@@ -383,7 +395,9 @@ class DspExperimentWorkflow:
         document = artifact["document"]
         original, clearance, index, environment = self._original()
         core, graph = self._materialize(document, original, index, environment)
-        experiment_id = self._experiment_id(document)
+        experiment_id = self._experiment_id(document, clearance["artifact"]["clearance_id"])
+        if self.expected_experiment_id is not None and self.expected_experiment_id != experiment_id:
+            raise ValueError("expected experiment ID differs from the current experiment")
         self._attach_fixtures(document, graph, experiment_id, create=False)
         graph["artifact"] = {"ir_id": experiment_id}
         if (artifact["artifact"]["experiment_id"] != experiment_id or
@@ -425,6 +439,8 @@ class DspExperimentWorkflow:
         if (document["flowgraph_ir_id"] != experiment["document"]["flowgraph_ir_id"] or
             review["review_id"] != _id("dsp-experiment-review", document)):
             raise ValueError("DSP experiment review was modified after recording")
+        if self.expected_review_id is not None and self.expected_review_id != review["review_id"]:
+            raise ValueError("expected review ID differs from the current experiment review")
         history = self.state_dir / "dsp-experiments" / document["experiment_id"] / "reviews" / f"{review['review_id']}.json"
         if _json(history) != review:
             raise ValueError("DSP experiment review history was modified")

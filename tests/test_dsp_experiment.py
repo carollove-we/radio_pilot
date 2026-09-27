@@ -17,9 +17,12 @@ from unittest import mock
 
 from gnu_radio_compile import GrcCompiler
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
+from gnu_radio_dsp_experiment.cli import main as dsp_main
 from gnu_radio_flowgraph_ir.cli import main as flowgraph_main
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
-from gnu_radio_review import DspReviewRecorder, ReviewerClearanceRecorder
+from gnu_radio_flowgraph_ir.current import read_active_ir, write_pointer
+from gnu_radio_review import DspReviewRecorder, ReviewContextBuilder, ReviewerClearanceRecorder
+from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_simulation import SimulationRunner
 
 from .test_simulation import _fixture, _installed_grc, _network_sandbox_available
@@ -83,7 +86,8 @@ def _review(document: dict, experiment_id: str, verdict: str = "approved") -> di
 
 
 def _compiled_command(_command, cwd, _timeout):
-    (cwd / "compiled" / "task_aaaaaaaaaaaaaaaa.py").write_text("print('compiled')\n")
+    task_id = cwd.parents[2].name
+    (cwd / "compiled" / f"{task_id.replace('-', '_')}.py").write_text("print('compiled')\n")
     return {"exit_code": 0, "timed_out": False, "stdout": "ok\n",
             "stderr": "", "log_truncated": False}
 
@@ -108,6 +112,125 @@ class DspExperimentTests(unittest.TestCase):
         workflow = DspExperimentWorkflow(runner.state_dir, runner.task_id,
                                          runner.block_index, runner.environment)
         return workflow, _document(workflow)
+
+    def test_stale_current_ir_cannot_reuse_earlier_clearance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            original = workflow._original()[0]
+            write_pointer(workflow.state_dir / "flowgraph-ir.json", original)
+            write_pointer(workflow.state_dir / "active-ir.json", {
+                "schema_version": "active-ir/v1",
+                "flowgraph_ir_id": original["artifact"]["ir_id"], "epoch": 1,
+            })
+            self.assertEqual(original["artifact"]["ir_id"],
+                             workflow._original()[0]["artifact"]["ir_id"])
+            experiment = workflow.submit(document)
+            workflow.review(_review(document, experiment["experiment_id"]))
+            replacement_draft = copy.deepcopy(original)
+            replacement_draft.pop("artifact")
+            replacement_draft["assumptions"].append("New active design for stale-clearance test")
+            replacement = FlowgraphIrRecorder().record(
+                replacement_draft,
+                json.loads(workflow.block_index.read_text()),
+                json.loads(workflow.environment.read_text()),
+            )
+            write_pointer(workflow.state_dir / "flowgraph-ir.json", replacement)
+            write_pointer(workflow.state_dir / "active-ir.json", {
+                "schema_version": "active-ir/v1",
+                "flowgraph_ir_id": replacement["artifact"]["ir_id"], "epoch": 2,
+            })
+            with self.assertRaisesRegex(ValueError, "stale"):
+                workflow._original()
+            with self.assertRaisesRegex(ValueError, "stale"):
+                workflow._experiment()
+            with self.assertRaisesRegex(ValueError, "stale"):
+                GrcCompiler(workflow.state_dir, workflow.task_id,
+                            workflow.block_index, workflow.environment)._prepare()
+
+    def test_execution_stages_require_exact_handoff_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            receipt = workflow.submit(document)
+            review = workflow.review(_review(document, receipt["experiment_id"]))
+            basic = (workflow.state_dir, workflow.task_id, workflow.block_index,
+                     workflow.environment)
+            with self.assertRaisesRegex(ValueError, "expected IR ID"):
+                DspExperimentWorkflow(*basic,
+                    expected_ir_id="flowgraph-ir-0000000000000000",
+                    expected_experiment_id=receipt["experiment_id"],
+                    expected_review_id=review["review_id"]).generate()
+            with self.assertRaisesRegex(ValueError, "expected experiment ID"):
+                DspExperimentWorkflow(*basic,
+                    expected_ir_id=document["flowgraph_ir_id"],
+                    expected_experiment_id="dsp-experiment-0000000000000000",
+                    expected_review_id=review["review_id"]).generate()
+            with self.assertRaisesRegex(ValueError, "expected review ID"):
+                DspExperimentWorkflow(*basic,
+                    expected_ir_id=document["flowgraph_ir_id"],
+                    expected_experiment_id=receipt["experiment_id"],
+                    expected_review_id="dsp-experiment-review-0000000000000000").generate()
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                code = dsp_main(["generate", "--state-dir", str(workflow.state_dir),
+                                 "--task-id", workflow.task_id,
+                                 "--index", str(workflow.block_index),
+                                 "--environment", str(workflow.environment)])
+            self.assertEqual(2, code)
+            self.assertIn("require expected IR, experiment, and review IDs", err.getvalue())
+            self.assertFalse((workflow.state_dir / "dsp-experiments" /
+                              receipt["experiment_id"] / "generated").exists())
+
+    def test_a_b_a_reapproval_uses_new_experiment_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            original, old_clearance, index, environment = workflow._original()
+            old_receipt = workflow.submit(document)
+            workflow.review(_review(document, old_receipt["experiment_id"]))
+            original_draft = copy.deepcopy(original)
+            original_draft.pop("artifact")
+            common = ["--state-dir", str(workflow.state_dir),
+                      "--index", str(workflow.block_index),
+                      "--environment", str(workflow.environment)]
+
+            def rebase(snapshot: str) -> None:
+                next_environment = copy.deepcopy(environment)
+                next_environment["snapshot_id"] = snapshot
+                workflow.environment.write_text(json.dumps(next_environment), encoding="utf-8")
+                changed = copy.deepcopy(original_draft)
+                changed["provenance"]["environment_snapshot_id"] = snapshot
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = flowgraph_main(["--document", json.dumps(changed), *common])
+                self.assertEqual(0, code, err.getvalue())
+
+            rebase("environment-intermediate")
+            rebase(environment["snapshot_id"])
+            self.assertEqual(3, read_active_ir(workflow.state_dir)["epoch"])
+            self.assertFalse((workflow.state_dir / "reviewer-clearance.json").exists())
+            current = json.loads((workflow.state_dir / "flowgraph-ir.json").read_text())
+            self.assertEqual(original["artifact"]["ir_id"], current["artifact"]["ir_id"])
+            spec = TaskSpecStore().load(workflow.state_dir)
+            active = read_active_ir(workflow.state_dir)
+            draft = review_document(current["artifact"]["ir_id"])
+            draft["verdict"] = "plausible"
+            context = ReviewContextBuilder().build(current, index, environment, spec, active)
+            draft.update({key: context[key] for key in
+                          ("task_spec_id", "active_ir_epoch", "review_state_id")})
+            new_review = DspReviewRecorder().record(draft, current, index, environment,
+                                                    spec, active)
+            new_clearance = ReviewerClearanceRecorder().record(
+                current, new_review, index, environment, spec, active,
+            )
+            write_pointer(workflow.state_dir / "reviews" /
+                          f"{new_review['artifact']['review_id']}.json", new_review)
+            write_pointer(workflow.state_dir / "reviewer-clearance.json", new_clearance)
+            self.assertNotEqual(old_clearance["artifact"]["clearance_id"],
+                                new_clearance["artifact"]["clearance_id"])
+            new_receipt = workflow.submit(document)
+            self.assertNotEqual(old_receipt["experiment_id"], new_receipt["experiment_id"])
+            self.assertTrue(workflow.context()["review_required"])
+            self.assertFalse((workflow.state_dir / "dsp-experiments" /
+                              new_receipt["experiment_id"] / "simulation" / "report.json").exists())
 
     def test_verbatim_projection_review_gate_and_hardware_boundary(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -203,7 +326,8 @@ class DspExperimentTests(unittest.TestCase):
     def test_detected_hardware_original_can_generate_headless_core_experiment(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            state = root / "task-aaaaaaaaaaaaaaaa"
+            session_id = "test-dsp-hardware-session"
+            state = root / TaskSpecStore.task_id_for_session(session_id)
             (state / "flowgraphs").mkdir(parents=True)
             (state / "reviews").mkdir()
             index = copy.deepcopy(BLOCK_INDEX)
@@ -233,10 +357,21 @@ class DspExperimentTests(unittest.TestCase):
             original["nodes"][0].update({"block_id": "uhd_usrp_source", "parameters": {}})
             original["nodes"][2].update({"block_id": "uhd_usrp_sink", "parameters": {}})
             ir = FlowgraphIrRecorder().record(original, index, environment)
+            spec = TaskSpecStore().record(state, session_id, [
+                {"message_id": "msg-user-1", "text": "Verify SDR DSP flowgraph with known IQ"},
+            ])
+            active = {"schema_version": "active-ir/v1",
+                      "flowgraph_ir_id": ir["artifact"]["ir_id"], "epoch": 1}
+            write_pointer(state / "flowgraph-ir.json", ir)
+            write_pointer(state / "active-ir.json", active)
             draft = review_document(ir["artifact"]["ir_id"])
             draft["verdict"] = "plausible"
-            review = DspReviewRecorder().record(draft, ir, index, environment)
-            clearance = ReviewerClearanceRecorder().record(ir, review, index, environment)
+            context = ReviewContextBuilder().build(ir, index, environment, spec, active)
+            draft.update({key: context[key] for key in
+                          ("task_spec_id", "active_ir_epoch", "review_state_id")})
+            review = DspReviewRecorder().record(draft, ir, index, environment, spec, active)
+            clearance = ReviewerClearanceRecorder().record(ir, review, index, environment,
+                                                           spec, active)
             for path, value in (
                 (root / "index.json", index), (root / "environment.json", environment),
                 (state / "flowgraphs" / f"{ir['artifact']['ir_id']}.json", ir),
@@ -296,7 +431,7 @@ class DspExperimentTests(unittest.TestCase):
             result = subprocess.run(["grcc", "-o", str(output), generated["grc_output"]],
                                     capture_output=True, text=True, check=False, timeout=30)
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertTrue((output / "task_aaaaaaaaaaaaaaaa.py").is_file())
+            self.assertTrue((output / f"{workflow.task_id.replace('-', '_')}.py").is_file())
 
     @unittest.skipUnless(_network_sandbox_available(),
                          "requires GNU Radio, grcc, and network-capable bubblewrap isolation")

@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from .current import advance_active_ir, read_active_ir, task_state_lock, write_pointer
 from .recorder import FlowgraphIrRecorder
 
 
@@ -43,7 +44,19 @@ def _read_object(path: Path) -> dict:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        with task_state_lock(args.state_dir):
+            return _record(args)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        json.dump({"error": type(error).__name__, "message": str(error)}, sys.stderr, ensure_ascii=False)
+        sys.stderr.write("\n")
+        return 2
+
+
+def _record(args: argparse.Namespace) -> int:
+    try:
         output = args.output or args.state_dir / "flowgraph-ir.json"
+        if output.resolve() != (args.state_dir / "flowgraph-ir.json").resolve():
+            raise ValueError("task IR output must be its task-local current flowgraph pointer")
         review_path = args.review or args.state_dir / "dsp-review.json"
         history_dir = args.history_dir or args.state_dir / "flowgraphs"
         document = json.loads(args.document)
@@ -51,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         environment = _read_object(args.environment)
         lineage = document.get("lineage")
         current_flowgraph = _read_object(output) if output.exists() else None
+        previous_active = read_active_ir(args.state_dir)
         snapshot_rebase = False
         if current_flowgraph is not None:
             snapshot_rebase = (
@@ -124,18 +138,27 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("current flowgraph artifact.ir_id is missing")
             current_history = history_dir / f"{current_id}.json"
             if not current_history.exists():
-                current_history.write_text(
-                    json.dumps(current_flowgraph, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8",
-                )
+                write_pointer(current_history, current_flowgraph)
         versioned_output = history_dir / f"{artifact['artifact']['ir_id']}.json"
-        serialized = json.dumps(artifact, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-        versioned_output.write_text(serialized, encoding="utf-8")
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(serialized, encoding="utf-8")
+        if versioned_output.is_file():
+            prior = _read_object(versioned_output)
+            if (prior.get("artifact", {}).get("ir_id") != artifact["artifact"]["ir_id"] or
+                FlowgraphIrRecorder.content_id(prior, "flowgraph-ir") != artifact["artifact"]["ir_id"] or
+                {key: value for key, value in prior.items() if key != "artifact"} !=
+                {key: value for key, value in artifact.items() if key != "artifact"}):
+                raise ValueError("existing flowgraph history conflicts with current IR")
+            artifact = prior
+        else:
+            write_pointer(versioned_output, artifact)
+        changed = (current_flowgraph is None or
+                   current_flowgraph.get("artifact", {}).get("ir_id") != artifact["artifact"]["ir_id"])
+        write_pointer(output, artifact)
+        active = advance_active_ir(args.state_dir, artifact["artifact"]["ir_id"],
+                                   changed=changed, previous=previous_active)
         json.dump(
             {
                 **artifact,
+                "active_ir": active,
                 "state_dir": str(args.state_dir),
                 "output": str(output),
                 "versioned_output": str(versioned_output),

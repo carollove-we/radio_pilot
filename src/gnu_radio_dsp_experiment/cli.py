@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+from gnu_radio_flowgraph_ir.current import task_state_lock
+
 from .workflow import DspExperimentWorkflow
 
 
@@ -19,26 +21,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--environment", type=Path, default=Path(".cache/gnu-radio-environment/snapshot.json"))
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument("--document")
+    parser.add_argument("--expect-ir-id")
+    parser.add_argument("--expect-experiment-id")
+    parser.add_argument("--expect-review-id")
     args = parser.parse_args(argv)
     try:
-        workflow = DspExperimentWorkflow(args.state_dir, args.task_id, args.index,
-                                         args.environment, args.timeout)
-        if args.action in {"submit", "review", "report"}:
-            if not args.document:
-                raise ValueError("--document is required for submit/review/report")
-            document = json.loads(args.document)
-            if not isinstance(document, dict):
-                raise ValueError("document must be a JSON object")
-            result = {"submit": workflow.submit, "review": workflow.review,
-                      "report": workflow.report}[args.action](document)
-        else:
-            result = {
-                "context": workflow.context, "generate": workflow.generate,
-                "compile": workflow.compile, "compile-get": workflow.compile_get,
-                "run": workflow.run, "run-get": workflow.run_get,
-                "finalize": workflow.finalize,
-                "analysis-get": workflow.analysis_get,
-            }[args.action]()
+        if args.action in {"generate", "compile", "run", "finalize"} and not all((
+            args.expect_ir_id, args.expect_experiment_id, args.expect_review_id,
+        )):
+            raise ValueError("execution stages require expected IR, experiment, and review IDs")
+        with task_state_lock(args.state_dir):
+            workflow = DspExperimentWorkflow(
+                args.state_dir, args.task_id, args.index, args.environment, args.timeout,
+                expected_ir_id=args.expect_ir_id,
+                expected_experiment_id=args.expect_experiment_id,
+                expected_review_id=args.expect_review_id,
+            )
+            if args.action in {"submit", "review", "report"}:
+                if not args.document:
+                    raise ValueError("--document is required for submit/review/report")
+                document = json.loads(args.document)
+                if not isinstance(document, dict):
+                    raise ValueError("document must be a JSON object")
+                result = {"submit": workflow.submit, "review": workflow.review,
+                          "report": workflow.report}[args.action](document)
+            else:
+                result = {
+                    "context": workflow.context, "generate": workflow.generate,
+                    "compile": workflow.compile, "compile-get": workflow.compile_get,
+                    "run": workflow.run, "run-get": workflow.run_get,
+                    "finalize": workflow.finalize,
+                    "analysis-get": workflow.analysis_get,
+                }[args.action]()
         json.dump(result, sys.stdout, indent=2, sort_keys=True, ensure_ascii=False)
         sys.stdout.write("\n")
         return 0

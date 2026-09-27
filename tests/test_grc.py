@@ -11,12 +11,20 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_flowgraph_ir.current import write_pointer
 from gnu_radio_grc.cli import main as grc_main
 from gnu_radio_grc.emitter import GrcEmitter
-from gnu_radio_review import DspReviewRecorder, ReviewerClearanceRecorder
+from gnu_radio_review import (
+    DspReviewRecorder, ReviewContextBuilder, ReviewerClearanceRecorder,
+)
+from gnu_radio_review.task_spec import TaskSpecStore
 
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 from .test_review import review_document
+
+
+GRC_SESSION_ID = "test-grc-session"
+GRC_TASK_ID = TaskSpecStore.task_id_for_session(GRC_SESSION_ID)
 
 
 def _installed_grc_matches_fixture() -> bool:
@@ -29,16 +37,34 @@ def _installed_grc_matches_fixture() -> bool:
 
 
 def _cleared_state(
-    root: Path, task_id: str = "task-aaaaaaaaaaaaaaaa"
+    root: Path, session_id: str = GRC_SESSION_ID,
 ) -> tuple[Path, dict, dict]:
+    task_id = TaskSpecStore.task_id_for_session(session_id)
     state = root / task_id
     (state / "flowgraphs").mkdir(parents=True)
     (state / "reviews").mkdir()
+    task_spec = TaskSpecStore().record(state, session_id, [{
+        "message_id": "msg-grc-user-1",
+        "text": "Read a complex IQ file, calculate magnitude, and write a WAV file.",
+    }])
     ir = FlowgraphIrRecorder().record(flowgraph_document(), BLOCK_INDEX, ENVIRONMENT)
+    active = {"schema_version": "active-ir/v1",
+              "flowgraph_ir_id": ir["artifact"]["ir_id"], "epoch": 1}
+    write_pointer(state / "flowgraph-ir.json", ir)
+    write_pointer(state / "active-ir.json", active)
     draft = review_document(ir["artifact"]["ir_id"])
     draft["verdict"] = "plausible"
-    review = DspReviewRecorder().record(draft, ir, BLOCK_INDEX, ENVIRONMENT)
-    clearance = ReviewerClearanceRecorder().record(ir, review, BLOCK_INDEX, ENVIRONMENT)
+    context = ReviewContextBuilder().build(
+        ir, BLOCK_INDEX, ENVIRONMENT, task_spec, active,
+    )
+    for field in ("task_spec_id", "active_ir_epoch", "review_state_id"):
+        draft[field] = context[field]
+    review = DspReviewRecorder().record(
+        draft, ir, BLOCK_INDEX, ENVIRONMENT, task_spec, active,
+    )
+    clearance = ReviewerClearanceRecorder().record(
+        ir, review, BLOCK_INDEX, ENVIRONMENT, task_spec, active,
+    )
     for file, value in (
         (root / "index.json", BLOCK_INDEX),
         (root / "environment.json", ENVIRONMENT),
@@ -89,10 +115,6 @@ class GrcIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             state, ir, clearance = _cleared_state(root)
-            # A mutable current pointer must not be used as the generation input.
-            (state / "flowgraph-ir.json").write_text(
-                json.dumps({"not": "the cleared IR"}), encoding="utf-8"
-            )
             code, receipt = self._run(state, root)
             self.assertEqual(0, code, receipt)
             self.assertEqual("grc_generated_uncompiled", receipt["status"])
@@ -190,7 +212,19 @@ class GrcIntegrationTests(unittest.TestCase):
             )
             code, result = self._run(state, root)
             self.assertEqual(2, code)
-            self.assertIn("flowgraph history", result["message"])
+            self.assertIn("approved IR is stale", result["message"])
+            self.assertFalse((state / "generated" / ir["artifact"]["ir_id"] / f"{state.name}.grc").exists())
+
+    def test_rejects_tampered_current_ir_without_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state, ir, _ = _cleared_state(root)
+            (state / "flowgraph-ir.json").write_text(
+                json.dumps({"not": "the approved IR"}), encoding="utf-8",
+            )
+            code, result = self._run(state, root)
+            self.assertEqual(2, code)
+            self.assertIn("current flowgraph pointer disagree", result["message"])
             self.assertFalse((state / "generated" / ir["artifact"]["ir_id"] / f"{state.name}.grc").exists())
 
     def test_emitter_rejects_installed_version_or_port_mismatch(self):
@@ -208,16 +242,16 @@ class GrcIntegrationTests(unittest.TestCase):
     def test_same_ir_in_two_conversations_has_distinct_grc_names(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            first, first_ir, _ = _cleared_state(root, "task-aaaaaaaaaaaaaaaa")
-            second, second_ir, _ = _cleared_state(root, "task-bbbbbbbbbbbbbbbb")
+            first, first_ir, _ = _cleared_state(root, "test-grc-first-session")
+            second, second_ir, _ = _cleared_state(root, "test-grc-second-session")
             first_code, first_receipt = self._run(first, root)
             second_code, second_receipt = self._run(second, root)
             self.assertEqual(0, first_code, first_receipt)
             self.assertEqual(0, second_code, second_receipt)
             self.assertEqual(first_ir["artifact"]["ir_id"], second_ir["artifact"]["ir_id"])
             self.assertNotEqual(first_receipt["grc_sha256"], second_receipt["grc_sha256"])
-            self.assertEqual("task-aaaaaaaaaaaaaaaa.grc", Path(first_receipt["grc_output"]).name)
-            self.assertEqual("task-bbbbbbbbbbbbbbbb.grc", Path(second_receipt["grc_output"]).name)
+            self.assertEqual(f"{first.name}.grc", Path(first_receipt["grc_output"]).name)
+            self.assertEqual(f"{second.name}.grc", Path(second_receipt["grc_output"]).name)
 
     def test_rejects_mismatched_task_id(self):
         with tempfile.TemporaryDirectory() as directory:

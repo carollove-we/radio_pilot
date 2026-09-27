@@ -21,6 +21,8 @@ class ReviewContextBuilder:
         flowgraph_ir: dict[str, Any],
         block_index: dict[str, Any],
         environment: dict[str, Any],
+        task_spec: dict[str, Any] | None = None,
+        active_ir: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not isinstance(flowgraph_ir, dict):
             raise ValueError("flowgraph IR must be a JSON object")
@@ -81,14 +83,42 @@ class ReviewContextBuilder:
         if not isinstance(intent, str) or not intent.strip():
             raise ValueError("flowgraph intent must be a non-empty string")
 
+        task_spec_id: str | None = None
+        request = intent
+        if task_spec is not None:
+            task_spec_id = task_spec.get("task_spec_id")
+            if not isinstance(task_spec_id, str) or not task_spec_id.startswith("task-spec-"):
+                raise ValueError("trusted TaskSpec ID is missing")
+            from .task_spec import TaskSpecStore
+            if task_spec_id != TaskSpecStore.content_id(task_spec):
+                raise ValueError("trusted TaskSpec content does not match its ID")
+            request = TaskSpecStore.request_text(task_spec)
+            if not request.strip():
+                raise ValueError("trusted TaskSpec request is empty")
+
+        active_ir_epoch: int | None = None
+        if active_ir is not None:
+            if active_ir.get("flowgraph_ir_id") != flowgraph_ir_id:
+                raise ValueError("flowgraph IR is not the active task design")
+            active_ir_epoch = active_ir.get("epoch")
+            if (not isinstance(active_ir_epoch, int) or isinstance(active_ir_epoch, bool)
+                    or active_ir_epoch < 1):
+                raise ValueError("active IR epoch is invalid")
+
         return {
             "schema_version": self.SCHEMA_VERSION,
-            "request": intent,
+            "request": request,
+            "request_source": "trusted_task_spec" if task_spec_id else "planner_intent_legacy",
+            "planner_intent": intent,
+            "task_spec_id": task_spec_id,
+            "active_ir_epoch": active_ir_epoch,
             "flowgraph_ir_id": flowgraph_ir_id,
             "review_state_id": self._review_state_id(
                 flowgraph_ir_id,
                 block_snapshot_id,
                 environment_snapshot_id,
+                task_spec_id,
+                active_ir_epoch,
             ),
             "block_snapshot_id": block_snapshot_id,
             "environment_snapshot_id": environment_snapshot_id,
@@ -105,12 +135,16 @@ class ReviewContextBuilder:
         flowgraph_ir_id: str,
         block_snapshot_id: str,
         environment_snapshot_id: str,
+        task_spec_id: str | None = None,
+        active_ir_epoch: int | None = None,
     ) -> str:
         fingerprint = json.dumps(
             {
                 "flowgraph_ir_id": flowgraph_ir_id,
                 "block_snapshot_id": block_snapshot_id,
                 "environment_snapshot_id": environment_snapshot_id,
+                "task_spec_id": task_spec_id,
+                "active_ir_epoch": active_ir_epoch,
             },
             sort_keys=True,
             separators=(",", ":"),

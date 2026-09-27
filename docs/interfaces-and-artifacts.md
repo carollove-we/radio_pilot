@@ -3,7 +3,7 @@
 当前 Agent 主链路是：
 
 ```text
-flowgraph-ir/v1 → dsp-review/v1 → reviewer-clearance/v1
+TaskSpec（宿主用户消息）→ flowgraph-ir/v1 → dsp-review/v1 → reviewer-clearance/v1
 → dsp-experiment/v1（含确定性投影的 dsp-core-ir/v1 与 SimulationPlan）
 → dsp-experiment-review/v1 → 仿真 GRC → dsp-compile-run/v1
 → dsp-simulation-run/v1 → 原 IR GRC → compile-run/v1 → delivery.json
@@ -24,6 +24,13 @@ OpenCode 自定义工具名由 `.opencode/tools/<文件名>.ts` 和导出的变�
 为 `PYTHONPATH`。Planner 主会话 ID 经 `.opencode/lib/task-state.ts` 映射为
 `task-<sha256前16位>`；Reviewer 与 Analyst 子会话必须使用 Planner 给出的相同
 `task_id`。状态目录名与 ID 不一致会被 Python 入口拒绝。
+
+OpenCode 插件从主会话的用户消息记录 `task-spec.json` 与内容 ID；Planner 不通过
+`intent` 或工具参数提供这份可信目标。第一次 Reviewer 的上下文和许可与该目标、当前
+原 IR 版本共同绑定。Planner 再次提交不同 IR 时，任务内版本推进，历史产物保留，
+但当前 Review、Clearance、实验及分析指针失效。后续生成、编译、仿真和交付工具要求
+调用方同时给出预期原 IR ID、实验 ID、第二次审批 ID，并在任务锁内核对，避免
+Agent 持旧回执继续执行。任务目标在同一主会话中更新时也必须重新审查。
 
 每个状态目录位于 `.cache/gnu-radio-agent/runs/task-<hash>/`。Block Index 与环境
 快照是共享的只读事实，其 ID 被原 IR 引用；当前 IR、两次 Review、核心实验、编译与
@@ -54,6 +61,8 @@ OpenCode 自定义工具名由 `.opencode/tools/<文件名>.ts` 和导出的变�
 
 | 状态目录内路径 | 写入方 | 身份与意义 |
 |---|---|---|
+| `task-spec.json`、`task-specs/<id>.json` | OpenCode 宿主插件 | 主会话用户消息的当前指针与内容历史；不是 Planner `intent` |
+| `active-ir.json` | `FlowgraphIrRecorder` CLI | 当前原 IR ID 与递增版本；旧许可不得跨版本使用 |
 | `flowgraph-ir.json`、`flowgraphs/flowgraph-ir-<id>.json` | `FlowgraphIrRecorder` | Planner 原 IR 当前指针与不可变历史；内容 ID 不含系统 `artifact` |
 | `dsp-review.json`、`reviews/dsp-review-<id>.json` | `DspReviewRecorder` | 原设计 Reviewer 报告，受原 IR、Snapshot、Review State 绑定 |
 | `reviewer-clearance.json`、`clearances/…` | `ReviewerClearanceRecorder` | `plausible` 且无矛盾/待答时生成的薄许可，不是编译或运行证明 |

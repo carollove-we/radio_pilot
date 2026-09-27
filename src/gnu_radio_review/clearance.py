@@ -24,8 +24,12 @@ class ReviewerClearanceRecorder:
         review: dict[str, Any],
         block_index: dict[str, Any],
         environment: dict[str, Any],
+        task_spec: dict[str, Any] | None = None,
+        active_ir: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        context = ReviewContextBuilder().build(flowgraph_ir, block_index, environment)
+        context = ReviewContextBuilder().build(
+            flowgraph_ir, block_index, environment, task_spec, active_ir,
+        )
         review_artifact = review.get("artifact")
         if not isinstance(review_artifact, dict):
             raise ValueError("review artifact metadata is missing")
@@ -38,6 +42,10 @@ class ReviewerClearanceRecorder:
             raise ValueError("review does not belong to the current flowgraph")
         if review.get("review_state_id") != context["review_state_id"]:
             raise ValueError("review state does not match the current flowgraph evidence")
+        if context["task_spec_id"] is not None:
+            for field in ("task_spec_id", "active_ir_epoch"):
+                if review.get(field) != context[field]:
+                    raise ValueError(f"review {field} does not match the current trusted context")
         if review.get("verdict") != "plausible":
             raise ValueError("only a plausible review can clear a flowgraph for simulation")
         issues = hardware_review_issues(flowgraph_ir, block_index, environment)
@@ -61,6 +69,9 @@ class ReviewerClearanceRecorder:
                 "statement": "Reviewer found no blocking counterexample; compilation and simulation have not run.",
             },
         }
+        if context["task_spec_id"] is not None:
+            clearance["task_spec_id"] = context["task_spec_id"]
+            clearance["active_ir_epoch"] = context["active_ir_epoch"]
         clearance["artifact"] = {
             "clearance_id": self.content_id(clearance),
             "recorded_at": self.clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),

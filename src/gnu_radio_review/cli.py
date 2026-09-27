@@ -7,12 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from gnu_radio_artifact_schema import validate_clearance_artifact
+from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
 
 from .context import ReviewContextBuilder
 from .clearance import ReviewerClearanceRecorder
 from .recorder import DspReviewRecorder
 from .resolver import ReviewerClearanceResolver
 from .store import ReviewArtifactStore
+from .task_spec import TaskSpecStore
 
 
 DEFAULT_INDEX = Path(".cache/gnu-radio-blocks/index.json")
@@ -84,6 +86,8 @@ def _receipt(review: dict[str, Any], path: Path) -> dict[str, Any]:
         "review_id": artifact.get("review_id"),
         "flowgraph_ir_id": review.get("flowgraph_ir_id"),
         "review_state_id": review.get("review_state_id"),
+        "task_spec_id": review.get("task_spec_id"),
+        "active_ir_epoch": review.get("active_ir_epoch"),
         "verdict": review.get("verdict"),
         "output": str(path),
     }
@@ -117,6 +121,8 @@ def _clearance_path(args: argparse.Namespace, review: dict[str, Any]) -> str | N
         clearance.get("flowgraph_ir_id") == review.get("flowgraph_ir_id")
         and clearance.get("review_id") == review.get("artifact", {}).get("review_id")
         and clearance.get("review_state_id") == review.get("review_state_id")
+        and clearance.get("task_spec_id") == review.get("task_spec_id")
+        and clearance.get("active_ir_epoch") == review.get("active_ir_epoch")
     ):
         return str(args.clearance_output)
     return None
@@ -128,12 +134,14 @@ def _ensure_clearance(
     review: dict[str, Any],
     index: dict[str, Any],
     environment: dict[str, Any],
+    task_spec: dict[str, Any],
+    active_ir: dict[str, Any],
 ) -> str | None:
     existing = _clearance_path(args, review)
     if existing is not None or review.get("verdict") != "plausible":
         return existing
     clearance = ReviewerClearanceRecorder().record(
-        flowgraph, review, index, environment
+        flowgraph, review, index, environment, task_spec, active_ir,
     )
     path, _history_path = _write_clearance(
         clearance,
@@ -146,6 +154,20 @@ def _ensure_clearance(
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        with task_state_lock(args.state_dir):
+            return _run(args)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        json.dump({"error": type(error).__name__, "message": str(error)}, sys.stderr, ensure_ascii=False)
+        sys.stderr.write("\n")
+        return 2
+
+
+def _run(args: argparse.Namespace) -> int:
+    try:
+        task_spec = TaskSpecStore().load(args.state_dir)
+        active_ir = read_active_ir(args.state_dir)
+        if active_ir is None:
+            raise ValueError("review requires an active IR generation")
         if args.command == "resolve":
             args.clearance = args.clearance or args.state_dir / "reviewer-clearance.json"
             args.flowgraph_history_dir = (
@@ -177,7 +199,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         flowgraph = _read(args.flowgraph)
-        context = ReviewContextBuilder().build(flowgraph, index, environment)
+        context = ReviewContextBuilder().build(
+            flowgraph, index, environment, task_spec, active_ir,
+        )
         store = ReviewArtifactStore(args.output, args.history_dir)
         existing = store.find_for_state(
             context["review_state_id"],
@@ -199,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
             result = {
                 "flowgraph_ir_id": context["flowgraph_ir_id"],
                 "review_state_id": context["review_state_id"],
+                "task_spec_id": context["task_spec_id"],
+                "active_ir_epoch": context["active_ir_epoch"],
                 "review_required": existing is None,
                 "existing_review": _receipt(*existing) if existing else None,
             }
@@ -212,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
                 **review,
                 "output": str(path),
                 "clearance_output": _ensure_clearance(
-                    args, flowgraph, review, index, environment
+                    args, flowgraph, review, index, environment, task_spec, active_ir,
                 ),
             }
         elif existing is not None:
@@ -221,18 +247,22 @@ def main(argv: list[str] | None = None) -> int:
                 **review,
                 "output": str(path),
                 "clearance_output": _ensure_clearance(
-                    args, flowgraph, review, index, environment
+                    args, flowgraph, review, index, environment, task_spec, active_ir,
                 ),
                 "reused": True,
             }
         else:
             document = json.loads(args.document)
-            result = DspReviewRecorder().record(document, flowgraph, index, environment)
+            result = DspReviewRecorder().record(
+                document, flowgraph, index, environment, task_spec, active_ir,
+            )
             versioned_output = store.save(result)
             clearance_output: str | None = None
             clearance_versioned_output: str | None = None
             if result["verdict"] == "plausible":
-                clearance = ReviewerClearanceRecorder().record(flowgraph, result, index, environment)
+                clearance = ReviewerClearanceRecorder().record(
+                    flowgraph, result, index, environment, task_spec, active_ir,
+                )
                 clearance_path, clearance_history_path = _write_clearance(
                     clearance,
                     args.clearance_output,

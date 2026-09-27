@@ -17,6 +17,8 @@
   "properties": {
     "schema_version": {"const": "reviewer-clearance/v1"},
     "flowgraph_ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
+    "task_spec_id": {"type": "string", "pattern": "^task-spec-[0-9a-f]{16}$"},
+    "active_ir_epoch": {"type": "integer", "minimum": 1},
     "review_id": {"type": "string", "pattern": "^dsp-review-[0-9a-f]{16}$"},
     "review_state_id": {"type": "string", "pattern": "^review-state-[0-9a-f]{16}$"},
     "provenance": {

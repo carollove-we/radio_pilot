@@ -23,11 +23,19 @@ class DspReviewRecorder:
         flowgraph_ir: dict[str, Any],
         block_index: dict[str, Any],
         environment: dict[str, Any],
+        task_spec: dict[str, Any] | None = None,
+        active_ir: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        context = ReviewContextBuilder().build(flowgraph_ir, block_index, environment)
+        context = ReviewContextBuilder().build(
+            flowgraph_ir, block_index, environment, task_spec, active_ir,
+        )
         validate_review_draft(document)
         if document.get("flowgraph_ir_id") != context["flowgraph_ir_id"]:
             raise ValueError("flowgraph_ir_id does not match the current flowgraph")
+        if context["task_spec_id"] is not None:
+            for field in ("task_spec_id", "active_ir_epoch", "review_state_id"):
+                if document.get(field) != context[field]:
+                    raise ValueError(f"{field} does not match the current trusted review context")
 
         provenance = document.get("provenance")
         if provenance.get("block_snapshot_id") != context["block_snapshot_id"]:
@@ -40,6 +48,9 @@ class DspReviewRecorder:
 
         artifact = copy.deepcopy(document)
         artifact["review_state_id"] = context["review_state_id"]
+        if context["task_spec_id"] is not None:
+            artifact["task_spec_id"] = context["task_spec_id"]
+            artifact["active_ir_epoch"] = context["active_ir_epoch"]
         fingerprint = json.dumps(
             artifact,
             ensure_ascii=False,

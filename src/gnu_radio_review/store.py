@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from gnu_radio_artifact_schema import validate_review_draft
+from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+
 
 class ReviewArtifactStore:
     """Persist reviews by content ID and find the review for one evidence state."""
@@ -22,13 +25,21 @@ class ReviewArtifactStore:
         for path in self._paths():
             review = self._read(path)
             if review.get("review_state_id") == review_state_id:
-                return review, path
-            if self._legacy_matches(
-                review,
-                flowgraph_ir_id,
-                block_snapshot_id,
-                environment_snapshot_id,
-            ):
+                artifact = review.get("artifact")
+                provenance = review.get("provenance")
+                if (not isinstance(artifact, dict) or
+                    artifact.get("status") != "advisory_unvalidated" or
+                    artifact.get("review_id") != FlowgraphIrRecorder.content_id(
+                        review, "dsp-review",
+                    ) or
+                    review.get("flowgraph_ir_id") != flowgraph_ir_id or
+                    not isinstance(provenance, dict) or
+                    provenance.get("block_snapshot_id") != block_snapshot_id or
+                    provenance.get("environment_snapshot_id") != environment_snapshot_id):
+                    raise ValueError("stored review does not match its evidence state")
+                draft = dict(review)
+                draft.pop("artifact", None)
+                validate_review_draft(draft)
                 return review, path
         return None
 
@@ -77,19 +88,3 @@ class ReviewArtifactStore:
         if not isinstance(document, dict):
             raise ValueError(f"{path} must contain a JSON object")
         return document
-
-    @staticmethod
-    def _legacy_matches(
-        review: dict[str, Any],
-        flowgraph_ir_id: str,
-        block_snapshot_id: str,
-        environment_snapshot_id: str,
-    ) -> bool:
-        provenance = review.get("provenance")
-        return (
-            review.get("review_state_id") is None
-            and review.get("flowgraph_ir_id") == flowgraph_ir_id
-            and isinstance(provenance, dict)
-            and provenance.get("block_snapshot_id") == block_snapshot_id
-            and provenance.get("environment_snapshot_id") == environment_snapshot_id
-        )

@@ -15,6 +15,7 @@ from typing import Any
 
 from gnu_radio_artifact_schema import validate_simulation_report
 from gnu_radio_compile import GrcCompiler
+from gnu_radio_flowgraph_ir.current import require_current_ir
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_review import ReviewerClearanceResolver
 import yaml
@@ -138,6 +139,7 @@ class SimulationRunner:
             _json(self.environment),
         )
         ir_id = ir["artifact"]["ir_id"]
+        require_current_ir(self.state_dir, ir_id)
         grc = self.state_dir / "generated" / ir_id / f"{self.task_id}.grc"
         if not grc.is_file() or grc.is_symlink():
             raise ValueError(f"missing exact task GRC: {grc}")

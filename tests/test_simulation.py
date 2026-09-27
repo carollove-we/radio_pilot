@@ -14,13 +14,21 @@ from unittest import mock
 import yaml
 
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_flowgraph_ir.current import write_pointer
 from gnu_radio_compile import GrcCompiler
 from gnu_radio_grc.emitter import GrcEmitter
-from gnu_radio_review import DspReviewRecorder, ReviewerClearanceRecorder
+from gnu_radio_review import (
+    DspReviewRecorder, ReviewContextBuilder, ReviewerClearanceRecorder,
+)
+from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_simulation import SimulationRunner
 
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 from .test_review import review_document
+
+
+SIMULATION_SESSION_ID = "test-simulation-session"
+SIMULATION_TASK_ID = TaskSpecStore.task_id_for_session(SIMULATION_SESSION_ID)
 
 
 def _installed_grc() -> bool:
@@ -43,10 +51,14 @@ def _network_sandbox_available() -> bool:
 
 def _fixture(root: Path, output_path: str | None = None,
              hardware_required: bool = False) -> tuple[SimulationRunner, Path]:
-    task_id = "task-aaaaaaaaaaaaaaaa"
+    task_id = SIMULATION_TASK_ID
     state = root / task_id
     (state / "flowgraphs").mkdir(parents=True)
     (state / "reviews").mkdir()
+    task_spec = TaskSpecStore().record(state, SIMULATION_SESSION_ID, [{
+        "message_id": "msg-simulation-user-1",
+        "text": "Read a complex IQ file, calculate magnitude, and write a WAV file.",
+    }])
     source = root / "tone.cf32"
     with source.open("wb") as stream:
         for index in range(9600):
@@ -72,10 +84,21 @@ def _fixture(root: Path, output_path: str | None = None,
         "kind": "catalog_symbol", "value": "False",
     }
     ir = FlowgraphIrRecorder().record(document, index, environment)
+    active = {"schema_version": "active-ir/v1",
+              "flowgraph_ir_id": ir["artifact"]["ir_id"], "epoch": 1}
+    write_pointer(state / "flowgraph-ir.json", ir)
+    write_pointer(state / "active-ir.json", active)
     review_draft = review_document(ir["artifact"]["ir_id"])
     review_draft["verdict"] = "plausible"
-    review = DspReviewRecorder().record(review_draft, ir, index, environment)
-    clearance = ReviewerClearanceRecorder().record(ir, review, index, environment)
+    context = ReviewContextBuilder().build(ir, index, environment, task_spec, active)
+    for field in ("task_spec_id", "active_ir_epoch", "review_state_id"):
+        review_draft[field] = context[field]
+    review = DspReviewRecorder().record(
+        review_draft, ir, index, environment, task_spec, active,
+    )
+    clearance = ReviewerClearanceRecorder().record(
+        ir, review, index, environment, task_spec, active,
+    )
     for path, value in (
         (root / "index.json", index),
         (root / "environment.json", environment),
@@ -98,7 +121,7 @@ class SimulationContractTests(unittest.TestCase):
             self.assertTrue(compiler._prepare()["compile_id"])
 
             def fake_command(_command, cwd, _timeout):
-                (cwd / "compiled" / "task_aaaaaaaaaaaaaaaa.py").write_text(
+                (cwd / "compiled" / f"{runner.task_id.replace('-', '_')}.py").write_text(
                     "print('compiled but never executed')\n", encoding="utf-8"
                 )
                 return {"exit_code": 0, "timed_out": False, "stdout": "ok\n",
