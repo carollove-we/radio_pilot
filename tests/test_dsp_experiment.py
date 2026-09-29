@@ -35,11 +35,21 @@ def _document(workflow: DspExperimentWorkflow, frequency: int = 1000) -> dict:
         workflow.state_dir / "flowgraph-ir.json").exists() else next(
         json.loads(path.read_text()) for path in (workflow.state_dir / "flowgraphs").glob("*.json")
     )
+    task_spec = workflow.core_context()["task_spec"]
     return {
         "schema_version": "dsp-experiment/v1",
         "flowgraph_ir_id": original["artifact"]["ir_id"],
+        "core_id": workflow.core_context()["core"]["artifact"]["core_id"],
+        "core_review_id": workflow.core_context()["core_review"]["core_review_id"],
         "core_node_ids": ["envelope"],
         "simulation_plan": {
+            "input_basis": {
+                "task_spec_id": task_spec["task_spec_id"],
+                "claims": [{"statement": "The original user request calls for a DSP test input",
+                            "source_kind": "user_message",
+                            "source_ref": task_spec["messages"][0]["message_id"]}],
+                "assumptions": ["A deterministic 1 kHz tone exercises the selected envelope path"],
+            },
             "assets": [
                 {"id": "test_input", "kind": "file", "direction": "input",
                  "path": "fixture://test_input", "format": "complex-f32-le"},
@@ -74,6 +84,22 @@ def _document(workflow: DspExperimentWorkflow, frequency: int = 1000) -> dict:
                              "derivation": f"The {frequency} Hz deterministic input produces a dominant AC component at {frequency} Hz"}],
         },
     }
+
+
+def _approve_core(workflow: DspExperimentWorkflow, node_ids: list[str] | None = None) -> tuple[dict, dict]:
+    original = workflow._original()[0]
+    selection = {"schema_version": "dsp-core-selection/v1",
+                 "flowgraph_ir_id": original["artifact"]["ir_id"],
+                 "core_node_ids": node_ids or ["envelope"]}
+    receipt = workflow.core_submit(selection)
+    review = workflow.core_review({
+        "schema_version": "dsp-core-review/v1",
+        "flowgraph_ir_id": selection["flowgraph_ir_id"],
+        "core_id": receipt["core_id"], "verdict": "approved",
+        "summary": "Selected original DSP nodes and boundaries are suitable for the test",
+        "findings": [],
+    })
+    return receipt, review
 
 
 def _review(document: dict, experiment_id: str, verdict: str = "approved") -> dict:
@@ -111,7 +137,143 @@ class DspExperimentTests(unittest.TestCase):
         original_grc.unlink()
         workflow = DspExperimentWorkflow(runner.state_dir, runner.task_id,
                                          runner.block_index, runner.environment)
+        _approve_core(workflow)
         return workflow, _document(workflow)
+
+    def test_core_review_is_required_before_fixture_generation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            core = workflow.core_context()["core"]
+            self.assertEqual(["envelope"], [node["id"] for node in core["core"]["nodes"]])
+            self.assertEqual(workflow.core_context()["task_spec"]["task_spec_id"],
+                             core["artifact"]["task_spec_id"])
+            (workflow.state_dir / "dsp-core-review.json").unlink()
+            with self.assertRaisesRegex(ValueError, "core has not received an independent review"):
+                workflow.submit(document)
+            self.assertFalse((workflow.state_dir / "dsp-experiments").exists())
+            selection = core["document"]
+            rejection = workflow.core_review({
+                "schema_version": "dsp-core-review/v1",
+                "flowgraph_ir_id": selection["flowgraph_ir_id"],
+                "core_id": core["artifact"]["core_id"],
+                "verdict": "revise_analyst", "summary": "Boundary is incomplete",
+                "findings": [{"code": "BOUNDARY", "evidence": "boundary_inputs",
+                              "reason": "The selected boundary needs review"}],
+            })
+            with self.assertRaisesRegex(ValueError, "core has not been approved"):
+                workflow.submit(document)
+            self.assertFalse((workflow.state_dir / "dsp-experiments").exists())
+            approved = workflow.core_review({
+                "schema_version": "dsp-core-review/v1",
+                "flowgraph_ir_id": selection["flowgraph_ir_id"],
+                "core_id": core["artifact"]["core_id"],
+                "verdict": "approved", "summary": "Core boundaries checked", "findings": [],
+            })
+            self.assertNotEqual(rejection["core_review_id"], approved["core_review_id"])
+            document["core_review_id"] = approved["core_review_id"]
+            receipt = workflow.submit(document)
+            self.assertEqual("awaiting_independent_review", receipt["status"])
+            with self.assertRaisesRegex(ValueError, "not received an independent review"):
+                workflow.generate()
+
+    def test_core_review_change_invalidates_experiment_and_stale_reference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            first = workflow.submit(document)
+            workflow.review(_review(document, first["experiment_id"]))
+            core = workflow.core_context()["core"]
+            updated = workflow.core_review({
+                "schema_version": "dsp-core-review/v1",
+                "flowgraph_ir_id": document["flowgraph_ir_id"],
+                "core_id": core["artifact"]["core_id"],
+                "verdict": "approved", "summary": "Independent second core judgment",
+                "findings": [],
+            })
+            self.assertFalse((workflow.state_dir / "dsp-experiment.json").exists())
+            self.assertFalse((workflow.state_dir / "dsp-experiment-review.json").exists())
+            with self.assertRaisesRegex(ValueError, "current approved core review"):
+                workflow.submit(document)
+            document["core_review_id"] = updated["core_review_id"]
+            second = workflow.submit(document)
+            self.assertNotEqual(first["experiment_id"], second["experiment_id"])
+            self.assertTrue(workflow.context()["review_required"])
+
+    def test_user_followup_invalidates_core_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            spec = TaskSpecStore().load(workflow.state_dir)
+            TaskSpecStore().record(
+                workflow.state_dir, spec["source_session_id"],
+                [*spec["messages"], {"message_id": "later-user-followup",
+                                     "text": "Use AM envelope containing 1 kHz audio"}],
+            )
+            for name in ("reviewer-clearance.json", "dsp-core.json", "dsp-core-review.json"):
+                self.assertFalse((workflow.state_dir / name).exists())
+            with self.assertRaises(FileNotFoundError):
+                workflow.submit(document)
+
+    def test_input_basis_requires_trusted_prompt_and_answer_references(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            original = workflow._original()[0]
+            task_spec = workflow.core_context()["task_spec"]
+            bad = copy.deepcopy(document)
+            bad["simulation_plan"]["input_basis"]["task_spec_id"] = "task-spec-0000000000000000"
+            with self.assertRaisesRegex(ValueError, "current TaskSpec"):
+                workflow.submit(bad)
+            bad = copy.deepcopy(document)
+            bad["simulation_plan"]["input_basis"]["claims"][0]["source_ref"] = "missing-message"
+            with self.assertRaisesRegex(ValueError, "unknown user message"):
+                workflow.submit(bad)
+            spec_with_followup = copy.deepcopy(task_spec)
+            spec_with_followup["messages"].append({
+                "message_id": "latest-correction", "text": "The modulation is FM, not AM",
+                "attachments": [],
+            })
+            with self.assertRaisesRegex(ValueError, "latest user message"):
+                workflow._check_input_basis(document, original, spec_with_followup)
+            spec_with_answer = copy.deepcopy(task_spec)
+            spec_with_answer["clarifications"] = [{
+                "message_id": "planner-question", "call_id": "question-call",
+                "questions": [{"question": "Which modulation?"}],
+                "answers": [["AM"]],
+            }]
+            with self.assertRaisesRegex(ValueError, "each answered Planner clarification"):
+                workflow._check_input_basis(document, original, spec_with_answer)
+            document["simulation_plan"]["input_basis"]["claims"].append({
+                "statement": "The user chose AM modulation", "source_kind": "clarification_answer",
+                "source_ref": "planner-question:question-call:0",
+            })
+            workflow._check_input_basis(document, original, spec_with_answer)
+            document["simulation_plan"]["input_basis"]["claims"][-1]["source_ref"] = "question-call:0"
+            with self.assertRaisesRegex(ValueError, "unknown clarification answer"):
+                workflow._check_input_basis(document, original, spec_with_answer)
+
+    def test_core_cli_actions_return_persisted_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            common = ["--state-dir", str(workflow.state_dir), "--task-id", workflow.task_id,
+                      "--index", str(workflow.block_index),
+                      "--environment", str(workflow.environment)]
+
+            def invoke(action: str, payload: dict | None = None) -> dict:
+                args = [action, *common]
+                if payload is not None:
+                    args.extend(["--document", json.dumps(payload)])
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    status = dsp_main(args)
+                self.assertEqual(0, status, stderr.getvalue())
+                return json.loads(stdout.getvalue())
+
+            selection = workflow.core_context()["core"]["document"]
+            submitted = invoke("core-submit", selection)
+            self.assertEqual(document["core_id"], submitted["core_id"])
+            context = invoke("core-context")
+            self.assertEqual(document["core_id"], context["core"]["artifact"]["core_id"])
+            self.assertEqual(document["core_review_id"], context["core_review"]["core_review_id"])
+            reviewed = invoke("core-review", context["core_review"]["document"])
+            self.assertEqual(document["core_review_id"], reviewed["core_review_id"])
 
     def test_stale_current_ir_cannot_reuse_earlier_clearance(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -226,6 +388,8 @@ class DspExperimentTests(unittest.TestCase):
             write_pointer(workflow.state_dir / "reviewer-clearance.json", new_clearance)
             self.assertNotEqual(old_clearance["artifact"]["clearance_id"],
                                 new_clearance["artifact"]["clearance_id"])
+            _approve_core(workflow)
+            document = _document(workflow)
             new_receipt = workflow.submit(document)
             self.assertNotEqual(old_receipt["experiment_id"], new_receipt["experiment_id"])
             self.assertTrue(workflow.context()["review_required"])
@@ -381,6 +545,7 @@ class DspExperimentTests(unittest.TestCase):
                 path.write_text(json.dumps(value))
             workflow = DspExperimentWorkflow(state, state.name, root / "index.json",
                                              root / "environment.json")
+            _approve_core(workflow)
             document = _document(workflow)
             document["simulation_plan"]["fixtures"][0]["sample_count"] = 9600
             receipt = workflow.submit(document)
@@ -416,6 +581,43 @@ class DspExperimentTests(unittest.TestCase):
                 code = flowgraph_main(args)
             self.assertEqual(0, code, out.getvalue())
             self.assertEqual(second["review_id"], json.loads(out.getvalue())["lineage"]["source_failure"]["artifact_id"])
+
+    def test_planner_revision_lineage_verifies_core_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            original, clearance, _, _ = workflow._original()
+            original_review = json.loads((workflow.state_dir / "reviews" /
+                                          f"{clearance['review_id']}.json").read_text())
+            (workflow.state_dir / "flowgraph-ir.json").write_text(json.dumps(original))
+            (workflow.state_dir / "dsp-review.json").write_text(json.dumps(original_review))
+            core_review = workflow.core_review({
+                "schema_version": "dsp-core-review/v1",
+                "flowgraph_ir_id": document["flowgraph_ir_id"],
+                "core_id": document["core_id"],
+                "verdict": "revise_planner",
+                "summary": "The original DSP operation is missing a required correction",
+                "findings": [{"code": "CORE_DESIGN", "evidence": "original_ir.nodes.envelope",
+                              "reason": "The original computation needs revision"}],
+            })
+            revised = copy.deepcopy(original)
+            revised.pop("artifact")
+            revised["assumptions"].append("Corrected after core review.")
+            revised["lineage"] = {
+                "parent_flowgraph_ir_id": original["artifact"]["ir_id"],
+                "source_review_id": original_review["artifact"]["review_id"],
+                "addressed_findings": ["CORE_DESIGN"],
+                "source_failure": {"kind": "core_review",
+                                   "artifact_id": core_review["core_review_id"]},
+            }
+            args = ["--state-dir", str(workflow.state_dir),
+                    "--index", str(workflow.block_index),
+                    "--environment", str(workflow.environment),
+                    "--document", json.dumps(revised)]
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                code = flowgraph_main(args)
+            self.assertEqual(0, code, out.getvalue())
+            self.assertEqual(core_review["core_review_id"],
+                             json.loads(out.getvalue())["lineage"]["source_failure"]["artifact_id"])
 
     def test_generated_dsp_grc_compiles_with_installed_grcc(self):
         if not shutil.which("grcc"):
@@ -473,8 +675,12 @@ class DspExperimentTests(unittest.TestCase):
                 workflow.submit(bad)
             bad = copy.deepcopy(document)
             bad["core_node_ids"] = ["source", "envelope"]
-            with self.assertRaisesRegex(ValueError, "side effects"):
+            with self.assertRaisesRegex(ValueError, "approved core unchanged"):
                 workflow.submit(bad)
+            with self.assertRaisesRegex(ValueError, "side effects"):
+                workflow.core_submit({"schema_version": "dsp-core-selection/v1",
+                                      "flowgraph_ir_id": document["flowgraph_ir_id"],
+                                      "core_node_ids": ["source", "envelope"]})
             bad = copy.deepcopy(document)
             bad["simulation_plan"]["assets"][0]["sha256"] = "0" * 64
             with self.assertRaisesRegex(ValueError, "fixture hash differs"):

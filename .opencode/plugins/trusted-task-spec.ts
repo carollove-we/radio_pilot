@@ -82,6 +82,38 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     }
   }
 
+  function questionClarifications(item: { info: any; parts: any[] }) {
+    if (item.info.role !== "assistant") return []
+    const clarifications: Array<{
+      message_id: string
+      call_id: string
+      questions: any[]
+      answers: string[][]
+    }> = []
+    for (const part of item.parts) {
+      if (part.type !== "tool" || part.tool !== "question" ||
+          part.state?.status !== "completed") continue
+      const questions = part.state.input?.questions
+      const answers = part.state.metadata?.answers
+      if (!item.info.id || !part.callID || !Array.isArray(questions) ||
+          !questions.length || !Array.isArray(answers) ||
+          answers.length !== questions.length ||
+          questions.some((question) => !question || typeof question.question !== "string" ||
+            !question.question.trim()) ||
+          answers.some((answer) => !Array.isArray(answer) ||
+            answer.some((value) => typeof value !== "string"))) {
+        throw new Error("completed OpenCode question has malformed prompts or answers")
+      }
+      clarifications.push({
+        message_id: item.info.id,
+        call_id: part.callID,
+        questions,
+        answers,
+      })
+    }
+    return clarifications
+  }
+
   async function capture(
     sessionID: string,
     current?: { info: any; parts: any[] },
@@ -99,13 +131,33 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     if (response.error || !response.data) {
       throw new Error("cannot read root OpenCode session messages")
     }
-    const records = response.data.filter((item) => item.info.role === "user")
+    const records = [...response.data]
     if (current?.info.id) {
       const position = records.findIndex((item) => item.info.id === current.info.id)
       if (position >= 0) records[position] = current
       else records.push(current)
     }
-    const messages = records.map(userMessage).filter((item) => item !== null)
+    const messages: Array<NonNullable<ReturnType<typeof userMessage>>> = []
+    const clarifications: ReturnType<typeof questionClarifications> = []
+    const event_order: Array<
+      { kind: "user_message"; message_id: string } |
+      { kind: "question_answer"; message_id: string; call_id: string }
+    > = []
+    for (const item of records) {
+      const message = userMessage(item)
+      if (message) {
+        messages.push(message)
+        event_order.push({ kind: "user_message", message_id: message.message_id })
+      }
+      for (const clarification of questionClarifications(item)) {
+        clarifications.push(clarification)
+        event_order.push({
+          kind: "question_answer",
+          message_id: clarification.message_id,
+          call_id: clarification.call_id,
+        })
+      }
+    }
     if (!messages.length) throw new Error("no user-authored Planner request is available")
 
     const state = stateForSession(worktree, root.id)
@@ -123,7 +175,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         stderr: "pipe",
       },
     )
-    child.stdin.write(JSON.stringify(messages))
+    child.stdin.write(JSON.stringify({ messages, clarifications, event_order }))
     child.stdin.end()
     const [, stderr, exitCode] = await Promise.all([
       new Response(child.stdout).text(),

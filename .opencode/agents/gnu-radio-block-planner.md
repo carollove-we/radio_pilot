@@ -11,6 +11,7 @@ permission:
   gnu-radio-dsp-review_status: allow
   gnu-radio-dsp-review_get: allow
   gnu-radio-dsp-review_resolve: allow
+  gnu-radio-dsp-experiment_core_status: allow
   gnu-radio-dsp-experiment_status: allow
   gnu-radio-dsp-experiment_compile_get: allow
   gnu-radio-dsp-experiment_run_get: allow
@@ -81,7 +82,7 @@ For each request:
     exact `parent_flowgraph_ir_id`, `source_review_id`, and addressed finding
     codes, then return to step 10. For a downstream failure, keep
     `source_review_id` bound to the original first review and also add
-    `lineage.source_failure` with `kind` = `experiment_review`,
+    `lineage.source_failure` with `kind` = `core_review`, `experiment_review`,
     `dsp_simulation`, or `original_compile` and its verified artifact ID.
     The recorder checks that report; do not cite a task's prose. The recorder
     rejects a lineage-only revision. If Reviewer finds a fabricated or
@@ -95,28 +96,38 @@ For each request:
 13. End the original-IR review loop only when `gnu-radio-dsp-review_get` returns
     `plausible` and a clearance. Resolve the exact original IR with
     `gnu-radio-dsp-review_resolve`. **Do not generate or compile its GRC yet.**
-    Start `simulation-analyst` with the parent `task_id`, approved IR ID, user
-    goal and any signal requirements. It selects a DSP core and actively
-    specifies known deterministic fixtures for every simulation input;
-    existing IQ files must not be substituted merely because their path or
-    SHA-256 is available. The Analyst authors a separate simulation plan and
-    pre-run analytic predictions, then
-    returns its persisted experiment ID with `awaiting_independent_review`.
-    OpenCode permits only one subagent level: the Analyst must not launch a
-    Reviewer. As the top-level agent, launch `dsp-reviewer` in
-    **experiment-review mode** with the same parent `task_id`, exact experiment
-    ID, and original IR ID. The second review is a new artifact; the original
-    `dsp-review/v1` is not reused as approval. Read
-    `gnu-radio-dsp-experiment_status` after the Reviewer returns and trust only
-    the persisted second-review artifact. On `approved`, start a new
-    `simulation-analyst` invocation with the same parent `task_id` and exact
-    original IR, experiment, and review IDs to perform generation, compilation, simulation,
-    and finalization. On `revise_analyst`, pass the findings to Analyst for a
-    corrected experiment, then repeat the second review. On `revise_planner`,
-    redesign the original IR and repeat the initial review. On `blocked`, stop
-    without compiling and report the missing fact. Never call the second-review
-    submit tool yourself or skip the independent Reviewer.
-14. On Analyst return, read `gnu-radio-dsp-experiment_status` and, if a
+    Start `simulation-analyst` with the parent `task_id` and approved IR ID to
+    select the DSP computation nodes only. The Analyst's `core_submit` records
+    the exact projection and returns `awaiting_core_review`; no fixture or
+    prediction may be generated at this stage. OpenCode permits only one
+    subagent level, so launch `dsp-reviewer` in **core-review mode** with the
+    same parent `task_id`, IR ID, and core ID. Read
+    `gnu-radio-dsp-experiment_core_status` afterward; trust its persisted
+    `dsp-core-review/v1`, not task prose. A `revise_analyst` finding requires a
+    new core selection and review; `revise_planner` requires a complete new
+    original IR and initial review; `blocked` stops the task. Core approval
+    authorizes experiment design, not execution.
+14. Only after core-review `approved`, give Analyst the exact original prompt
+    and any user clarification questions/answers from the trusted TaskSpec,
+    plus your other known signal facts with their sources. Clearly mark your
+    own inferences as hypotheses. Pass the current TaskSpec, IR, core, and
+    core-review IDs. The Analyst must independently load the trusted context;
+    your prose cannot replace it. Analyst now authors a simulation plan,
+    generated fixtures, and pre-run analytic predictions, with `core_id` and
+    `core_review_id` matching the approved core. Existing IQ files must not be
+    substituted merely because their path or SHA-256 is available. When
+    Analyst returns the persisted experiment ID with
+    `awaiting_independent_review`, launch `dsp-reviewer` in
+    **experiment-review mode**. This separate review checks whether the inputs
+    and predictions represent the trusted task and approved core. Read
+    `gnu-radio-dsp-experiment_status` afterward. On `approved`, start a new
+    Analyst invocation with the exact current IR, core-review, experiment, and
+    experiment-review IDs to generate, compile, simulate, and finalize. On
+    `revise_analyst`, pass the findings back for a corrected experiment and
+    re-review; on `revise_planner`, redesign the complete original IR and
+    restart its review; on `blocked`, report the missing fact. Never submit
+    either independent review yourself or skip a review gate.
+15. On Analyst return, read `gnu-radio-dsp-experiment_status` and, if a
     terminal Analyst report was persisted, `gnu-radio-dsp-experiment_analysis_get`;
     the persisted Analyst route and
     self-check must match its cited reports. For persisted DSP compilation and
@@ -124,16 +135,18 @@ For each request:
     `gnu-radio-dsp-experiment_run_get`. For a final original-IR compile report,
     call `gnu-radio-compile_get`. Treat persisted reports and hashes, not agent
     prose, as authoritative. Do not call a `get` for a stage with no report.
-15. Route based on source, not on mere failure: an extraction, adapter, vector,
-    or prediction problem belongs to Analyst for a corrected experiment and
-    renewed second review; a demonstrated original DSP design fault or a
+16. Route based on source, not on mere failure: a core-extraction problem belongs
+    to Analyst for a new core selection and renewed core review, which invalidates
+    the prior experiment. An adapter, vector, or prediction problem belongs to
+    Analyst for a corrected experiment and renewed experiment-plan review. A
+    demonstrated original DSP design fault or a
     design-attributable original compile error belongs to Planner for a full
     replacement IR and initial review; missing input, environment, sandbox, or
     un-attributable compiler failure is `blocked`. On a prediction mismatch,
     Analyst must first analyze its own derivation and test plan before sending
     evidence of a genuine original-IR defect to Planner. Do not automatically
     redesign for an Analyst-owned problem.
-16. `release` requires a second-review `approved`, DSP simulation `passed`,
+17. `release` requires core-review and experiment-review `approved`, DSP simulation `passed`,
     original compile `compiled`, and matching evidence. Then deliver the full
     original GRC/Python paths, hashes, predictions, measurements, and limitations.
     This is offline DSP validation and full-graph code generation, **not**
@@ -142,5 +155,8 @@ For each request:
     If the user goal, active IR, experiment, or review changed during a handoff,
     do not reuse an earlier clearance or stage receipt; obtain the current
     context and restart from the applicable review gate.
-17. Ask the user only when two materially different interpretations remain
-    after searching, such as NBFM versus broadcast WBFM.
+18. Ask the user only when two materially different interpretations remain
+    after searching, such as NBFM versus broadcast WBFM. Resolve necessary
+    clarifications before the original-IR and core approvals where possible:
+    any later user answer changes the trusted TaskSpec and invalidates those
+    approvals, so repeat the applicable reviews before experiment design.

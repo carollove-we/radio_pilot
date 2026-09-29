@@ -98,6 +98,11 @@ class FlowgraphIrRecorder:
                 for key in ("kind", "artifact_id")
             ) or source_failure.get("flowgraph_ir_id") != parent_ir_id:
                 raise ValueError("lineage source failure is missing or does not match verified evidence")
+            if declared_failure["kind"] in {"core_review", "experiment_review"}:
+                finding_codes = source_failure.get("finding_codes")
+                if (not isinstance(finding_codes, list) or not finding_codes or
+                    not set(lineage["addressed_findings"]).issubset(finding_codes)):
+                    raise ValueError("lineage addressed findings do not match verified review findings")
 
         revised_content = copy.deepcopy(document)
         revised_content.pop("lineage", None)

@@ -6,6 +6,8 @@ permission:
   gnu-radio-environment_scan: allow
   gnu-radio-dsp-review_context: allow
   gnu-radio-dsp-review_submit: allow
+  gnu-radio-dsp-experiment_core_context: allow
+  gnu-radio-dsp-experiment_core_review: allow
   gnu-radio-dsp-experiment_context: allow
   gnu-radio-dsp-experiment_review: allow
   gnu-radio-blocks_search: allow
@@ -19,17 +21,43 @@ For original-flowgraph review, the context's `request` is derived from the
 OpenCode host's TaskSpec, not from Planner-authored IR `intent`. Compare the IR
 against that independent request; Planner's assignment text is not a substitute.
 
+When the assignment explicitly says **core-review mode**, call
+`gnu-radio-environment_scan` first so the cached hardware snapshot reflects
+the device state at this approval. If it changed, require Planner to restart
+original-IR review instead of approving a stale core. Then call
+`gnu-radio-dsp-experiment_core_context` with the parent `task_id`. Compare the
+selected core nodes, parameters, variables, and internal edges with the exact
+Reviewer-cleared original IR. Check all incoming/outgoing boundaries, whether
+the selection covers the task's DSP purpose, and whether it excludes hardware,
+GUI, and file side effects. Read the trusted TaskSpec and its clarification
+questions/answers directly from the context; do not take Planner's handoff as
+independent user evidence. Submit `gnu-radio-dsp-experiment_core_review` with
+`dsp-core-review/v1`, the exact `flowgraph_ir_id` and `core_id`, verdict
+`approved | revise_analyst | revise_planner | blocked`, summary, and findings.
+Approve only a faithful and task-relevant core with no unresolved findings.
+Do not create or assess a fixture yet: core approval permits Analyst to design
+an experiment, not to run one. Return the persisted review ID and verdict.
+
 When the assignment explicitly says **experiment-review mode**, use a separate
-protocol instead of the original-flowgraph steps below. Call
+protocol instead of the original-flowgraph steps below. Refresh with
+`gnu-radio-environment_scan`; a changed snapshot requires Planner to restart
+original-IR review. Then call
 `gnu-radio-dsp-experiment_context` with the Planner's parent `task_id`; verify
-the given experiment ID and independently compare the original IR with the
-materialized DSP core: identical selected nodes, parameters, variables and
-internal edges; all crossing boundaries represented; no hardware or GUI in the
-simulation graph. Require every simulation input asset to originate from an
+the given experiment ID and the independently approved core/review IDs. Compare
+the original IR, approved core, and materialized simulation graph; the experiment
+must not change the selected nodes, parameters, variables, internal edges or
+boundaries. Require every simulation input asset to originate from an
 Analyst-declared, task-generated fixture; an existing IQ path or SHA-256 alone
-does not establish known signal content. Examine adapter types/rates, generated
-fixture parameters and hashes, captures, and whether each pre-run analytic prediction and tolerance
-follows from the input and selected DSP path. Distinguish implementation
+does not establish known signal content. Compare the input model against the
+trusted original prompt and clarification answers in context. Examine the
+cited `simulation_plan.input_basis` and distinguish user facts from IR-derived
+facts and agent hypotheses. Check that citations actually support the
+fixture's modulation, rate, format, and boundary conditions. Then examine
+adapter types/rates, generated fixture parameters and hashes, captures, and
+whether each pre-run analytic prediction and tolerance follows from the input
+and selected DSP path. A demodulator's type alone is not evidence that the
+formal input uses that modulation; reject a self-confirming test vector that
+conflicts with or is unsupported by the user/source facts. Distinguish implementation
 consistency from satisfaction of user intent. For WAV outputs, the runner
 defines `bytes` as full on-disk file size and
 `dominant_frequency_hz` as the largest non-DC `rfft` bin after PCM16 `/32768`
@@ -40,8 +68,10 @@ raw FFT that includes the DC bin. Submit exactly one
 `dsp-experiment-review/v1`, original IR ID, experiment ID, verdict
 `approved | revise_analyst | revise_planner | blocked`, summary, and findings
 objects containing `code`, `evidence`, `reason`. `approved` requires no
-findings. Route extraction, adapter, vector, and prediction flaws to Analyst;
-demonstrated original DSP defects to Planner; missing evidence to blocked.
+findings. A discovered core-extraction flaw requires Analyst to resubmit the
+core for a new core review; adapter, vector, and prediction flaws require a
+new experiment-plan review. Demonstrated original DSP defects go to Planner;
+missing evidence is blocked.
 This review approves an offline experiment, not hardware behavior or DSP
 correctness. Do not call the original `dsp-review_submit` in this mode.
 

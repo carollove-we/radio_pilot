@@ -1,5 +1,7 @@
 import path from "node:path"
 import { tool } from "@opencode-ai/plugin"
+import coreSelectionSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-core-selection-v1.schema.json"
+import coreReviewSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-core-review-v1.schema.json"
 import experimentSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-experiment-v1.schema.json"
 import experimentReviewSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-experiment-review-v1.schema.json"
 import analysisSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-analysis-v1.schema.json"
@@ -42,6 +44,42 @@ const expectedIDs = {
   expected_review_id: tool.schema.string().regex(/^dsp-experiment-review-[a-f0-9]{16}$/),
 }
 
+export const core_submit = tool({
+  description: "Select DSP computation nodes from the cleared original IR. The tool projects the exact core and records it for independent core review; it does not create simulation input or GRC.",
+  args: { task_id: parentTaskID, document: zodFromJsonSchema(coreSelectionSchema) },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("core-submit", context.worktree, state.taskID, state.stateDir, args.document)
+  },
+})
+
+export const core_context = tool({
+  description: "Load the cleared original IR, trusted user request and clarifications, exact DSP core projection, and current independent core review.",
+  args: { task_id: parentTaskID },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("core-context", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
+export const core_review = tool({
+  description: "Reviewer records an independent decision on DSP core selection and boundary coverage, before any simulation input is generated.",
+  args: { task_id: parentTaskID, document: zodFromJsonSchema(coreReviewSchema) },
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id)
+    return invoke("core-review", context.worktree, state.taskID, state.stateDir, args.document)
+  },
+})
+
+export const core_status = tool({
+  description: "Planner verifies the persisted DSP core selection and independent core-review decision.",
+  args: {},
+  async execute(_args, context) {
+    const state = stateForSession(context.worktree, context.sessionID)
+    return invoke("core-context", context.worktree, state.taskID, state.stateDir)
+  },
+})
+
 function expectation(args: { expected_ir_id: string, expected_experiment_id: string,
                              expected_review_id: string }) {
   return { irID: args.expected_ir_id, experimentID: args.expected_experiment_id,
@@ -49,7 +87,7 @@ function expectation(args: { expected_ir_id: string, expected_experiment_id: str
 }
 
 export const submit = tool({
-  description: "Freeze Analyst-selected verbatim DSP nodes/edges from approved IR, task-generated known input fixtures and hashes, simulation adapters, and pre-run numeric predictions. External IQ files are not accepted as simulation inputs. No GRC is generated.",
+  description: "Bind an independently approved DSP core to sourced task facts, task-generated known input fixtures and hashes, simulation adapters, and pre-run numeric predictions. External IQ files are not accepted as simulation inputs. No GRC is generated.",
   args: { task_id: parentTaskID, document: zodFromJsonSchema(experimentSchema) },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)
@@ -67,7 +105,7 @@ export const context = tool({
 })
 
 export const review = tool({
-  description: "Reviewer records the second, independent review of core extraction, boundaries, adapters, and pre-run predictions. Only approved verdict opens simulation.",
+  description: "Reviewer records the separate simulation-plan review of input provenance, fixture relevance, adapters, and pre-run predictions against an already approved DSP core. Only approved verdict opens simulation.",
   args: { task_id: parentTaskID, document: zodFromJsonSchema(experimentReviewSchema) },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)

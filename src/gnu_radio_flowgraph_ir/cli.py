@@ -93,7 +93,16 @@ def _record(args: argparse.Namespace) -> int:
             from gnu_radio_compile import GrcCompiler
 
             task_id = args.state_dir.name
-            if kind == "experiment_review":
+            if kind == "core_review":
+                workflow = DspExperimentWorkflow(args.state_dir, task_id,
+                                                 args.index, args.environment)
+                review = workflow._core_review()
+                if review["document"]["verdict"] != "revise_planner":
+                    raise ValueError("core review is not a Planner revision finding")
+                verified_id = review["core_review_id"]
+                verified_ir_id = review["document"]["flowgraph_ir_id"]
+                finding_codes = [item["code"] for item in review["document"]["findings"]]
+            elif kind == "experiment_review":
                 workflow = DspExperimentWorkflow(args.state_dir, task_id,
                                                  args.index, args.environment)
                 review = workflow._review()
@@ -101,6 +110,7 @@ def _record(args: argparse.Namespace) -> int:
                     raise ValueError("experiment review is not a Planner revision finding")
                 verified_id = review["review_id"]
                 verified_ir_id = review["document"]["flowgraph_ir_id"]
+                finding_codes = [item["code"] for item in review["document"]["findings"]]
             elif kind == "dsp_simulation":
                 workflow = DspExperimentWorkflow(args.state_dir, task_id,
                                                  args.index, args.environment)
@@ -122,6 +132,8 @@ def _record(args: argparse.Namespace) -> int:
                 raise ValueError("lineage source failure ID differs from verified report")
             source_failure = {"kind": kind, "artifact_id": verified_id,
                               "flowgraph_ir_id": verified_ir_id}
+            if kind in {"core_review", "experiment_review"}:
+                source_failure["finding_codes"] = finding_codes
         artifact = FlowgraphIrRecorder().record(
             document,
             index,

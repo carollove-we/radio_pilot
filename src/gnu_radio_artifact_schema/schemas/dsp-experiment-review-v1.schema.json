@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gnu-radio-agent.local/schemas/dsp-experiment-review-v1.schema.json",
-  "title": "Independent review of DSP extraction and frozen experiment",
+  "title": "Independent review of the frozen simulation input, adapters, and predictions",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "flowgraph_ir_id", "experiment_id", "verdict", "summary", "findings"],

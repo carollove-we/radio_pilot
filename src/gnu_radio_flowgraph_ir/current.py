@@ -17,7 +17,8 @@ from typing import Any, Iterator
 
 ACTIVE_IR_VERSION = "active-ir/v1"
 CURRENT_POINTERS = (
-    "dsp-review.json", "reviewer-clearance.json", "dsp-experiment.json",
+    "dsp-review.json", "reviewer-clearance.json", "dsp-core.json",
+    "dsp-core-review.json", "dsp-experiment.json",
     "dsp-experiment-review.json", "dsp-analysis.json",
 )
 

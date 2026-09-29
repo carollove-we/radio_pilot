@@ -16,7 +16,7 @@ from gnu_radio_review import (
     ReviewerClearanceResolver,
 )
 from gnu_radio_review.task_spec import TaskSpecStore
-from gnu_radio_flowgraph_ir.current import write_pointer
+from gnu_radio_flowgraph_ir.current import CURRENT_POINTERS, write_pointer
 
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 
@@ -362,6 +362,155 @@ class ReviewArtifactStoreTests(unittest.TestCase):
 
 
 class TaskSpecStoreTests(unittest.TestCase):
+    @staticmethod
+    def _clarification(message_id: str = "msg-planner-1", call_id: str = "call-question-1",
+                       answer: str = "AM") -> dict:
+        return {
+            "message_id": message_id,
+            "call_id": call_id,
+            "questions": [{
+                "question": "Which modulation?", "header": "Modulation",
+                "options": [{"label": "AM", "description": "Envelope detection"}],
+            }],
+            "answers": [[answer]],
+        }
+
+    def test_question_answers_are_distinct_from_user_messages_and_invalidate_clearance(self):
+        source_session_id = "task-spec-questions"
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / TaskSpecStore.task_id_for_session(source_session_id)
+            store = TaskSpecStore()
+            messages = [{"message_id": "msg-user-1", "text": "Demodulate a signal"}]
+            first = store.record(state, source_session_id, messages)
+            for name in CURRENT_POINTERS:
+                (state / name).write_text("stale", encoding="utf-8")
+
+            clarification = self._clarification()
+            second = store.record(state, source_session_id, messages, [clarification])
+            self.assertEqual("task-spec/v2", second["schema_version"])
+            self.assertNotEqual(first["task_spec_id"], second["task_spec_id"])
+            self.assertEqual(messages[0]["text"], second["messages"][0]["text"])
+            self.assertEqual([clarification], second["clarifications"])
+            self.assertIn("[Planner question: Which modulation?]", store.request_text(second))
+            self.assertIn("[User answer: AM]", store.request_text(second))
+            self.assertTrue(all(not (state / name).exists() for name in CURRENT_POINTERS))
+            self.assertTrue((state / "task-specs" / f"{first['task_spec_id']}.json").exists())
+            self.assertEqual(second, store.load(state))
+            self.assertEqual(second["task_spec_id"], store.record(
+                state, source_session_id, messages, [clarification],
+            )["task_spec_id"])
+
+    def test_later_user_correction_follows_earlier_question_answer(self):
+        source_session_id = "task-spec-chronology"
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / TaskSpecStore.task_id_for_session(source_session_id)
+            store = TaskSpecStore()
+            first_message = {"message_id": "msg-user-1", "text": "Demodulate the signal"}
+            correction = {"message_id": "msg-user-2", "text": "Correction: use FM, not AM"}
+            clarification = self._clarification()
+            first_order = [
+                {"kind": "user_message", "message_id": "msg-user-1"},
+                {"kind": "question_answer", "message_id": "msg-planner-1",
+                 "call_id": "call-question-1"},
+            ]
+            first = store.record(state, source_session_id, [first_message],
+                                 [clarification], first_order)
+            order = [*first_order, {"kind": "user_message", "message_id": "msg-user-2"}]
+            second = store.record(state, source_session_id, [first_message, correction],
+                                  [clarification], order)
+            request = store.request_text(second)
+            self.assertLess(request.index("User answer: AM"), request.index("Correction: use FM"))
+            self.assertEqual(order, second["event_order"])
+            self.assertNotEqual(first["task_spec_id"], second["task_spec_id"])
+            self.assertEqual(second, store.load(state))
+            with self.assertRaisesRegex(ValueError, "interaction order changed or was truncated"):
+                store.record(state, source_session_id, [first_message, correction],
+                             [clarification], [order[0], order[2], order[1]])
+            with self.assertRaisesRegex(ValueError, "omits a message or answer"):
+                store.record(state, source_session_id, [first_message, correction],
+                             [clarification], order[:2])
+
+    def test_v2_without_event_order_remains_readable(self):
+        source_session_id = "task-spec-v2-before-event-order"
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / TaskSpecStore.task_id_for_session(source_session_id)
+            state.mkdir()
+            (state / "task-specs").mkdir()
+            store = TaskSpecStore()
+            spec = {
+                "schema_version": "task-spec/v2",
+                "task_id": state.name,
+                "source_session_id": source_session_id,
+                "source": "opencode_root_user_messages_and_question_answers",
+                "messages": [{
+                    "message_id": "msg-user-1", "text": "Demodulate", "attachments": [],
+                }],
+                "clarifications": [self._clarification()],
+            }
+            spec["task_spec_id"] = store.content_id(spec)
+            content = json.dumps(spec, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+            (state / "task-spec.json").write_text(content, encoding="utf-8")
+            (state / "task-specs" / f"{spec['task_spec_id']}.json").write_text(
+                content, encoding="utf-8",
+            )
+            self.assertEqual(spec, store.load(state))
+            corrected = store.record(state, source_session_id, [
+                spec["messages"][0],
+                {"message_id": "msg-user-2", "text": "Correction: FM"},
+            ], spec["clarifications"], [
+                {"kind": "user_message", "message_id": "msg-user-1"},
+                {"kind": "question_answer", "message_id": "msg-planner-1",
+                 "call_id": "call-question-1"},
+                {"kind": "user_message", "message_id": "msg-user-2"},
+            ])
+            self.assertLess(store.request_text(corrected).index("User answer: AM"),
+                            store.request_text(corrected).index("Correction: FM"))
+
+    def test_question_answer_history_cannot_change_or_shrink(self):
+        source_session_id = "task-spec-question-history"
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / TaskSpecStore.task_id_for_session(source_session_id)
+            store = TaskSpecStore()
+            messages = [{"message_id": "msg-user-1", "text": "Original request"}]
+            first = self._clarification()
+            store.record(state, source_session_id, messages, [first])
+            with self.assertRaisesRegex(ValueError, "question-answer history changed or was truncated"):
+                store.record(state, source_session_id, messages, [])
+            with self.assertRaisesRegex(ValueError, "question-answer history changed or was truncated"):
+                store.record(state, source_session_id, messages, [self._clarification(answer="FM")])
+            second = self._clarification("msg-planner-2", "call-question-2", "1 kHz")
+            appended = store.record(state, source_session_id, messages, [first, second])
+            self.assertEqual([first, second], appended["clarifications"])
+            with self.assertRaisesRegex(ValueError, "unique"):
+                store.record(state, source_session_id, messages, [first, first])
+
+    def test_legacy_v1_task_spec_is_readable_then_migrates(self):
+        source_session_id = "task-spec-legacy"
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / TaskSpecStore.task_id_for_session(source_session_id)
+            state.mkdir()
+            (state / "task-specs").mkdir()
+            store = TaskSpecStore()
+            legacy = {
+                "schema_version": "task-spec/v1",
+                "task_id": state.name,
+                "source_session_id": source_session_id,
+                "source": "opencode_root_user_messages",
+                "messages": [{
+                    "message_id": "msg-user-1", "text": "Original request", "attachments": [],
+                }],
+            }
+            legacy["task_spec_id"] = store.content_id(legacy)
+            content = json.dumps(legacy, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+            (state / "task-spec.json").write_text(content, encoding="utf-8")
+            (state / "task-specs" / f"{legacy['task_spec_id']}.json").write_text(
+                content, encoding="utf-8",
+            )
+            self.assertEqual(legacy, store.load(state))
+            updated = store.record(state, source_session_id, legacy["messages"])
+            self.assertEqual("task-spec/v2", updated["schema_version"])
+            self.assertNotEqual(legacy["task_spec_id"], updated["task_spec_id"])
+
     def test_repeated_capture_is_stable_and_history_cannot_shrink(self):
         source_session_id = "task-spec-stability"
         with tempfile.TemporaryDirectory() as directory:

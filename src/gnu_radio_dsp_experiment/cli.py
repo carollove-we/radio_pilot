@@ -12,7 +12,8 @@ from .workflow import DspExperimentWorkflow
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gra-dsp-experiment")
-    parser.add_argument("action", choices=("submit", "context", "review", "generate",
+    parser.add_argument("action", choices=("core-submit", "core-context", "core-review",
+                                           "submit", "context", "review", "generate",
                                            "compile", "compile-get", "run", "run-get",
                                            "finalize", "report", "analysis-get"))
     parser.add_argument("--state-dir", type=Path, required=True)
@@ -37,16 +38,19 @@ def main(argv: list[str] | None = None) -> int:
                 expected_experiment_id=args.expect_experiment_id,
                 expected_review_id=args.expect_review_id,
             )
-            if args.action in {"submit", "review", "report"}:
+            if args.action in {"core-submit", "core-review", "submit", "review", "report"}:
                 if not args.document:
-                    raise ValueError("--document is required for submit/review/report")
+                    raise ValueError("--document is required for core-submit/core-review/submit/review/report")
                 document = json.loads(args.document)
                 if not isinstance(document, dict):
                     raise ValueError("document must be a JSON object")
-                result = {"submit": workflow.submit, "review": workflow.review,
+                result = {"core-submit": workflow.core_submit,
+                          "core-review": workflow.core_review,
+                          "submit": workflow.submit, "review": workflow.review,
                           "report": workflow.report}[args.action](document)
             else:
                 result = {
+                    "core-context": workflow.core_context,
                     "context": workflow.context, "generate": workflow.generate,
                     "compile": workflow.compile, "compile-get": workflow.compile_get,
                     "run": workflow.run, "run-get": workflow.run_get,

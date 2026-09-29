@@ -17,11 +17,13 @@ from gnu_radio_artifact_schema import (
     validate_dsp_analysis, validate_dsp_compile_report, validate_dsp_experiment,
     validate_dsp_experiment_review, validate_dsp_simulation_report,
 )
+from gnu_radio_artifact_schema.validator import _validate
 from gnu_radio_compile.compiler import GrcCompiler, _json, _semantic_grc, _sha256
 from gnu_radio_flowgraph_ir.current import require_current_ir
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_review import ReviewerClearanceResolver
+from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_simulation.runner import SimulationRunner, _wav_metrics
 
 
@@ -152,7 +154,7 @@ def _fixture_bytes(spec: dict[str, Any]) -> bytes:
 
 
 class DspExperimentWorkflow:
-    """Freeze an exact core projection, independently review it, then test before full compile."""
+    """Review an exact core, then separately review and run its frozen experiment."""
 
     FIXTURE_GENERATOR = "analytical-tone/v1"
 
@@ -189,11 +191,10 @@ class DspExperimentWorkflow:
         return original, clearance, index, environment
 
     @staticmethod
-    def _materialize(document: dict[str, Any], original: dict[str, Any],
-                     index: dict[str, Any], environment: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        validate_dsp_experiment(document)
+    def _project_core(document: dict[str, Any], original: dict[str, Any],
+                      index: dict[str, Any]) -> dict[str, Any]:
         if document["flowgraph_ir_id"] != original["artifact"]["ir_id"]:
-            raise ValueError("DSP experiment refers to a different original IR")
+            raise ValueError("DSP core refers to a different original IR")
         selected = set(document["core_node_ids"])
         all_nodes = {node["id"]: node for node in original["nodes"]}
         if selected - all_nodes.keys():
@@ -226,6 +227,201 @@ class DspExperimentWorkflow:
             "nodes": core_nodes, "connections": internal, "variables": core_variables,
             "boundary_inputs": incoming, "boundary_outputs": outgoing,
         }
+        return core
+
+    @staticmethod
+    def _core_id(document: dict[str, Any], clearance: dict[str, Any],
+                 task_spec: dict[str, Any]) -> str:
+        return _id("dsp-core", {
+            "document": document,
+            "original_clearance_id": clearance["artifact"]["clearance_id"],
+            "task_spec_id": task_spec["task_spec_id"],
+            "active_ir_epoch": clearance.get("active_ir_epoch"),
+        })
+
+    def core_submit(self, document: dict[str, Any]) -> dict[str, Any]:
+        _validate(document, "dsp-core-selection-v1.schema.json", "DSP core selection")
+        original, clearance, index, _ = self._original()
+        task_spec = TaskSpecStore().load(self.state_dir)
+        core = self._project_core(document, original, index)
+        core_id = self._core_id(document, clearance, task_spec)
+        artifact = {
+            "document": copy.deepcopy(document), "core": core,
+            "artifact": {
+                "core_id": core_id,
+                "original_clearance_id": clearance["artifact"]["clearance_id"],
+                "task_spec_id": task_spec["task_spec_id"],
+                "active_ir_epoch": clearance.get("active_ir_epoch"),
+                "recorded_at": _now(),
+            },
+        }
+        history = self.state_dir / "dsp-cores" / core_id / "core.json"
+        if history.is_file():
+            prior = _json(history)
+            if (prior.get("document") != document or prior.get("core") != core or
+                prior.get("artifact", {}).get("core_id") != core_id or
+                prior.get("artifact", {}).get("original_clearance_id") != clearance["artifact"]["clearance_id"] or
+                prior.get("artifact", {}).get("task_spec_id") != task_spec["task_spec_id"] or
+                prior.get("artifact", {}).get("active_ir_epoch") != clearance.get("active_ir_epoch")):
+                raise ValueError("existing DSP core content differs from submitted selection")
+            artifact = prior
+        previous_path = self.state_dir / "dsp-core.json"
+        previous_id = _json(previous_path)["artifact"]["core_id"] if previous_path.is_file() else None
+        _write_new(history, artifact)
+        _write_pointer(previous_path, artifact)
+        if previous_id != core_id:
+            for name in ("dsp-core-review.json", "dsp-experiment.json",
+                         "dsp-experiment-review.json", "dsp-analysis.json"):
+                (self.state_dir / name).unlink(missing_ok=True)
+        return {"task_id": self.task_id, "flowgraph_ir_id": document["flowgraph_ir_id"],
+                "core_id": core_id, "artifact_path": str(history),
+                "status": "awaiting_core_review"}
+
+    def _core(self) -> dict[str, Any]:
+        artifact = _json(self.state_dir / "dsp-core.json")
+        document = artifact["document"]
+        _validate(document, "dsp-core-selection-v1.schema.json", "DSP core selection")
+        original, clearance, index, _ = self._original()
+        task_spec = TaskSpecStore().load(self.state_dir)
+        core = self._project_core(document, original, index)
+        core_id = self._core_id(document, clearance, task_spec)
+        if (artifact["artifact"].get("core_id") != core_id or
+            artifact["artifact"].get("original_clearance_id") != clearance["artifact"]["clearance_id"] or
+            artifact["artifact"].get("task_spec_id") != task_spec["task_spec_id"] or
+            artifact["artifact"].get("active_ir_epoch") != clearance.get("active_ir_epoch") or
+            artifact["core"] != core):
+            raise ValueError("DSP core was modified or made stale after recording")
+        history = self.state_dir / "dsp-cores" / core_id / "core.json"
+        if _json(history) != artifact:
+            raise ValueError("DSP core history differs from current pointer")
+        return artifact
+
+    def _core_review(self, optional: bool = False) -> dict[str, Any] | None:
+        path = self.state_dir / "dsp-core-review.json"
+        if not path.is_file():
+            if optional:
+                return None
+            raise ValueError("DSP core has not received an independent review")
+        review = _json(path)
+        core = self._core()
+        document = review["document"]
+        _validate(document, "dsp-core-review-v1.schema.json", "DSP core review")
+        if document["core_id"] != core["artifact"]["core_id"]:
+            if optional:
+                return None
+            raise ValueError("DSP core review is stale")
+        if (document["flowgraph_ir_id"] != core["document"]["flowgraph_ir_id"] or
+            review["core_review_id"] != _id("dsp-core-review", document)):
+            raise ValueError("DSP core review was modified after recording")
+        history = self.state_dir / "dsp-cores" / document["core_id"] / "reviews" / f"{review['core_review_id']}.json"
+        if _json(history) != review:
+            raise ValueError("DSP core review history was modified")
+        return review
+
+    def core_context(self) -> dict[str, Any]:
+        original, _, _, _ = self._original()
+        task_spec = TaskSpecStore().load(self.state_dir)
+        if not (self.state_dir / "dsp-core.json").is_file():
+            return {"task_id": self.task_id, "original_ir": original,
+                    "task_spec": task_spec, "core": None,
+                    "core_review_required": None, "core_review": None}
+        core = self._core()
+        review = self._core_review(optional=True)
+        return {"task_id": self.task_id, "original_ir": original,
+                "task_spec": task_spec, "core": core,
+                "core_review_required": review is None, "core_review": review}
+
+    def core_review(self, document: dict[str, Any]) -> dict[str, Any]:
+        _validate(document, "dsp-core-review-v1.schema.json", "DSP core review")
+        core = self._core()
+        if (document["flowgraph_ir_id"] != core["document"]["flowgraph_ir_id"] or
+            document["core_id"] != core["artifact"]["core_id"]):
+            raise ValueError("review does not match the current DSP core")
+        if document["verdict"] == "approved" and document["findings"]:
+            raise ValueError("approved DSP core cannot contain unresolved findings")
+        if document["verdict"] != "approved" and not document["findings"]:
+            raise ValueError("non-approved DSP core review requires a finding")
+        review = {"document": copy.deepcopy(document),
+                  "core_review_id": _id("dsp-core-review", document), "recorded_at": _now()}
+        path = self.state_dir / "dsp-cores" / document["core_id"] / "reviews" / f"{review['core_review_id']}.json"
+        if path.is_file():
+            prior = _json(path)
+            if prior.get("document") != document:
+                raise ValueError("existing DSP core review content differs from submitted review")
+            review = prior
+        previous_path = self.state_dir / "dsp-core-review.json"
+        previous_id = _json(previous_path)["core_review_id"] if previous_path.is_file() else None
+        _write_new(path, review)
+        _write_pointer(previous_path, review)
+        if previous_id != review["core_review_id"]:
+            for name in ("dsp-experiment.json", "dsp-experiment-review.json", "dsp-analysis.json"):
+                (self.state_dir / name).unlink(missing_ok=True)
+        return {"task_id": self.task_id, "flowgraph_ir_id": document["flowgraph_ir_id"],
+                "core_id": document["core_id"], "core_review_id": review["core_review_id"],
+                "verdict": document["verdict"]}
+
+    def _approved_core(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        core, review = self._core(), self._core_review()
+        assert review is not None
+        if review["document"]["verdict"] != "approved":
+            raise ValueError("DSP core has not been approved")
+        return core, review
+
+    @staticmethod
+    def _check_input_basis(document: dict[str, Any], original: dict[str, Any],
+                           task_spec: dict[str, Any]) -> None:
+        basis = document["simulation_plan"]["input_basis"]
+        if basis["task_spec_id"] != task_spec["task_spec_id"]:
+            raise ValueError("simulation input basis does not cite the current TaskSpec")
+        message_ids = {message["message_id"] for message in task_spec["messages"]}
+        clarification_refs = {
+            f"{item['message_id']}:{item['call_id']}:{question_index}"
+            for item in task_spec.get("clarifications", [])
+            for question_index, answers in enumerate(item["answers"])
+            if any(value.strip() for value in answers)
+        }
+        cited_messages: set[str] = set()
+        cited_clarifications: set[str] = set()
+        for claim in basis["claims"]:
+            kind, reference = claim["source_kind"], claim["source_ref"]
+            if kind == "user_message":
+                if reference not in message_ids:
+                    raise ValueError("simulation input basis cites an unknown user message")
+                cited_messages.add(reference)
+            elif kind == "clarification_answer":
+                if reference not in clarification_refs:
+                    raise ValueError("simulation input basis cites an unknown clarification answer")
+                cited_clarifications.add(reference)
+            elif kind == "original_ir" and reference != original["artifact"]["ir_id"]:
+                raise ValueError("simulation input basis cites a different original IR")
+        if task_spec["messages"][0]["message_id"] not in cited_messages:
+            raise ValueError("simulation input basis must cite the original user prompt")
+        if task_spec["messages"][-1]["message_id"] not in cited_messages:
+            raise ValueError("simulation input basis must cite the latest user message")
+        if not clarification_refs.issubset(cited_clarifications):
+            raise ValueError("simulation input basis must cite each answered Planner clarification")
+
+    @staticmethod
+    def _materialize(document: dict[str, Any], original: dict[str, Any],
+                     index: dict[str, Any], environment: dict[str, Any],
+                     approved_core: dict[str, Any],
+                     task_spec: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        validate_dsp_experiment(document)
+        DspExperimentWorkflow._check_input_basis(document, original, task_spec)
+        if (document["flowgraph_ir_id"] != original["artifact"]["ir_id"] or
+            document["core_id"] != approved_core["artifact"]["core_id"] or
+            document["core_node_ids"] != approved_core["document"]["core_node_ids"]):
+            raise ValueError("DSP experiment must use the approved core unchanged")
+        core = DspExperimentWorkflow._project_core(document, original, index)
+        if core != approved_core["core"]:
+            raise ValueError("approved DSP core projection no longer matches original IR")
+        selected = set(document["core_node_ids"])
+        blocks = {block["id"]: block for block in index["blocks"]}
+        core_nodes = core["nodes"]
+        core_variables = core["variables"]
+        internal = core["connections"]
+        incoming = core["boundary_inputs"]
+        outgoing = core["boundary_outputs"]
         plan = document["simulation_plan"]
         adapters = plan["adapter_nodes"]
         if selected & {node.get("id") for node in adapters}:
@@ -364,7 +560,13 @@ class DspExperimentWorkflow:
 
     def submit(self, document: dict[str, Any]) -> dict[str, Any]:
         original, clearance, index, environment = self._original()
-        core, graph = self._materialize(document, original, index, environment)
+        approved_core, core_review = self._approved_core()
+        validate_dsp_experiment(document)
+        if document["core_review_id"] != core_review["core_review_id"]:
+            raise ValueError("DSP experiment must cite the current approved core review")
+        task_spec = TaskSpecStore().load(self.state_dir)
+        core, graph = self._materialize(document, original, index, environment,
+                                        approved_core, task_spec)
         experiment_id = self._experiment_id(document, clearance["artifact"]["clearance_id"])
         self._attach_fixtures(document, graph, experiment_id, create=True)
         self._assets({"document": document, "simulation_flowgraph": graph,
@@ -394,7 +596,12 @@ class DspExperimentWorkflow:
         artifact = _json(self.state_dir / "dsp-experiment.json")
         document = artifact["document"]
         original, clearance, index, environment = self._original()
-        core, graph = self._materialize(document, original, index, environment)
+        approved_core, core_review = self._approved_core()
+        if document["core_review_id"] != core_review["core_review_id"]:
+            raise ValueError("DSP experiment refers to a stale core review")
+        task_spec = TaskSpecStore().load(self.state_dir)
+        core, graph = self._materialize(document, original, index, environment,
+                                        approved_core, task_spec)
         experiment_id = self._experiment_id(document, clearance["artifact"]["clearance_id"])
         if self.expected_experiment_id is not None and self.expected_experiment_id != experiment_id:
             raise ValueError("expected experiment ID differs from the current experiment")
@@ -411,15 +618,14 @@ class DspExperimentWorkflow:
         return artifact
 
     def context(self) -> dict[str, Any]:
+        core_context = self.core_context()
         if not (self.state_dir / "dsp-experiment.json").is_file():
-            original, _, _, _ = self._original()
-            return {"task_id": self.task_id, "original_ir": original,
-                    "experiment": None, "review_required": None, "review": None}
+            return {**core_context, "experiment": None,
+                    "review_required": None, "review": None}
         experiment = self._experiment()
         review = self._review(optional=True)
-        original, _, _, _ = self._original()
-        return {"task_id": self.task_id, "original_ir": original,
-                "experiment": experiment, "review_required": review is None,
+        return {**core_context, "experiment": experiment,
+                "review_required": review is None,
                 "review": review}
 
     def _review(self, optional: bool = False) -> dict[str, Any] | None:
