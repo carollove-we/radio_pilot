@@ -20,12 +20,19 @@ TaskSpec v2（原始用户消息 + 独立追问问答）→ flowgraph-ir/v1
 `gnu-radio-grc_generate`、`gnu-radio-compile_run`、`gnu-radio-simulation_run`
 仍为兼容/诊断接口，不属于 Agent 许可的主链路。
 
+实验的预测量由 Analyst 定义：`measurement_program` 冻结 Python 测量方法和
+任意名称的 typed JSON 输出合同，预测保存完整预期值 / 数组 / 对象或数值区间。
+Reviewer 同时审批方法和预测，运行器保存真实测量及代码 / 结果哈希，Analyst
+终结报告以 `prediction_results` 同时交付预测与实际值。旧固定指标仅为历史
+文档的兼容读取路径；新方案不受固定指标名称限制。支持范围与完整协议见
+[`2026-10-05-generalization-audit.md`](2026-10-05-generalization-audit.md)。
+
 ## 工具注册与任务状态
 
 OpenCode 自定义工具名由 `.opencode/tools/<文件名>.ts` 和导出的变量名拼成，例如
 `gnu-radio-dsp-experiment_submit` 定义于
 `.opencode/tools/gnu-radio-dsp-experiment.ts`。工具通过 Bun 启动
-`/usr/bin/python3 -m gnu_radio_dsp_experiment <action>`，固定设置项目 `src/`
+`.venv/bin/python -m gnu_radio_dsp_experiment <action>`，固定设置项目 `src/`
 为 `PYTHONPATH`。Planner 主会话 ID 经 `.opencode/lib/task-state.ts` 映射为
 `task-<sha256前16位>`；Reviewer 与 Analyst 子会话必须使用 Planner 给出的相同
 `task_id`。状态目录名与 ID 不一致会被 Python 入口拒绝。
@@ -61,7 +68,7 @@ ID，并在任务锁内核对当前获批核心，避免 Agent 持旧回执继�
 | `gnu-radio-dsp-experiment_status` | `... context` | Planner 读取当前核心、实验及两道审批 |
 | `gnu-radio-dsp-experiment_generate` | `... generate` | Analyst 生成**仅仿真** GRC |
 | `gnu-radio-dsp-experiment_compile` / `compile_get` | `... compile` / `compile-get` | Analyst 编译仿真图；Planner 核验报告、日志及 Python 哈希 |
-| `gnu-radio-dsp-experiment_run` / `run_get` | `... run` / `run-get` | Analyst 隔离运行与预测比较；Planner 核验输入/输出/报告 |
+| `gnu-radio-dsp-experiment_run` / `run_get` | `... run` / `run-get` | Analyst 在主机运行与预测比较；Planner 核验输入/输出/报告 |
 | `gnu-radio-dsp-experiment_finalize` | `... finalize` | 仿真 `passed` 后生成并编译原图，返回交付或编译诊断 |
 | `gnu-radio-dsp-experiment_report` / `analysis_get` | `... report` / `analysis-get` | Analyst 交付结构化放行/归因；Planner 核对证据与接收方 |
 | `gnu-radio-compile_get` | `gnu_radio_compile get` | Planner 核验最后的原图编译报告 |
@@ -190,9 +197,9 @@ sequenceDiagram
             P->>A: 获批实验 ID + 审查 ID
             A->>X: generate 仅仿真 GRC
             A->>X: compile DSP 图
-            X->>C: 隔离 grcc
+            X->>C: 主机 grcc（限时/资源）
             A->>X: run 确定输入与冻结预测
-            X->>C: 隔离执行
+            X->>C: 主机直接执行（限时/资源）
             alt prediction_mismatch
                 X-->>A: 先分析预测/输入源/边界；原图缺陷才报 Planner
             else passed
@@ -203,7 +210,7 @@ sequenceDiagram
     end
 ```
 
-`blocked` 表示缺少必要输入、环境/沙箱不可用，或故障无法归因；不应自动重写原 IR。
+`blocked` 表示缺少必要输入、环境或依赖不可用，或故障无法归因；不应自动重写原 IR。
 `compiled` 只证明 Python 生成；DSP `passed` 只证明固定输入下的离线实验与解析预测
 匹配；完整图编译成功只证明代码生成。即使三者都成立，仍未验证真实 SDR 设备、
 驱动、时钟、射频安全或 QT 窗口。

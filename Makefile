@@ -1,7 +1,19 @@
-PYTHON ?= /usr/bin/python3
+UV ?= uv
+export UV_CACHE_DIR := $(CURDIR)/.cache/uv
+PYTHON ?= $(UV) run --locked python
 PYTHONPATH := src
 
-.PHONY: test check block-index environment-scan
+.PHONY: sync test check block-index environment-scan web frontend-check
+
+sync:
+	$(UV) venv --python /usr/bin/python3 --system-site-packages --allow-existing .venv
+	$(UV) sync --locked
+
+web:
+	$(UV) run --locked gra-web
+
+frontend-check:
+	cd frontend && pnpm test && pnpm build
 
 test:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m unittest discover -v
@@ -13,3 +25,8 @@ block-index:
 
 environment-scan:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m gnu_radio_environment scan
+
+OPENCODE ?= .cache/tools/opencode-v1.18.31/opencode
+.PHONY: opencode
+opencode:
+	XDG_DATA_HOME=$(CURDIR)/.cache/opencode-data XDG_STATE_HOME=$(CURDIR)/.cache/opencode-state XDG_CACHE_HOME=$(CURDIR)/.cache/opencode-cache $(OPENCODE) serve --hostname 127.0.0.1 --port 4096

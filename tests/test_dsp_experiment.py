@@ -25,9 +25,34 @@ from gnu_radio_review import DspReviewRecorder, ReviewContextBuilder, ReviewerCl
 from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_simulation import SimulationRunner
 
-from .test_simulation import _fixture, _installed_grc, _network_sandbox_available
+from .test_simulation import _fixture, _installed_grc
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 from .test_review import review_document
+
+
+_WAV_MEASUREMENT_SOURCE = """import wave
+import numpy as np
+
+def measure(captures):
+    with wave.open(captures['test_output']['path'], 'rb') as stream:
+        if stream.getsampwidth() != 2 or stream.getnchannels() != 1:
+            raise ValueError('test measurement requires mono PCM16 WAV')
+        frames = stream.getnframes()
+        rate = stream.getframerate()
+        samples = np.frombuffer(stream.readframes(frames), dtype='<i2')
+    if not len(samples):
+        raise ValueError('WAV capture contains no samples')
+    values = samples.astype(np.float64) / 32768.0
+    centered = values - np.mean(values)
+    spectrum = np.abs(np.fft.rfft(centered * np.hanning(len(centered))))
+    spectrum[0] = 0
+    frequency = np.fft.rfftfreq(len(centered), 1 / rate)[int(np.argmax(spectrum))]
+    return {'test_output': {
+        'frames': int(frames),
+        'dominant_frequency_hz': float(frequency),
+        'peak_amplitude': float(np.max(np.abs(values))),
+        'rms_amplitude': float(np.sqrt(np.mean(values * values)))}}
+"""
 
 
 def _document(workflow: DspExperimentWorkflow, frequency: int = 1000) -> dict:
@@ -79,7 +104,17 @@ def _document(workflow: DspExperimentWorkflow, frequency: int = 1000) -> dict:
                 {"from": {"node": "envelope", "port": "0"},
                  "to": {"node": "test_sink", "port": "0"}},
             ],
+            "measurement_program": {
+                "language": "python", "source": _WAV_MEASUREMENT_SOURCE,
+                "outputs": [{"asset_id": "test_output", "metrics": [
+                    {"name": "frames", "value_type": "integer"},
+                    {"name": "dominant_frequency_hz", "value_type": "number"},
+                    {"name": "peak_amplitude", "value_type": "number"},
+                    {"name": "rms_amplitude", "value_type": "number"},
+                ]}],
+            },
             "predictions": [{"asset_id": "test_output", "metric": "dominant_frequency_hz",
+                             "value_type": "number",
                              "minimum": frequency - 5, "maximum": frequency + 5,
                              "derivation": f"The {frequency} Hz deterministic input produces a dominant AC component at {frequency} Hz"}],
         },
@@ -118,8 +153,8 @@ def _compiled_command(_command, cwd, _timeout):
             "stderr": "", "log_truncated": False}
 
 
-def _runtime_command(_command, cwd, _timeout):
-    output = cwd / "private-tmp" / "analyst-output.wav"
+def _runtime_command(_command, cwd, _timeout, **_kwargs):
+    output = cwd / "outputs" / (hashlib.sha256(b"test_output").hexdigest()[:16] + ".wav")
     with wave.open(str(output), "wb") as stream:
         stream.setnchannels(1)
         stream.setsampwidth(2)
@@ -635,30 +670,38 @@ class DspExperimentTests(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertTrue((output / f"{workflow.task_id.replace('-', '_')}.py").is_file())
 
-    @unittest.skipUnless(_network_sandbox_available(),
-                         "requires GNU Radio, grcc, and network-capable bubblewrap isolation")
-    def test_analyst_generated_fixture_runs_in_real_sandbox(self):
+    @unittest.skipUnless(shutil.which("grcc"), "requires installed grcc")
+    def test_analyst_generated_fixture_runs_directly_on_host(self):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
+            host_output = Path(directory) / "existing-host-output.wav"
+            host_output.write_bytes(b"must remain unchanged")
+            document["simulation_plan"]["assets"][1]["path"] = str(host_output)
             document["simulation_plan"]["fixtures"][0]["offset_imag"] = 0.25
             document["simulation_plan"]["predictions"].extend([
-                {"asset_id": "test_output", "metric": "peak_amplitude",
+                {"asset_id": "test_output", "metric": "peak_amplitude", "value_type": "number",
                  "minimum": 0.837, "maximum": 0.839,
                  "derivation": "peak magnitude = sqrt((0.5+0.3)^2+0.25^2)"},
-                {"asset_id": "test_output", "metric": "rms_amplitude",
+                {"asset_id": "test_output", "metric": "rms_amplitude", "value_type": "number",
                  "minimum": 0.596, "maximum": 0.600,
                  "derivation": "RMS magnitude = sqrt(0.5^2+0.3^2/2+0.25^2)"},
             ])
             receipt = workflow.submit(document)
             experiment = workflow.context()["experiment"]
             input_asset = experiment["simulation_flowgraph"]["assets"][0]
+            output_asset = experiment["simulation_flowgraph"]["assets"][1]
             self.assertIn("/fixtures/", input_asset["path"])
+            self.assertTrue(output_asset["path"].startswith("outputs/"))
             self.assertEqual(4800 * 8, Path(input_asset["path"]).stat().st_size)
             workflow.review(_review(document, receipt["experiment_id"]))
             workflow.generate()
-            self.assertEqual("compiled", workflow.compile()["outcome"])
+            compilation = workflow.compile()
+            self.assertEqual("compiled", compilation["outcome"], compilation["diagnostic_excerpt"])
             result = workflow.run()
             self.assertEqual("passed", result["outcome"])
+            self.assertEqual("host_direct", result["runtime"]["execution_mode"])
+            self.assertEqual(b"must remain unchanged", host_output.read_bytes())
+            self.assertEqual(output_asset["path"], result["outputs"][0]["runtime_path"])
             self.assertEqual(input_asset["path"], result["inputs"][0]["path"])
             self.assertEqual(input_asset["sha256"], result["inputs"][0]["sha256"])
             self.assertEqual(4800, result["outputs"][0]["metrics"]["frames"])
@@ -686,9 +729,23 @@ class DspExperimentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fixture hash differs"):
                 workflow.submit(bad)
             bad = copy.deepcopy(document)
-            bad["simulation_plan"]["predictions"][0]["metric"] = "bytes"
-            with self.assertRaisesRegex(ValueError, "signal-behavior prediction"):
+            bad["simulation_plan"]["predictions"][0]["metric"] = "undeclared_analyst_metric"
+            with self.assertRaisesRegex(ValueError, "measurement output contract"):
                 workflow.submit(bad)
+
+    def test_analyst_may_choose_an_arbitrary_metric_name_with_matching_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow, document = self._workflow(Path(directory))
+            missing_program = copy.deepcopy(document)
+            missing_program["simulation_plan"].pop("measurement_program")
+            with self.assertRaisesRegex(ValueError, "new experiments require an Analyst-defined measurement_program"):
+                workflow.submit(missing_program)
+            program = document["simulation_plan"]["measurement_program"]
+            chosen_name = "envelope_ac_spectral_peak_hz"
+            program["source"] = program["source"].replace("dominant_frequency_hz", chosen_name)
+            program["outputs"][0]["metrics"][1]["name"] = chosen_name
+            document["simulation_plan"]["predictions"][0]["metric"] = chosen_name
+            self.assertEqual("awaiting_independent_review", workflow.submit(document)["status"])
 
     def test_compile_simulate_then_original_compile_and_tamper_detection(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -702,7 +759,7 @@ class DspExperimentTests(unittest.TestCase):
                     mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
                 compiled = workflow.compile()
             self.assertEqual("compiled", compiled["outcome"])
-            with mock.patch.object(SimulationRunner, "_sandbox_command", return_value=["python"]), \
+            with mock.patch.object(SimulationRunner, "_host_command", return_value=["python"]), \
                     mock.patch.object(SimulationRunner, "_command", side_effect=_runtime_command):
                 simulated = workflow.run()
             self.assertEqual("passed", simulated["outcome"])
@@ -719,6 +776,7 @@ class DspExperimentTests(unittest.TestCase):
                 "experiment_review_id": workflow.context()["review"]["review_id"],
                 "dsp_compile_report_id": compiled["report_id"],
                 "simulation_report_id": simulated["report_id"],
+                "prediction_results": simulated["prediction_checks"],
                 "original_compile_report_id": delivered["compile_report_id"],
                 "route": "release", "stage": "delivery", "summary": "offline test passed",
                 "evidence": ["prediction frequency within frozen interval"],
@@ -745,7 +803,7 @@ class DspExperimentTests(unittest.TestCase):
             with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
                     mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
                 workflow.compile()
-            with mock.patch.object(SimulationRunner, "_sandbox_command", return_value=["python"]), \
+            with mock.patch.object(SimulationRunner, "_host_command", return_value=["python"]), \
                     mock.patch.object(SimulationRunner, "_command", side_effect=_runtime_command):
                 result = workflow.run()
             self.assertEqual("prediction_mismatch", result["outcome"])
@@ -757,6 +815,7 @@ class DspExperimentTests(unittest.TestCase):
                 "experiment_review_id": workflow.context()["review"]["review_id"],
                 "dsp_compile_report_id": workflow.compile_get()["report_id"],
                 "simulation_report_id": result["report_id"],
+                "prediction_results": result["prediction_checks"],
                 "original_compile_report_id": None, "route": "revise_analyst",
                 "stage": "prediction", "summary": "Analyst predicted wrong frequency",
                 "evidence": ["1 kHz measured, Analyst predicted 2 kHz"],
@@ -776,7 +835,7 @@ class DspExperimentTests(unittest.TestCase):
             with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
                     mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
                 dsp_compile = workflow.compile()
-            with mock.patch.object(SimulationRunner, "_sandbox_command", return_value=["python"]), \
+            with mock.patch.object(SimulationRunner, "_host_command", return_value=["python"]), \
                     mock.patch.object(SimulationRunner, "_command", side_effect=_runtime_command):
                 simulated = workflow.run()
             failed = {"exit_code": 1, "timed_out": False, "stdout": "",
@@ -794,6 +853,7 @@ class DspExperimentTests(unittest.TestCase):
                 "experiment_review_id": workflow.context()["review"]["review_id"],
                 "dsp_compile_report_id": dsp_compile["report_id"],
                 "simulation_report_id": simulated["report_id"],
+                "prediction_results": simulated["prediction_checks"],
                 "original_compile_report_id": delivery["compile_report_id"],
                 "route": "revise_planner", "stage": "original_compile",
                 "summary": "Original graph parameter rejected by grcc",

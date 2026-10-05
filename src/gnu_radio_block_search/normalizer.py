@@ -4,6 +4,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .evidence import implementation_evidence
+
 
 EXPRESSION = re.compile(r"^\$\{\s*([A-Za-z_][\w]*)(?:\.([A-Za-z_][\w]*))?\s*\}$")
 IMPORT_MODULE = re.compile(r"(?:from\s+gnuradio\s+import\s+|import\s+gnuradio\.)([A-Za-z_][\w]*)")
@@ -47,6 +49,7 @@ class BlockNormalizer:
             "modules": modules,
             "flags": sorted(set(_string_list(document.get("flags")))),
             "documentation": _text(document.get("documentation")),
+            "implementation": implementation_evidence(document),
             "parameters": parameters,
             "inputs": inputs,
             "outputs": outputs,
@@ -91,13 +94,14 @@ class BlockNormalizer:
             if values:
                 dtype_options = sorted(set(values))
         return {
-            "id": _text(item.get("id")) or _text(item.get("label")) or str(index),
+            "id": _text(item.get("id")) or str(index),
             "label": _text(item.get("label")),
             "domain": _text(item.get("domain")) or "stream",
             "dtype": dtype,
             "dtype_options": dtype_options,
             "optional": bool(item.get("optional", False)),
             "multiplicity": item.get("multiplicity", 1),
+            "vlen": item.get("vlen", 1),
         }
 
     @staticmethod

@@ -114,18 +114,23 @@ DSP 编译/仿真和原图编译报告。`release` 必须同时具备预测通�
 | DSP 结果与预测不一致但原因未明 | Analyst 先自检实验；不得立即要求 Planner 重设计 |
 | 仿真运行成功、预测全部匹配 | 后置生成和编译原 IR，不回 Planner |
 | 原图编译失败且诊断可归因于原设计 | Planner 重写完整原 IR，并重走三道审批 |
-| 缺少文件、沙箱/依赖不可用、无可归因证据 | `blocked`，报告精确阻碍，不猜测修改 IR |
+| 缺少文件、依赖或所需显示会话不可用、无可归因证据 | `blocked`，报告精确阻碍，不猜测修改 IR |
 
 当前旧 `SimulationRunner` 的原图 file-to-file 入口保留作兼容与单独诊断；新 Agent
-工作流调用 `DspExperimentWorkflow`。新实验执行器要求使用系统生成的有限测试信号，
-但仍要求文件输出采集和禁网 Bubblewrap 运行，不提供显示会话或硬件设备。完整原图
-只编译，不在离线沙箱执行硬件或 GUI。
+工作流调用 `DspExperimentWorkflow`。新实验执行器要求使用系统生成的有限测试信号
+及文件输出采集；编译、运行在主机上直接执行，保留超时和资源限制，但不提供网络或
+文件系统隔离。实验图仍拒绝硬件和 GUI block；完整原图只编译，不自动运行硬件或 GUI。
+旧 `SimulationRunner` 兼容入口仍使用 Bubblewrap，且不属于 Agent 主工作流。
+
+QT GUI Frequency Sink 的独立主机窗口验证可运行
+`PYTHONPATH=src uv run --locked python tools/qt_spectrum_smoke.py --output-dir <新目录>`；
+它验证 GRC→Python→窗口显示，不代替 Analyst 核心仿真、Reviewer 审批或真实设备验证。
 
 ## 测试与当前限制
 
 ```bash
 make check
-PYTHONPATH=src /usr/bin/python3 -m gnu_radio_dsp_experiment context \
+PYTHONPATH=src uv run --locked python -m gnu_radio_dsp_experiment context \
   --state-dir .cache/gnu-radio-agent/runs/<task-id> --task-id <task-id>
 ```
 
@@ -136,6 +141,14 @@ PYTHONPATH=src /usr/bin/python3 -m gnu_radio_dsp_experiment context \
 `run`、`finalize` 还须分别带 `--expect-ir-id`、`--expect-experiment-id`、
 `--expect-review-id`，并由工具传入当前上下文给出的精确 ID。`compile-get`、
 `run-get`、`report`、`analysis-get` 均要求同一任务 ID。OpenCode 工具负责把
-主会话 ID 变成 `task-<hash>`，子 Agent 显式沿用该 ID。仿真编译和执行都隔离网络，
-有超时和文件大小限制。主机若不允许 Bubblewrap 建立 namespace，执行会阻塞而非降级
-为不受控直接运行；这类阻塞与流图错误分开报告。
+主会话 ID 变成 `task-<hash>`，子 Agent 显式沿用该 ID。当前主路径的仿真编译与
+执行在主机直接运行，有超时和文件大小限制，但不能阻止流图访问主机文件或网络；
+Agent 的硬件/GUI/网络 block 门禁与 Reviewer 审批是工作流控制，不是 OS 隔离。
+
+## WebUI 入口
+
+React Flow 直接展示现有 `flowgraph-ir/v1`。手工修改经 FastAPI 的确定性 Graph Operations
+进入同一个 Recorder / Validator，并推进当前 IR、使旧许可失效；坐标、视口和显示状态
+单独存于 SQLite。OpenCode 是唯一 Agent Runtime，真实用户消息仍由宿主插件写入
+TaskSpec，Reviewer 和 Analyst 仍使用原有工具。Web API 没有写审批或强制放行接口。
+模块、API、事件和启动方式见 [`webui.md`](webui.md)。

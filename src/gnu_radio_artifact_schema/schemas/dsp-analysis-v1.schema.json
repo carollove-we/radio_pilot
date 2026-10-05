@@ -2,21 +2,128 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gnu-radio-agent.local/schemas/dsp-analysis-v1.schema.json",
   "title": "Analyst fault attribution and handoff for one frozen experiment",
-  "type": "object", "additionalProperties": false,
-  "required": ["schema_version", "flowgraph_ir_id", "experiment_id", "experiment_review_id", "dsp_compile_report_id", "simulation_report_id", "original_compile_report_id", "route", "stage", "summary", "evidence", "self_check", "remaining_uncertainty"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "flowgraph_ir_id",
+    "experiment_id",
+    "experiment_review_id",
+    "dsp_compile_report_id",
+    "simulation_report_id",
+    "original_compile_report_id",
+    "route",
+    "stage",
+    "summary",
+    "evidence",
+    "self_check",
+    "remaining_uncertainty"
+  ],
   "properties": {
-    "schema_version": {"const": "dsp-analysis/v1"},
-    "flowgraph_ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
-    "experiment_id": {"type": "string", "pattern": "^dsp-experiment-[0-9a-f]{16}$"},
-    "experiment_review_id": {"oneOf": [{"type": "string", "pattern": "^dsp-experiment-review-[0-9a-f]{16}$"}, {"type": "null"}]},
-    "dsp_compile_report_id": {"oneOf": [{"type": "string", "pattern": "^dsp-compile-report-[0-9a-f]{16}$"}, {"type": "null"}]},
-    "simulation_report_id": {"oneOf": [{"type": "string", "pattern": "^dsp-simulation-report-[0-9a-f]{16}$"}, {"type": "null"}]},
-    "original_compile_report_id": {"oneOf": [{"type": "string", "pattern": "^compile-report-[0-9a-f]{16}$"}, {"type": "null"}]},
-    "route": {"enum": ["release", "revise_analyst", "revise_planner", "blocked"]},
-    "stage": {"enum": ["experiment_review", "dsp_compile", "dsp_runtime", "prediction", "original_compile", "delivery"]},
-    "summary": {"type": "string", "minLength": 1},
-    "evidence": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-    "self_check": {"type": "array", "items": {"type": "string", "minLength": 1}},
-    "remaining_uncertainty": {"type": "array", "items": {"type": "string", "minLength": 1}}
+    "schema_version": {
+      "const": "dsp-analysis/v1"
+    },
+    "flowgraph_ir_id": {
+      "type": "string",
+      "pattern": "^flowgraph-ir-[0-9a-f]{16}$"
+    },
+    "experiment_id": {
+      "type": "string",
+      "pattern": "^dsp-experiment-[0-9a-f]{16}$"
+    },
+    "experiment_review_id": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^dsp-experiment-review-[0-9a-f]{16}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dsp_compile_report_id": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^dsp-compile-report-[0-9a-f]{16}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "simulation_report_id": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^dsp-simulation-report-[0-9a-f]{16}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "original_compile_report_id": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^compile-report-[0-9a-f]{16}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "route": {
+      "enum": [
+        "release",
+        "revise_analyst",
+        "revise_planner",
+        "blocked"
+      ]
+    },
+    "stage": {
+      "enum": [
+        "experiment_review",
+        "dsp_compile",
+        "dsp_runtime",
+        "prediction",
+        "original_compile",
+        "delivery"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "self_check": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "remaining_uncertainty": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "prediction_results": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
   }
 }

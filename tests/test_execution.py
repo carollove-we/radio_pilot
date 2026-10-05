@@ -1,0 +1,118 @@
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from gnu_radio_dsp_experiment import DspExperimentWorkflow
+from gnu_radio_execution import FinalFlowgraphExecutor
+from gnu_radio_execution.executor import host_process
+from tests.test_dsp_experiment import _approve_core, _document, _review
+from tests.test_simulation import _fixture, _installed_grc
+
+
+class HostProcessTests(unittest.TestCase):
+    def test_timeout_kills_the_process_and_records_logs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = host_process(
+                [
+                    sys.executable,
+                    "-c",
+                    "import time;print('started',flush=True);time.sleep(30)",
+                ],
+                Path(directory),
+                0.3,
+                threading.Event(),
+            )
+            self.assertTrue(result["timed_out"])
+            self.assertNotEqual(0, result["exit_code"])
+            self.assertIn("started", Path(result["stdout_log"]).read_text())
+
+    def test_stop_interrupts_execution_without_waiting_for_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stop = threading.Event()
+            timer = threading.Timer(0.3, stop.set)
+            timer.start()
+            try:
+                result = host_process(
+                    [sys.executable, "-c", "import time;time.sleep(30)"],
+                    Path(directory),
+                    20,
+                    stop,
+                )
+            finally:
+                timer.cancel()
+            self.assertTrue(result["stopped"])
+            self.assertFalse(result["timed_out"])
+            self.assertLess(result["elapsed_seconds"], 3)
+
+
+@unittest.skipUnless(_installed_grc(), "requires installed GNU Radio GRC")
+class FinalExecutionTests(unittest.TestCase):
+    def test_gates_real_final_graph_execution_and_rejects_tampered_python_or_logs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner, _ = _fixture(root, str(root / "final.wav"))
+            workflow = DspExperimentWorkflow(
+                runner.state_dir, runner.task_id, runner.block_index, runner.environment
+            )
+            _approve_core(workflow)
+            plan = _document(workflow)
+            receipt = workflow.submit(plan)
+            executor = FinalFlowgraphExecutor(
+                runner.state_dir,
+                runner.task_id,
+                runner.block_index,
+                runner.environment,
+                expected_ir_id=plan["flowgraph_ir_id"],
+                expected_experiment_id=receipt["experiment_id"],
+                expected_review_id="dsp-experiment-review-" + "0" * 16,
+            )
+            with self.assertRaises(ValueError):
+                executor.prepare()
+            review = workflow.review(_review(plan, receipt["experiment_id"]))
+            executor.workflow.expected_review_id = review["review_id"]
+            workflow.generate()
+            compiled = workflow.compile()
+            simulation = workflow.run()
+            self.assertEqual("passed", simulation["outcome"])
+            delivery = workflow.finalize()
+            with self.assertRaises(OSError):
+                executor.prepare()
+            workflow.report(
+                {
+                    "schema_version": "dsp-analysis/v1",
+                    "flowgraph_ir_id": plan["flowgraph_ir_id"],
+                    "experiment_id": receipt["experiment_id"],
+                    "experiment_review_id": review["review_id"],
+                    "dsp_compile_report_id": compiled["report_id"],
+                    "simulation_report_id": simulation["report_id"],
+                    "prediction_results": simulation["prediction_checks"],
+                    "original_compile_report_id": delivery["compile_report_id"],
+                    "route": "release",
+                    "stage": "delivery",
+                    "summary": "Exact fixture predictions passed and original graph compiled",
+                    "evidence": ["Frozen 1 kHz metric passed"],
+                    "self_check": ["Verbatim magnitude core"],
+                    "remaining_uncertainty": [],
+                }
+            )
+            result = executor.run()
+            self.assertEqual("executed", result["outcome"])
+            self.assertEqual(9600, result["outputs"][0]["metrics"]["frames"])
+            self.assertEqual(
+                1000, result["outputs"][0]["metrics"]["dominant_frequency_hz"]
+            )
+            self.assertEqual(result, FinalFlowgraphExecutor.read(runner.state_dir))
+            self.assertEqual(
+                result,
+                FinalFlowgraphExecutor.read(Path(os.path.relpath(runner.state_dir))),
+            )
+            python = Path(delivery["python_path"])
+            python.write_text(python.read_text() + "\n# tampered\n")
+            with self.assertRaisesRegex(ValueError, "modified"):
+                executor.prepare()
+            Path(result["runtime"]["stdout_log"]).write_text("modified log")
+            with self.assertRaisesRegex(ValueError, "log was modified"):
+                FinalFlowgraphExecutor.read(runner.state_dir)

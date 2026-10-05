@@ -11,7 +11,7 @@ export const generate = tool({
     const state = stateForSession(context.worktree, context.sessionID)
     const child = Bun.spawn(
       [
-        "/usr/bin/python3",
+        path.join(context.worktree, ".venv/bin/python"),
         "-m",
         "gnu_radio_grc",
         "--state-dir",

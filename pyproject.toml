@@ -6,6 +6,9 @@ requires-python = ">=3.10"
 dependencies = [
   "jsonschema>=4.10,<5",
   "PyYAML>=6,<7",
+  "fastapi>=0.115,<1",
+  "uvicorn[standard]>=0.34,<1",
+  "httpx>=0.28,<1",
 ]
 
 [project.scripts]
@@ -17,6 +20,8 @@ gra-grc = "gnu_radio_grc.cli:main"
 gra-compile = "gnu_radio_compile.cli:main"
 gra-simulation = "gnu_radio_simulation.cli:main"
 gra-dsp-experiment = "gnu_radio_dsp_experiment.cli:main"
+gra-web = "gnu_radio_web.main:main"
+gra-execute = "gnu_radio_execution.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -27,3 +32,8 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.package-data]
 gnu_radio_artifact_schema = ["schemas/*.json"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.16.10",
+]

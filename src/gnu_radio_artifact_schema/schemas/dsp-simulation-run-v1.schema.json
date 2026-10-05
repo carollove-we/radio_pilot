@@ -2,29 +2,114 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gnu-radio-agent.local/schemas/dsp-simulation-run-v1.schema.json",
   "title": "Executed DSP experiment with precommitted prediction checks",
-  "type": "object", "additionalProperties": false,
-  "required": ["schema_version", "task_id", "experiment_id", "experiment_review_id", "compile_report_id", "inputs", "outputs", "prediction_checks", "runtime", "outcome", "recorded_at", "report_id"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_id",
+    "experiment_id",
+    "experiment_review_id",
+    "compile_report_id",
+    "inputs",
+    "outputs",
+    "prediction_checks",
+    "runtime",
+    "outcome",
+    "recorded_at",
+    "report_id"
+  ],
   "properties": {
-    "schema_version": {"const": "dsp-simulation-run/v1"},
-    "task_id": {"type": "string", "pattern": "^task-[0-9a-f]{16}$"},
-    "experiment_id": {"type": "string", "pattern": "^dsp-experiment-[0-9a-f]{16}$"},
-    "experiment_review_id": {"type": "string", "pattern": "^dsp-experiment-review-[0-9a-f]{16}$"},
-    "compile_report_id": {"type": "string", "pattern": "^dsp-compile-report-[0-9a-f]{16}$"},
-    "inputs": {"type": "array", "items": {"type": "object"}},
-    "outputs": {"type": "array", "minItems": 1, "items": {"type": "object"}},
-    "prediction_checks": {"type": "array", "minItems": 1, "items": {"type": "object"}},
-    "runtime": {
-      "type": "object", "additionalProperties": false,
-      "required": ["exit_code", "timed_out", "log_sha256"],
-      "properties": {
-        "exit_code": {"type": ["integer", "null"]},
-        "timed_out": {"type": "boolean"},
-        "log_sha256": {"$ref": "#/$defs/hash"}
+    "schema_version": {
+      "const": "dsp-simulation-run/v1"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^task-[0-9a-f]{16}$"
+    },
+    "experiment_id": {
+      "type": "string",
+      "pattern": "^dsp-experiment-[0-9a-f]{16}$"
+    },
+    "experiment_review_id": {
+      "type": "string",
+      "pattern": "^dsp-experiment-review-[0-9a-f]{16}$"
+    },
+    "compile_report_id": {
+      "type": "string",
+      "pattern": "^dsp-compile-report-[0-9a-f]{16}$"
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object"
       }
     },
-    "outcome": {"enum": ["passed", "prediction_mismatch", "runtime_failed", "timed_out", "output_missing", "measurement_failed"]},
-    "recorded_at": {"type": "string", "format": "date-time"},
-    "report_id": {"type": "string", "pattern": "^dsp-simulation-report-[0-9a-f]{16}$"}
+    "outputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object"
+      }
+    },
+    "prediction_checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object"
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exit_code",
+        "timed_out",
+        "log_sha256"
+      ],
+      "properties": {
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "log_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "execution_mode": {
+          "const": "host_direct"
+        }
+      }
+    },
+    "outcome": {
+      "enum": [
+        "passed",
+        "prediction_mismatch",
+        "runtime_failed",
+        "timed_out",
+        "output_missing",
+        "measurement_failed"
+      ]
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "report_id": {
+      "type": "string",
+      "pattern": "^dsp-simulation-report-[0-9a-f]{16}$"
+    },
+    "measurement": {
+      "type": "object"
+    }
   },
-  "$defs": {"hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
 }

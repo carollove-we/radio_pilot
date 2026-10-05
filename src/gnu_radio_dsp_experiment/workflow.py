@@ -14,8 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from gnu_radio_artifact_schema import (
-    validate_dsp_analysis, validate_dsp_compile_report, validate_dsp_experiment,
-    validate_dsp_experiment_review, validate_dsp_simulation_report,
+    validate_dsp_analysis,
+    validate_dsp_compile_report,
+    validate_dsp_experiment,
+    validate_dsp_experiment_review,
+    validate_dsp_simulation_report,
 )
 from gnu_radio_artifact_schema.validator import _validate
 from gnu_radio_compile.compiler import GrcCompiler, _json, _semantic_grc, _sha256
@@ -25,6 +28,13 @@ from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_review import ReviewerClearanceResolver
 from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_simulation.runner import SimulationRunner, _wav_metrics
+
+from .measurements import (
+    measure_program,
+    prediction_check,
+    validate_measurement_program,
+    verify_measurement_evidence,
+)
 
 
 def _id(prefix: str, value: dict[str, Any]) -> str:
@@ -83,7 +93,7 @@ def _raw_metrics(path: Path) -> dict[str, Any]:
         return {"frames": 0}
     magnitudes = np.abs(values)
     return {
-        "frames": int(len(values)), "peak_amplitude": float(magnitudes.max()),
+        "frames": len(values), "peak_amplitude": float(magnitudes.max()),
         "rms_amplitude": float(np.sqrt(np.mean(magnitudes.astype(np.float64) ** 2))),
         "mean_amplitude": float(np.mean(values.real)),
     }
@@ -109,6 +119,26 @@ def _simulation_outcome(runtime: dict[str, Any], outputs: list[dict[str, Any]],
     if not all(check["passed"] for check in checks):
         return "prediction_mismatch"
     return "passed"
+
+
+def _capture_contract(outputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"asset_id": output["id"], "path": output["path"],
+             "format": output.get("format", Path(output["path"]).suffix.lstrip(".")),
+             "metadata": output.get("metadata", {})} for output in outputs]
+
+
+def _prediction_checks(plan: dict[str, Any], observed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    actual = {item["asset_id"]: item for item in observed}
+    checks = []
+    for prediction in plan["predictions"]:
+        item = actual[prediction["asset_id"]]
+        metrics = item.get("metrics", {})
+        if not plan.get("measurement_program") and prediction["metric"] == "bytes":
+            metrics = {**metrics, "bytes": item.get("bytes")}
+        value = metrics.get(prediction["metric"])
+        checks.append({"prediction": prediction, "observed": value,
+                       "passed": prediction["metric"] in metrics and prediction_check(prediction, value)})
+    return checks
 
 
 def _external_device_or_network(block_id: str, block: dict[str, Any]) -> bool:
@@ -157,16 +187,19 @@ class DspExperimentWorkflow:
     """Review an exact core, then separately review and run its frozen experiment."""
 
     FIXTURE_GENERATOR = "analytical-tone/v1"
+    CAPTURE_LAYOUT = "task-relative-output/v1"
 
     def __init__(self, state_dir: Path, task_id: str, block_index: Path,
                  environment: Path, timeout_seconds: int = 30, *,
                  expected_ir_id: str | None = None,
                  expected_experiment_id: str | None = None,
-                 expected_review_id: str | None = None):
+                 expected_review_id: str | None = None,
+                 output_callback=None):
         self.state_dir = Path(state_dir).resolve()
         self.task_id = task_id
         self.block_index = Path(block_index)
         self.environment = Path(environment)
+        self.output_callback = output_callback
         self.expected_ir_id = expected_ir_id
         self.expected_experiment_id = expected_experiment_id
         self.expected_review_id = expected_review_id
@@ -319,15 +352,35 @@ class DspExperimentWorkflow:
         return review
 
     def core_context(self) -> dict[str, Any]:
-        original, _, _, _ = self._original()
+        original, _, index, _ = self._original()
         task_spec = TaskSpecStore().load(self.state_dir)
+        selected = {node['block_id'] for node in original['nodes']}
+        evidence = {
+            "block_descriptions": [block for block in index['blocks'] if block['id'] in selected],
+            "fixture_contract": {
+                "generator": self.FIXTURE_GENERATOR,
+                "theta": "2*pi*frequency_hz*n/sample_rate_hz + phase_rad",
+                "real": "offset_real + amplitude*cos(theta)",
+                "imaginary": "offset_imag + amplitude*sin(theta) for complex_exponential; otherwise offset_imag",
+                "encoding": "little-endian float32; cf32_le stores interleaved real and imaginary",
+            },
+            "measurement_contract": {
+                "owner": "Analyst defines metric names, JSON value types, frozen expected values or ranges, units and measurement source; there is no predefined metric-name list.",
+                "program": "simulation_plan.measurement_program: language=python, source defines measure(captures) returning {asset_id: {metric_name: JSON_value}}, outputs declares each metric name and value_type. captures maps asset_id to path/format/metadata; predictions are never passed to the measurement worker.",
+                "types": ["number", "integer", "boolean", "string", "array", "object", "null"],
+                "prediction": "asset_id, metric, value_type, derivation, optional units; either minimum/maximum or expected plus abs_tolerance/rel_tolerance. Derive before execution; independently review code and output contract.",
+                "delivery": "Analyst terminal report must include prediction_results copied from the verified simulation prediction_checks, including observed typed values.",
+                "provenance": "Measured quantities must come from actual captured output. Raw files do not encode sample rate; if a method uses declared timing metadata, explain its provenance instead of claiming it was measured from the file.",
+                "execution": "Reviewed source runs in a separate bounded uv Python host process. Source, captures, output JSON and logs are hashed. A source/type/expected-value change needs a new experiment and review.",
+            },
+        }
         if not (self.state_dir / "dsp-core.json").is_file():
-            return {"task_id": self.task_id, "original_ir": original,
+            return {**evidence, "task_id": self.task_id, "original_ir": original,
                     "task_spec": task_spec, "core": None,
                     "core_review_required": None, "core_review": None}
         core = self._core()
         review = self._core_review(optional=True)
-        return {"task_id": self.task_id, "original_ir": original,
+        return {**evidence, "task_id": self.task_id, "original_ir": original,
                 "task_spec": task_spec, "core": core,
                 "core_review_required": review is None, "core_review": review}
 
@@ -503,12 +556,12 @@ class DspExperimentWorkflow:
         for prediction in plan["predictions"]:
             if prediction["asset_id"] not in outputs:
                 raise ValueError("prediction must refer to an output asset")
-            if prediction["minimum"] > prediction["maximum"]:
+            if "minimum" in prediction and prediction["minimum"] > prediction["maximum"]:
                 raise ValueError("prediction minimum exceeds maximum")
         signal_metrics = {"dominant_frequency_hz", "peak_amplitude", "rms_amplitude",
                           "mean_amplitude", "clipped_samples"}
         for output_id in outputs:
-            if not any(item["asset_id"] == output_id and item["metric"] in signal_metrics
+            if not any(item["asset_id"] == output_id and (plan.get("measurement_program") or item["metric"] in signal_metrics)
                        for item in plan["predictions"]):
                 raise ValueError(f"output needs a signal-behavior prediction: {output_id}")
         fixture_users = {node for asset_id in fixture_ids
@@ -528,7 +581,8 @@ class DspExperimentWorkflow:
     def _experiment_id(self, document: dict[str, Any], clearance_id: str) -> str:
         return _id("dsp-experiment", {"document": document,
                                       "original_clearance_id": clearance_id,
-                                      "fixture_generator": self.FIXTURE_GENERATOR})
+                                      "fixture_generator": self.FIXTURE_GENERATOR,
+                                      "capture_layout": self.CAPTURE_LAYOUT})
 
     def _attach_fixtures(self, document: dict[str, Any], graph: dict[str, Any],
                          experiment_id: str, create: bool) -> None:
@@ -558,10 +612,51 @@ class DspExperimentWorkflow:
             asset["path"] = str(path)
             asset["sha256"] = digest
 
+    @staticmethod
+    def _attach_output_paths(document: dict[str, Any], graph: dict[str, Any]) -> None:
+        """Use cwd-relative captures so direct execution never writes to host /tmp."""
+        declared = {asset["id"]: asset for asset in document["simulation_plan"]["assets"]}
+        for asset in graph["assets"]:
+            if asset["direction"] != "output":
+                continue
+            requested = Path(declared[asset["id"]]["path"])
+            if (not requested.is_absolute() or requested == Path("/tmp") or
+                Path("/tmp") not in requested.parents or ".." in requested.parts):
+                raise ValueError("simulation output capture must be declared under /tmp")
+            filename = hashlib.sha256(asset["id"].encode()).hexdigest()[:16] + requested.suffix.lower()
+            asset["path"] = str(Path("outputs") / filename)
+
+    @staticmethod
+    def _check_measurable_predictions(document: dict[str, Any]) -> None:
+        plan = document['simulation_plan']
+        if plan.get('measurement_program'):
+            validate_measurement_program(plan)
+            outputs = {asset['id'] for asset in plan['assets'] if asset['direction'] == 'output'}
+            contract = {item['asset_id'] for item in plan['measurement_program']['outputs']}
+            if outputs != contract:
+                raise ValueError('measurement contract must cover exactly the declared output assets')
+            if any('value_type' not in prediction for prediction in plan['predictions']):
+                raise ValueError('Analyst-defined predictions must declare value_type')
+            return
+        assets = {a['id']: a for a in plan['assets']}
+        raw = {'frames', 'bytes', 'mean_amplitude', 'rms_amplitude', 'peak_amplitude'}
+        wav = raw | {'sample_rate_hz', 'duration_seconds', 'dominant_frequency_hz', 'clipped_samples'}
+        for prediction in plan['predictions']:
+            asset = assets.get(prediction['asset_id'])
+            if asset is None:
+                raise ValueError('prediction must refer to a declared output asset')
+            suffix = Path(asset['path']).suffix.lower()
+            supported = wav if suffix == '.wav' else raw if suffix in {'.f32', '.cf32'} else {'bytes'}
+            if prediction['metric'] not in supported:
+                raise ValueError(f"metric {prediction['metric']} is not measurable for {suffix or 'this capture format'}")
+
     def submit(self, document: dict[str, Any]) -> dict[str, Any]:
         original, clearance, index, environment = self._original()
         approved_core, core_review = self._approved_core()
         validate_dsp_experiment(document)
+        if not document["simulation_plan"].get("measurement_program"):
+            raise ValueError("new experiments require an Analyst-defined measurement_program; legacy measurements are only supported when reading existing artifacts")
+        self._check_measurable_predictions(document)
         if document["core_review_id"] != core_review["core_review_id"]:
             raise ValueError("DSP experiment must cite the current approved core review")
         task_spec = TaskSpecStore().load(self.state_dir)
@@ -569,6 +664,7 @@ class DspExperimentWorkflow:
                                         approved_core, task_spec)
         experiment_id = self._experiment_id(document, clearance["artifact"]["clearance_id"])
         self._attach_fixtures(document, graph, experiment_id, create=True)
+        self._attach_output_paths(document, graph)
         self._assets({"document": document, "simulation_flowgraph": graph,
                       "artifact": {"experiment_id": experiment_id}})
         graph["artifact"] = {"ir_id": experiment_id}
@@ -606,6 +702,7 @@ class DspExperimentWorkflow:
         if self.expected_experiment_id is not None and self.expected_experiment_id != experiment_id:
             raise ValueError("expected experiment ID differs from the current experiment")
         self._attach_fixtures(document, graph, experiment_id, create=False)
+        self._attach_output_paths(document, graph)
         graph["artifact"] = {"ir_id": experiment_id}
         if (artifact["artifact"]["experiment_id"] != experiment_id or
             artifact["artifact"]["original_clearance_id"] != clearance["artifact"]["clearance_id"] or
@@ -676,6 +773,7 @@ class DspExperimentWorkflow:
 
     def _approved(self) -> tuple[dict[str, Any], dict[str, Any]]:
         experiment, review = self._experiment(), self._review()
+        self._check_measurable_predictions(experiment['document'])
         assert review is not None
         if review["document"]["verdict"] != "approved":
             raise ValueError("DSP experiment has not been approved by Reviewer")
@@ -765,11 +863,12 @@ class DspExperimentWorkflow:
         fixture_assets = {fixture["asset_id"] for fixture in
                           experiment["document"]["simulation_plan"]["fixtures"]}
         fixture_directory = self._stage_dir(experiment) / "fixtures"
+        declared = {asset["id"]: asset for asset in experiment["document"]["simulation_plan"]["assets"]}
         for asset in experiment["simulation_flowgraph"]["assets"]:
             path = Path(asset["path"])
-            if not path.is_absolute() or path.is_symlink() or path.resolve() != path:
-                raise ValueError(f"simulation asset path must be absolute and non-symlinked: {path}")
             if asset["direction"] == "input":
+                if not path.is_absolute() or path.is_symlink() or path.resolve() != path:
+                    raise ValueError(f"simulation input path must be absolute and non-symlinked: {path}")
                 if asset["id"] not in fixture_assets or not path.is_relative_to(fixture_directory):
                     raise ValueError("simulation input must be an Analyst-generated fixture")
                 if not path.is_file() or path.stat().st_size > SimulationRunner.MAX_INPUT_BYTES:
@@ -779,8 +878,11 @@ class DspExperimentWorkflow:
                 inputs.append({"id": asset["id"], "path": str(path),
                                "bytes": path.stat().st_size, "sha256": asset["sha256"]})
             else:
-                if path == Path("/tmp") or Path("/tmp") not in path.parents:
-                    raise ValueError("simulation output capture must be under private /tmp")
+                requested = Path(declared[asset["id"]]["path"])
+                expected = Path("outputs") / (hashlib.sha256(asset["id"].encode()).hexdigest()[:16] +
+                                              requested.suffix.lower())
+                if path != expected:
+                    raise ValueError("simulation output capture must use the task-private relative path")
                 outputs.append({"id": asset["id"], "path": str(path)})
         if not outputs or len({item["path"] for item in inputs + outputs}) != len(inputs + outputs):
             raise ValueError("simulation outputs must exist and asset paths must be unique")
@@ -792,45 +894,50 @@ class DspExperimentWorkflow:
         if compilation["outcome"] != "compiled":
             raise ValueError("DSP simulation graph did not compile")
         inputs, outputs = self._assets(experiment)
+        plan = experiment["document"]["simulation_plan"]
         destination = self._stage_dir(experiment) / "simulation"
         if (destination / "report.json").is_file():
             return self.run_get()
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".dsp-simulation-", dir=destination.parent) as directory:
             staging = Path(directory)
-            private = staging / "private-tmp"
-            private.mkdir()
             for output in outputs:
-                (private / Path(output["path"]).relative_to("/tmp")).parent.mkdir(parents=True, exist_ok=True)
-            runner = SimulationRunner(self.state_dir, self.task_id, self.block_index,
-                                      self.environment, self.timeout_seconds)
-            command = runner._sandbox_command(Path(compilation["python_path"]), private, inputs)
-            result = SimulationRunner._command(command, staging, self.timeout_seconds)
+                (staging / output["path"]).parent.mkdir(parents=True, exist_ok=True)
+            command = SimulationRunner._host_command(Path(compilation["python_path"]))
+            result = SimulationRunner._command(command, staging, self.timeout_seconds,
+                                                host_direct=True,
+                                                **({"output_callback": self.output_callback} if self.output_callback else {}))
             log = staging / "runtime.log"
             log.write_text(result["stdout"] + result["stderr"], encoding="utf-8")
             observed = []
             for output in outputs:
-                file = private / Path(output["path"]).relative_to("/tmp")
+                file = staging / output["path"]
                 if file.is_symlink() or any(parent.is_symlink() for parent in file.parents
-                                            if parent != private and private in parent.parents):
+                                            if parent != staging and staging in parent.parents):
                     raise ValueError("simulation output may not be a symlink")
                 item: dict[str, Any] = {"asset_id": output["id"], "runtime_path": output["path"],
-                                       "artifact": str(destination / "private-tmp" / file.relative_to(private)),
+                                       "artifact": str(destination / output["path"]),
                                        "exists": file.is_file()}
                 if file.is_file():
-                    metrics, measurement_error = _measure(file)
+                    metrics, measurement_error = ({}, None) if plan.get("measurement_program") else _measure(file)
                     item.update({"bytes": file.stat().st_size, "sha256": _sha256(file),
                                  "metrics": metrics})
                     if measurement_error is not None:
                         item["measurement_error"] = measurement_error
                 observed.append(item)
-            actual = {item["asset_id"]: item for item in observed}
-            checks = []
-            for prediction in experiment["document"]["simulation_plan"]["predictions"]:
-                item = actual[prediction["asset_id"]]
-                metric = item.get("bytes") if prediction["metric"] == "bytes" else item.get("metrics", {}).get(prediction["metric"])
-                checks.append({"prediction": prediction, "observed": metric,
-                               "passed": metric is not None and prediction["minimum"] <= metric <= prediction["maximum"]})
+            measurement = None
+            if plan.get("measurement_program"):
+                if all(item["exists"] for item in observed):
+                    measured, measurement = measure_program(plan, _capture_contract(outputs), staging)
+                    for item in observed:
+                        item["metrics"] = measured.get(item["asset_id"], {})
+                        if measurement["status"] != "passed":
+                            item["measurement_error"] = measurement["error"]
+                        if _sha256(staging / item["runtime_path"]) != item["sha256"]:
+                            raise ValueError("measurement program changed captured output")
+                else:
+                    measurement = {"status": "not_run", "reason": "output_missing"}
+            checks = _prediction_checks(plan, observed)
             outcome = _simulation_outcome(result, observed, checks)
             if any(_sha256(Path(item["path"])) != item["sha256"] for item in inputs):
                 raise ValueError("simulation input changed during run")
@@ -841,9 +948,11 @@ class DspExperimentWorkflow:
                 "compile_report_id": compilation["report_id"],
                 "inputs": inputs, "outputs": observed, "prediction_checks": checks,
                 "runtime": {"exit_code": result["exit_code"], "timed_out": result["timed_out"],
-                            "log_sha256": _sha256(log)},
+                            "log_sha256": _sha256(log), "execution_mode": "host_direct"},
                 "outcome": outcome, "recorded_at": _now(),
             }
+            if measurement is not None:
+                report["measurement"] = measurement
             report["report_id"] = _id("dsp-simulation-report", report)
             validate_dsp_simulation_report(report)
             _write_new(staging / "report.json", report)
@@ -854,6 +963,7 @@ class DspExperimentWorkflow:
         experiment, review = self._approved()
         compilation = self.compile_get()
         inputs, outputs = self._assets(experiment)
+        plan = experiment["document"]["simulation_plan"]
         destination = self._stage_dir(experiment) / "simulation"
         report = _json(destination / "report.json")
         validate_dsp_simulation_report(report)
@@ -868,10 +978,9 @@ class DspExperimentWorkflow:
         if len(report["outputs"]) != len(outputs):
             raise ValueError("DSP simulation output list differs from plan")
         for item, output in zip(report["outputs"], outputs):
-            file = destination / "private-tmp" / Path(output["path"]).relative_to("/tmp")
-            private = destination / "private-tmp"
+            file = destination / output["path"]
             if any(parent.is_symlink() for parent in file.parents
-                   if parent != private and private in parent.parents):
+                   if parent != destination and destination in parent.parents):
                 raise ValueError("DSP simulation output path was redirected through a symlink")
             if (item["asset_id"] != output["id"] or item["runtime_path"] != output["path"] or
                 item["artifact"] != str(file)):
@@ -879,19 +988,25 @@ class DspExperimentWorkflow:
             if item["exists"] and (not file.is_file() or file.is_symlink() or
                                    item["sha256"] != _sha256(file)):
                 raise ValueError("DSP simulation output was modified")
-            if item["exists"]:
+            if item["exists"] and not plan.get("measurement_program"):
                 metrics, measurement_error = _measure(file)
                 if (item.get("bytes") != file.stat().st_size or item.get("metrics") != metrics or
                     item.get("measurement_error") != measurement_error):
                     raise ValueError("DSP simulation measurement was modified")
-        predictions = experiment["document"]["simulation_plan"]["predictions"]
-        actual = {item["asset_id"]: item for item in report["outputs"]}
-        expected_checks = []
-        for prediction in predictions:
-            item = actual[prediction["asset_id"]]
-            metric = item.get("bytes") if prediction["metric"] == "bytes" else item.get("metrics", {}).get(prediction["metric"])
-            expected_checks.append({"prediction": prediction, "observed": metric,
-                                    "passed": metric is not None and prediction["minimum"] <= metric <= prediction["maximum"]})
+        if plan.get("measurement_program"):
+            if not isinstance(report.get("measurement"), dict):
+                raise ValueError("Analyst-defined measurement evidence is missing")
+            if all(item["exists"] for item in report["outputs"]):
+                measured = verify_measurement_evidence(plan, _capture_contract(outputs), destination, report.get("measurement"))
+                for item, output in zip(report["outputs"], outputs):
+                    error = report["measurement"].get("error") if report["measurement"]["status"] != "passed" else None
+                    if (item.get("metrics") != measured.get(item["asset_id"], {}) or
+                        item.get("bytes") != (destination / output["path"]).stat().st_size or
+                        item.get("measurement_error") != error):
+                        raise ValueError("Analyst-defined measurement was modified")
+            elif report.get("measurement") != {"status": "not_run", "reason": "output_missing"}:
+                raise ValueError("missing captures cannot have measurement results")
+        expected_checks = _prediction_checks(plan, report["outputs"])
         if report["prediction_checks"] != expected_checks:
             raise ValueError("DSP prediction checks were modified")
         if report["outcome"] != _simulation_outcome(report["runtime"], report["outputs"], expected_checks):
@@ -946,6 +1061,8 @@ class DspExperimentWorkflow:
             simulation = self.run_get()
             if document["simulation_report_id"] != simulation["report_id"]:
                 raise ValueError("Analyst simulation report ID does not match verified evidence")
+            if experiment["document"]["simulation_plan"].get("measurement_program") and document.get("prediction_results") != simulation["prediction_checks"]:
+                raise ValueError("Analyst must deliver the frozen predicted types/values and verified actual values in prediction_results")
         full_compile = None
         if document["original_compile_report_id"] is not None:
             full_compile = GrcCompiler(self.state_dir, self.task_id, self.block_index,

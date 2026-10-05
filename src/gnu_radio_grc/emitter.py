@@ -39,8 +39,17 @@ class GrcEmitter:
         binding: dict[str, Any],
         assets: dict[str, dict[str, Any]],
         variables: dict[str, dict[str, Any]],
+        dtype: str | None = None,
     ) -> str:
         kind = binding["kind"]
+        if dtype == 'gui_hint':
+            value = binding.get('value')
+            if kind != 'literal' or (value is not None and not isinstance(value, str)):
+                raise ValueError('GUI hint must be a literal layout string or null')
+            layout = value.strip() if value else ''
+            if not re.fullmatch(r'(?:[A-Za-z_]\w*(?:@\d+)?(?::)?)?(?:\d+(?:,\s*\d+){1,3})?', layout):
+                raise ValueError('invalid GUI hint layout')
+            return layout
         if kind == "literal":
             return _python_value(binding["value"])
         if kind == "variable_ref":
@@ -52,7 +61,7 @@ class GrcEmitter:
             asset_id = binding["asset_id"]
             if asset_id not in assets:
                 raise ValueError(f"unknown asset: {asset_id}")
-            return _python_value(assets[asset_id]["path"])
+            return _python_value(os.path.expanduser(assets[asset_id]["path"]))
         if kind == "catalog_symbol":
             return binding["value"]
         raise ValueError(f"unsupported parameter binding: {kind}")
@@ -112,7 +121,7 @@ class GrcEmitter:
                         f"installed GRC block {node['block_id']} has no parameter: {parameter_id}"
                     )
                 block.params[parameter_id].set_value(
-                    self._binding(binding, assets, variables)
+                    self._binding(binding, assets, variables, block.params[parameter_id].dtype)
                 )
             nodes[node["id"]] = block
 

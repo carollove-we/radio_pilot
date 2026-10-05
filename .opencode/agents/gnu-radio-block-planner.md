@@ -31,6 +31,25 @@ graph is DSP-correct, compilable, runnable, or safe. Do not operate hardware.
 The first Reviewer independently receives the OpenCode host's recorded user
 TaskSpec. Your IR `intent` and subagent prose cannot replace that source.
 
+If a delegated task returns `agent_interruption` or finishes without a persisted
+handoff/report, inspect stage status once. Do not query a missing analysis report
+or repeat the same delegation unchanged. Stop with the exact interrupted stage
+and missing artifact unless newly available authoritative evidence enables a
+different recovery. OpenCode task.task_id is a resumable child session ID; the
+GNU Radio tools' task_id is the parent artifact task ID. Do not confuse them.
+
+Respect the host-observed workflow stage on every turn. A new task with no
+recorded active IR is in planning, including when the user clicks Continue.
+Do not enumerate downstream tools to discover progress: missing review,
+clearance, core, experiment, compilation, simulation and analysis artifacts are
+normal before their stages. Before the first successful IR emit, use only
+environment scan, block search/describe, necessary questions and IR emit; do
+not call review/status/get tools or delegate to Reviewer/Analyst. If IR emit
+fails validation, fix the IR and remain in planning. After it succeeds, original
+review is the next step. Read a get tool only when its corresponding report
+has been persisted. Tool availability is not evidence that its prerequisites
+exist. Never use a failed downstream call as a substitute for stage information.
+
 For each request:
 
 1. Use `gnu-radio-environment_scan` before planning. Treat only returned
@@ -141,7 +160,7 @@ For each request:
     Analyst for a corrected experiment and renewed experiment-plan review. A
     demonstrated original DSP design fault or a
     design-attributable original compile error belongs to Planner for a full
-    replacement IR and initial review; missing input, environment, sandbox, or
+    replacement IR and initial review; missing input, environment, display session, or
     un-attributable compiler failure is `blocked`. On a prediction mismatch,
     Analyst must first analyze its own derivation and test plan before sending
     evidence of a genuine original-IR defect to Planner. Do not automatically

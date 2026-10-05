@@ -6,9 +6,9 @@
     "deepseek-stage0": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "DeepSeek Stage 0",
+      "env": ["DEEPSEEK_API_KEY"],
       "options": {
-        "baseURL": "https://api.deepseek.com/v1",
-        "apiKey": "{env:DEEPSEEK_API_KEY}"
+        "baseURL": "https://api.deepseek.com/v1"
       },
       "models": {
         "deepseek-flash": {

@@ -1,0 +1,639 @@
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_flowgraph_ir.current import (
+    CURRENT_POINTERS,
+    advance_active_ir,
+    task_state_lock,
+    write_pointer,
+)
+from gnu_radio_review.task_spec import TaskSpecStore
+from gnu_radio_simulation import SimulationRunner
+from gnu_radio_web.app import create_app
+from gnu_radio_web.errors import WebError
+from gnu_radio_web.events import Events
+from gnu_radio_web.models import GraphOperations
+from gnu_radio_web.opencode import OpenCode
+from gnu_radio_web.settings import Settings
+
+from .test_flowgraph_ir import (
+    BLOCK_INDEX,
+    ENVIRONMENT,
+    flowgraph_document,
+    source_review,
+)
+
+
+class FakeOpenCode:
+    """Test-only host; production always requires a real OpenCode session."""
+
+    def __init__(self, settings, events, repository):
+        self.settings, self.events, self.repository = settings, events, repository
+        self.statuses = {}
+        self.errors = {}
+        self.refresh = None
+        self.messages_by_session = {}
+        self.continuations = []
+
+    async def create(self, title):
+        return {"id": "ses-web-test"}
+
+    async def busy(self, task, session):
+        return self.statuses.get(task) == "running"
+
+    async def capture(self, session, text):
+        task = TaskSpecStore.task_id_for_session(session)
+        messages = self.messages_by_session.setdefault(session, [])
+        messages.append(
+            {"message_id": f"msg-{len(messages)}", "text": text, "attachments": []}
+        )
+        state = self.settings.runs / task
+        with task_state_lock(state):
+            TaskSpecStore().record(state, session, messages)
+
+    async def continue_task(self, task, session, *, review_only=False):
+        if await self.busy(task, session):
+            raise WebError("AGENT_BUSY", "Agent is running", 409)
+        self.continuations.append((task, review_only))
+        state = self.settings.runs / task
+        if not (state / "active-ir.json").exists():
+            artifact = FlowgraphIrRecorder().record(
+                flowgraph_document(), BLOCK_INDEX, ENVIRONMENT
+            )
+            with task_state_lock(state):
+                write_pointer(state / "flowgraph-ir.json", artifact)
+                write_pointer(
+                    state / "flowgraphs" / f"{artifact['artifact']['ir_id']}.json",
+                    artifact,
+                )
+                advance_active_ir(
+                    state, artifact["artifact"]["ir_id"], changed=True, previous=None
+                )
+        self.events.publish(task, "ir_updated")
+
+    async def monitor(self):
+        await asyncio.Event().wait()
+
+    async def close(self):
+        pass
+
+
+class WebApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.settings = Settings(self.root)
+        self.settings.index.parent.mkdir(parents=True)
+        self.settings.index.write_text(json.dumps(BLOCK_INDEX))
+        self.settings.environment.parent.mkdir(parents=True)
+        self.settings.environment.write_text(json.dumps({**ENVIRONMENT, "devices": []}))
+        self.app = create_app(self.settings, FakeOpenCode)
+        self.client = TestClient(self.app)
+        self.client.__enter__()
+        response = self.client.post(
+            "/api/projects", json={"title": "Web task", "prompt": "Test DSP"}
+        )
+        self.assertEqual(201, response.status_code, response.text)
+        self.task = response.json()["task_id"]
+        self.url = "/api/tasks/" + self.task
+        self.state = self.settings.runs / self.task
+        self.ir = self.client.get(self.url).json()["active_ir"]["flowgraph_ir_id"]
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.tmp.cleanup()
+
+    def operation(self, ops, base=None):
+        return self.client.post(
+            self.url + "/operations",
+            json={"base_ir_id": base or self.ir, "operations": ops},
+        )
+
+    def set_rate(self, value):
+        return {
+            "op": "set_variable",
+            "variable_id": "audio_rate",
+            "value_type": "integer",
+            "value": value,
+        }
+
+    def test_create_load_edit_versions_invalidation_and_history(self):
+        # Complete API integration path: create -> host generation -> load -> edit.
+        before = (self.state / "flowgraphs" / f"{self.ir}.json").read_bytes()
+        for name in CURRENT_POINTERS:
+            write_pointer(self.state / name, {"old": True})
+        edited = self.operation(
+            [
+                {
+                    "op": "set_parameter",
+                    "block_id": "sink",
+                    "parameter": "samp_rate",
+                    "value": {
+                        "kind": "literal",
+                        "value_type": "integer",
+                        "value": 96000,
+                    },
+                }
+            ]
+        )
+        self.assertEqual(200, edited.status_code, edited.text)
+        self.assertNotEqual(self.ir, edited.json()["active_ir"]["flowgraph_ir_id"])
+        self.assertEqual(2, edited.json()["active_ir"]["epoch"])
+        self.assertTrue(all(not (self.state / n).exists() for n in CURRENT_POINTERS))
+        self.assertEqual(
+            before, (self.state / "flowgraphs" / f"{self.ir}.json").read_bytes()
+        )
+        snapshot = self.client.get(self.url).json()
+        self.assertEqual("invalidated", snapshot["stages"]["original_review"]["status"])
+        self.assertIsNone(snapshot["delivery"])
+
+    def test_layout_preserves_ir_and_approval_bytes(self):
+        pointer = self.state / "reviewer-clearance.json"
+        pointer.write_text("{}")
+        ir_bytes = (self.state / "flowgraph-ir.json").read_bytes()
+        response = self.client.put(
+            self.url + "/layout",
+            json={
+                "ir_id": self.ir,
+                "positions": {"envelope": {"x": 83, "y": 47}},
+                "workspace": {"viewport": {"x": 0, "y": 0, "zoom": 0.9}},
+            },
+        )
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(ir_bytes, (self.state / "flowgraph-ir.json").read_bytes())
+        self.assertEqual("{}", pointer.read_text())
+        self.assertEqual(
+            83,
+            self.client.get(self.url + "/layout", params={"ir_id": self.ir}).json()[
+                "positions"
+            ]["envelope"]["x"],
+        )
+
+    def test_stale_base_rejected_and_concurrent_updates_are_serialized(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            graph = self.app.state.tasks.graph
+            requests = [
+                GraphOperations(base_ir_id=self.ir, operations=[self.set_rate(v)])
+                for v in (24000, 96000)
+            ]
+            futures = [pool.submit(graph.mutate, self.task, r) for r in requests]
+            outcomes = []
+            for f in futures:
+                try:
+                    f.result()
+                    outcomes.append(200)
+                except WebError as e:
+                    outcomes.append(e.status)
+        self.assertEqual([200, 409], sorted(outcomes))
+        self.assertEqual(409, self.operation([self.set_rate(48000)]).status_code)
+
+    def test_invalid_block_port_parameter_reference_and_types_are_atomic(self):
+        invalid = [
+            [{"op": "add_block", "block_id": "invented", "instance_id": "bad"}],
+            [
+                {
+                    "op": "connect",
+                    "src": {"block": "envelope", "port": "404"},
+                    "dst": {"block": "sink", "port": "404"},
+                }
+            ],
+            [
+                {
+                    "op": "set_parameter",
+                    "block_id": "envelope",
+                    "parameter": "invented",
+                    "value": {"kind": "literal", "value_type": "integer", "value": 1},
+                }
+            ],
+            [
+                {
+                    "op": "set_parameter",
+                    "block_id": "sink",
+                    "parameter": "samp_rate",
+                    "value": {"kind": "variable_ref", "variable_id": "missing"},
+                }
+            ],
+            [
+                {
+                    "op": "set_parameter",
+                    "block_id": "sink",
+                    "parameter": "samp_rate",
+                    "value": {
+                        "kind": "literal",
+                        "value_type": "string",
+                        "value": "bad",
+                    },
+                }
+            ],
+        ]
+        for operations in invalid:
+            response = self.operation(operations)
+            self.assertEqual(422, response.status_code, response.text)
+            self.assertIn("code", response.json())
+            self.assertEqual(
+                self.ir,
+                self.client.get(self.url).json()["active_ir"]["flowgraph_ir_id"],
+            )
+
+    def test_variable_removal_cannot_leave_dangling_reference(self):
+        self.assertEqual(
+            422,
+            self.operation(
+                [{"op": "remove_variable", "variable_id": "audio_rate"}]
+            ).status_code,
+        )
+
+    def test_add_connect_remove_disconnect_atomic_batch(self):
+        response = self.operation(
+            [
+                {
+                    "op": "add_block",
+                    "instance_id": "extra",
+                    "block_id": "blocks_complex_to_mag",
+                },
+                {
+                    "op": "connect",
+                    "src": {"block": "source", "port": "0"},
+                    "dst": {"block": "extra", "port": "0"},
+                },
+            ]
+        )
+        self.assertEqual(200, response.status_code, response.text)
+        self.ir = response.json()["active_ir"]["flowgraph_ir_id"]
+        response = self.operation([{"op": "remove_block", "block_id": "extra"}])
+        self.assertEqual(200, response.status_code, response.text)
+
+    def test_noop_does_not_invalidate(self):
+        write_pointer(self.state / "reviewer-clearance.json", {"old": True})
+        response = self.operation(
+            [
+                {
+                    "op": "set_parameter",
+                    "block_id": "sink",
+                    "parameter": "samp_rate",
+                    "value": {"kind": "variable_ref", "variable_id": "audio_rate"},
+                }
+            ]
+        )
+        self.assertFalse(response.json()["invalidated"])
+        self.assertTrue((self.state / "reviewer-clearance.json").exists())
+
+    def test_noop_preserves_planner_lineage(self):
+        parent = json.loads((self.state / "flowgraph-ir.json").read_text())
+        review = source_review(parent)
+        doc = flowgraph_document()
+        doc["assumptions"] = ["Input IQ has a verified 48 kHz sample rate."]
+        doc["lineage"] = {
+            "parent_flowgraph_ir_id": self.ir,
+            "source_review_id": review["artifact"]["review_id"],
+            "addressed_findings": ["A catalog parameter was corrected"],
+        }
+        artifact = FlowgraphIrRecorder().record(
+            doc,
+            BLOCK_INDEX,
+            {**ENVIRONMENT, "devices": []},
+            parent_flowgraph=parent,
+            source_review=review,
+        )
+        with task_state_lock(self.state):
+            write_pointer(self.state / "flowgraph-ir.json", artifact)
+            write_pointer(
+                self.state / "flowgraphs" / f"{artifact['artifact']['ir_id']}.json",
+                artifact,
+            )
+            advance_active_ir(
+                self.state, artifact["artifact"]["ir_id"], changed=True, previous=None
+            )
+        self.ir = artifact["artifact"]["ir_id"]
+        response = self.operation(
+            [
+                {
+                    "op": "set_parameter",
+                    "block_id": "sink",
+                    "parameter": "samp_rate",
+                    "value": {"kind": "variable_ref", "variable_id": "audio_rate"},
+                }
+            ]
+        )
+        self.assertFalse(response.json()["invalidated"])
+        self.assertEqual(doc["lineage"], response.json()["ir"]["lineage"])
+
+    def test_hardware_blocked_and_execution_cannot_bypass_review(self):
+        index = copy.deepcopy(BLOCK_INDEX)
+        index["blocks"][1]["id"] = "uhd_test"
+        index["blocks"][1]["semantics"]["hardware_related"] = True
+        self.settings.index.write_text(json.dumps(index))
+        doc = flowgraph_document()
+        doc["nodes"][1]["block_id"] = "uhd_test"
+        doc["hardware_binding"]["required"] = True
+        artifact = FlowgraphIrRecorder().record(
+            doc, index, {**ENVIRONMENT, "devices": []}
+        )
+        write_pointer(self.state / "flowgraph-ir.json", artifact)
+        advance_active_ir(
+            self.state,
+            artifact["artifact"]["ir_id"],
+            changed=True,
+            previous={"flowgraph_ir_id": self.ir, "epoch": 1},
+        )
+        state = self.client.get(self.url).json()
+        self.assertEqual("blocked", state["status"])
+        self.assertEqual("blocked", state["hardware"]["status"])
+        response = self.client.post(
+            self.url + "/execute",
+            json={
+                "action": "simulate",
+                "base_ir_id": artifact["artifact"]["ir_id"],
+                "experiment_id": "x",
+                "review_id": "y",
+            },
+        )
+        self.assertEqual(409, response.status_code)
+
+    def test_artifact_read_only_hash_and_path_guards(self):
+        response = self.client.get(
+            self.url + "/artifact", params={"path": "flowgraph-ir.json"}
+        )
+        import hashlib
+
+        self.assertTrue(response.json()["read_only"])
+        self.assertEqual(
+            hashlib.sha256((self.state / "flowgraph-ir.json").read_bytes()).hexdigest(),
+            response.json()["sha256"],
+        )
+        self.assertEqual(
+            422,
+            self.client.get(
+                self.url + "/artifact", params={"path": "../secret.json"}
+            ).status_code,
+        )
+        (self.state / "escape.json").symlink_to(self.settings.index)
+        self.assertEqual(
+            422,
+            self.client.get(
+                self.url + "/artifact", params={"path": "escape.json"}
+            ).status_code,
+        )
+        self.assertEqual(
+            405, self.client.put(self.url + "/artifact", json={}).status_code
+        )
+
+    def test_metadata_archive_does_not_delete_artifacts(self):
+        self.client.patch("/api/projects/" + self.task, json={"archived": True})
+        self.assertTrue(self.client.get("/api/projects").json()[0]["archived"])
+        self.client.delete("/api/projects/" + self.task)
+        self.assertTrue((self.state / "flowgraph-ir.json").exists())
+        self.assertEqual([], self.client.get("/api/projects").json())
+
+    def test_busy_message_does_not_change_trusted_task_spec(self):
+        before = (self.state / "task-spec.json").read_bytes()
+        self.app.state.tasks.bridge.statuses[self.task] = "running"
+        response = self.client.post(
+            self.url + "/messages", json={"text": "New requirement"}
+        )
+        self.assertEqual(409, response.status_code)
+        self.assertEqual(before, (self.state / "task-spec.json").read_bytes())
+
+    def test_workspace_updates_merge_without_touching_ir(self):
+        before = (self.state / "flowgraph-ir.json").read_bytes()
+        for workspace in (
+            {"tab": "Simulation", "selected": "src"},
+            {"viewport": {"x": 10, "y": 20, "zoom": 1}},
+        ):
+            response = self.client.put(
+                self.url + "/layout",
+                json={"ir_id": self.ir, "positions": {}, "workspace": workspace},
+            )
+            self.assertEqual(200, response.status_code)
+        workspace = self.client.get(
+            self.url + "/layout", params={"ir_id": self.ir}
+        ).json()["workspace"]
+        self.assertEqual("Simulation", workspace["tab"])
+        self.assertEqual(1, workspace["viewport"]["zoom"])
+        self.assertEqual(before, (self.state / "flowgraph-ir.json").read_bytes())
+
+    def test_origin_and_websocket_events(self):
+        self.assertEqual(
+            403,
+            self.client.post(
+                self.url + "/continue", headers={"origin": "https://untrusted.example"}
+            ).status_code,
+        )
+        with self.client.websocket_connect(self.url + "/events") as socket:
+            self.assertEqual("connected", socket.receive_json()["type"])
+            self.app.state.events.publish(
+                self.task, "simulation_result", report={"outcome": "passed"}
+            )
+            event = socket.receive_json()
+            self.assertEqual("simulation_result", event["type"])
+
+    def test_schema_and_semantic_validation_are_distinct(self):
+        report = self.client.post(self.url + "/validate").json()
+        self.assertEqual("passed", report["schema"])
+        self.assertEqual("passed", report["semantic"])
+        self.assertEqual(self.ir, report["active_ir"]["flowgraph_ir_id"])
+        self.assertEqual(1, report["active_ir"]["epoch"])
+
+    def test_validate_is_read_only_and_available_during_agent_turn(self):
+        before = {p.name: p.read_bytes() for p in self.state.glob("*.json")}
+        self.app.state.tasks.bridge.statuses[self.task] = "running"
+        response = self.client.post(self.url + "/validate")
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual(
+            before, {p.name: p.read_bytes() for p in self.state.glob("*.json")}
+        )
+
+    def test_review_and_pipeline_request_different_scopes(self):
+        bridge = self.app.state.tasks.bridge
+        review = self.client.post(self.url + "/review")
+        self.assertEqual(202, review.status_code, review.text)
+        self.assertEqual("original_review", review.json()["scope"])
+        self.assertEqual((self.task, True), bridge.continuations[-1])
+        response = self.client.post(self.url + "/continue")
+        self.assertEqual(202, response.status_code, response.text)
+        self.assertEqual((self.task, False), bridge.continuations[-1])
+
+    def test_review_and_pipeline_reject_busy_agent_and_web_execution(self):
+        tasks = self.app.state.tasks
+        for source in ("agent", "runtime", "final"):
+            tasks.bridge.statuses[self.task] = (
+                "running" if source == "agent" else "idle"
+            )
+            if source in {"runtime", "final"}:
+                tasks.runtime_running.add(self.task)
+            if source == "final":
+                tasks.final_running.add(self.task)
+            before = len(tasks.bridge.continuations)
+            for action in ("review", "continue"):
+                response = self.client.post(self.url + "/" + action)
+                self.assertEqual(409, response.status_code, response.text)
+            self.assertEqual(before, len(tasks.bridge.continuations))
+
+    def test_execution_changes_are_pushed_even_when_task_verdict_is_blocked(self):
+        tasks = self.app.state.tasks
+        tasks.bridge.errors[self.task] = {"message": "Existing blocked verdict"}
+        tasks.signatures.clear()
+        with patch.object(tasks.events, "publish") as publish:
+            for running in (False, True, False):
+                tasks.bridge.statuses[self.task] = "running" if running else "idle"
+                self.client.portal.call(tasks.refresh, self.task)
+        states = [
+            call.kwargs["state"]
+            for call in publish.call_args_list
+            if call.args[1] == "state_updated"
+        ]
+        self.assertEqual([False, True, False], [s["agent_running"] for s in states])
+        self.assertEqual(["blocked"] * 3, [s["status"] for s in states])
+
+    def test_final_execution_does_not_relabel_the_dsp_simulation_stage(self):
+        tasks = self.app.state.tasks
+        before = tasks.snapshot(self.task)["stages"]["simulation"]["status"]
+        tasks.runtime_running.add(self.task)
+        tasks.final_running.add(self.task)
+        final = tasks.snapshot(self.task)
+        self.assertTrue(final["runtime_running"])
+        self.assertEqual(before, final["stages"]["simulation"]["status"])
+        tasks.final_running.clear()
+        self.assertEqual(
+            "running", tasks.snapshot(self.task)["stages"]["simulation"]["status"]
+        )
+
+    def test_vector_length_mismatch_rejected(self):
+        index = copy.deepcopy(BLOCK_INDEX)
+        index["blocks"][1]["outputs"][0]["vlen"] = 8
+        self.settings.index.write_text(json.dumps(index))
+        response = self.operation([self.set_rate(96000)])
+        self.assertEqual(422, response.status_code)
+        self.assertEqual("VECTOR_LENGTH_MISMATCH", response.json()["code"])
+
+    def test_live_output_preserves_final_logs_and_split_utf8(self):
+        events = []
+        result = SimulationRunner._command(
+            [
+                sys.executable,
+                "-c",
+                "import os,time; os.write(1,b'\\xe4'); time.sleep(.3); os.write(1,b'\\xbd\\xa0\\n'); os.write(2,b'diagnostic\\n')",
+            ],
+            self.root,
+            5,
+            host_direct=True,
+            output_callback=lambda channel, text: events.append((channel, text)),
+        )
+        self.assertEqual(0, result["exit_code"])
+        self.assertEqual("你\n", result["stdout"])
+        for channel in ("stdout", "stderr"):
+            self.assertEqual(
+                result[channel],
+                "".join(text for name, text in events if name == channel),
+            )
+
+
+class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_initial_and_no_ir_continue_prompt_stays_in_planning(self):
+        await self.check_stage_prompt(record_ir=False)
+
+    async def test_recorded_ir_continue_prompt_preserves_design_and_review_order(self):
+        await self.check_stage_prompt(record_ir=True)
+
+    async def test_review_prompt_stops_after_original_review(self):
+        await self.check_stage_prompt(record_ir=True, review_only=True)
+
+    async def test_review_without_ir_never_starts_agent(self):
+        await self.check_stage_prompt(record_ir=False, review_only=True)
+
+    async def check_stage_prompt(self, record_ir, review_only=False):
+        calls = []
+
+        def respond(request):
+            calls.append(request)
+            return httpx.Response(
+                200, json={} if request.url.path == "/session/status" else None
+            )
+
+        with tempfile.TemporaryDirectory() as root:
+            settings = Settings(Path(root))
+            task = "task-0123456789abcdef"
+            state = settings.runs / task
+            if record_ir:
+                artifact = FlowgraphIrRecorder().record(
+                    flowgraph_document(), BLOCK_INDEX, ENVIRONMENT
+                )
+                write_pointer(state / "flowgraph-ir.json", artifact)
+                advance_active_ir(
+                    state, artifact["artifact"]["ir_id"], changed=True, previous=None
+                )
+            bridge = OpenCode(settings, Events(), None)
+            await bridge.client.aclose()
+            bridge.client = httpx.AsyncClient(
+                base_url="http://opencode.test", transport=httpx.MockTransport(respond)
+            )
+            try:
+                if review_only and not record_ir:
+                    with self.assertRaises(WebError) as error:
+                        await bridge.continue_task(task, "ses-test", review_only=True)
+                    self.assertEqual("IR_MISSING", error.exception.code)
+                    self.assertEqual(["/session/status"], [r.url.path for r in calls])
+                    return
+                await bridge.continue_task(task, "ses-test", review_only=review_only)
+                self.assertEqual(
+                    ["/session/status", "/session/ses-test/prompt_async"],
+                    [r.url.path for r in calls],
+                )
+                payload = json.loads(calls[-1].content)
+                self.assertTrue(payload["parts"][0]["synthetic"])
+                text = payload["parts"][0]["text"]
+                if record_ir:
+                    self.assertIn(artifact["artifact"]["ir_id"], text)
+                    self.assertIn("do not regenerate", text)
+                    self.assertIn("Missing downstream artifacts are expected", text)
+                    if review_only:
+                        self.assertIn("original flowgraph only", text)
+                        self.assertIn("Stop after the original review", text)
+                        self.assertIn("Do not delegate to simulation-analyst", text)
+                    else:
+                        self.assertIn("Continue through the remaining", text)
+                else:
+                    self.assertIn("Start planning", text)
+                    self.assertIn("No active IR has been recorded", text)
+                    self.assertIn("Do not probe review", text)
+                    self.assertNotIn("Continue the existing", text)
+            finally:
+                await bridge.close()
+
+    async def test_runtime_busy_after_web_restart_rejects_duplicate_prompt(self):
+        calls = []
+
+        def respond(request):
+            calls.append(request.url.path)
+            return httpx.Response(200, json={"ses-existing": {"type": "busy"}})
+
+        bridge = OpenCode(Settings(Path("/tmp")), Events(), None)
+        await bridge.client.aclose()
+        bridge.client = httpx.AsyncClient(
+            base_url="http://opencode.test", transport=httpx.MockTransport(respond)
+        )
+        try:
+            with self.assertRaises(WebError) as error:
+                await bridge.continue_task("task-existing", "ses-existing")
+            self.assertEqual("AGENT_BUSY", error.exception.code)
+            self.assertEqual(["/session/status"], calls)
+            self.assertEqual("running", bridge.statuses["task-existing"])
+        finally:
+            await bridge.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,6 +21,14 @@ For original-flowgraph review, the context's `request` is derived from the
 OpenCode host's TaskSpec, not from Planner-authored IR `intent`. Compare the IR
 against that independent request; Planner's assignment text is not a substitute.
 
+Independently read available `implementation.python_sources` before approving
+any prediction based on internal behavior. Trace offsets, gains and filters;
+never adopt the Analyst's transfer function as independent evidence. Empty
+documentation or `metadata_only` does not establish an unknown transfer path:
+record a missing-evidence finding instead of approving it. Use the exact fixture
+and measurement contracts returned by experiment context. Include startup when
+checking whole-file peak/mean/RMS, and cite installed implementation path/hash.
+
 When the assignment explicitly says **core-review mode**, call
 `gnu-radio-environment_scan` first so the cached hardware snapshot reflects
 the device state at this approval. If it changed, require Planner to restart
@@ -58,12 +66,15 @@ whether each pre-run analytic prediction and tolerance follows from the input
 and selected DSP path. A demodulator's type alone is not evidence that the
 formal input uses that modulation; reject a self-confirming test vector that
 conflicts with or is unsupported by the user/source facts. Distinguish implementation
-consistency from satisfaction of user intent. For WAV outputs, the runner
-defines `bytes` as full on-disk file size and
-`dominant_frequency_hz` as the largest non-DC `rfft` bin after PCM16 `/32768`
-normalization, mean subtraction, and a Hann window. Challenge predictions
-against those definitions, not against an assumed rectangular window or a
-raw FFT that includes the DC bin. Submit exactly one
+consistency from satisfaction of user intent. Independently review the Analyst's
+`measurement_program` source and output contract: metric names are Analyst-owned,
+and expected/observed values may be typed scalars, arrays or objects. Check that
+the method reads actual captured samples, interprets format/shape correctly and
+states normalization, window, DC treatment and units. Reject methods that return
+theoretical constants or predictions as observations. Raw IQ has no measured
+sample-rate metadata; any use of declared timing must cite its provenance.
+The source, declared types and comparison tolerances are frozen in this experiment.
+Submit exactly one
 `gnu-radio-dsp-experiment_review` with `schema_version`
 `dsp-experiment-review/v1`, original IR ID, experiment ID, verdict
 `approved | revise_analyst | revise_planner | blocked`, summary, and findings

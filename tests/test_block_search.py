@@ -16,6 +16,23 @@ SEMANTICS = ROOT / "config/block_semantics.yaml"
 
 
 class BlockNormalizerTests(unittest.TestCase):
+    def test_stream_port_label_is_not_its_grc_id(self):
+        record = BlockNormalizer().normalize({"id": "converter", "inputs": [
+            {"label": "re", "dtype": "float"}, {"label": "im", "dtype": "float"},
+        ]}, Path('/tmp/converter.yml'))
+        self.assertEqual(['0', '1'], [p['id'] for p in record['inputs']])
+        self.assertEqual(['re', 'im'], [p['label'] for p in record['inputs']])
+
+    def test_installed_am_implementation_evidence_contains_offsets_and_gain(self):
+        from gnu_radio_block_search.evidence import implementation_evidence
+        evidence = implementation_evidence({'templates': {'make': 'analog.am_demod_cf(${rate}, 1, 5000, 5500)'}})
+        if evidence['status'] != 'source_available':
+            self.skipTest('requires installed GNU Radio Python source')
+        source = evidence['python_sources'][0]
+        self.assertIn('add_const_ff(-1.0)', source['source'])
+        self.assertIn('low_pass(0.5', source['source'])
+        self.assertEqual(64, len(source['sha256']))
+
     def test_dynamic_port_types_and_module_are_normalized(self):
         source = FIXTURES / "filter_rational_resampler_xxx.block.yml"
         document = yaml.safe_load(source.read_text(encoding="utf-8"))

@@ -3,7 +3,7 @@ import { tool } from "@opencode-ai/plugin"
 
 async function runBlockTool(args: string[], worktree: string): Promise<string> {
   const child = Bun.spawn(
-    ["/usr/bin/python3", "-m", "gnu_radio_block_search", ...args],
+    [path.join(worktree, ".venv/bin/python"), "-m", "gnu_radio_block_search", ...args],
     {
       cwd: worktree,
       env: {

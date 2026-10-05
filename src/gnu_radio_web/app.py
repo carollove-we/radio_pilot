@@ -1,0 +1,149 @@
+import asyncio
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .api import allowed_origin, routes
+from .artifacts import Artifacts
+from .errors import WebError
+from .events import Events
+from .graph import GraphService
+from .opencode import OpenCode
+from .repository import Repository
+from .runtime import Runtime
+from .settings import Settings
+from .tasks import Tasks
+
+
+def create_app(settings=None, bridge_factory=OpenCode):
+    settings = settings or Settings.load()
+    repository = Repository(settings.database)
+    artifacts = Artifacts(settings)
+    graph = GraphService(artifacts, repository)
+    events = Events()
+    bridge = bridge_factory(settings, events, repository)
+    tasks = Tasks(settings, repository, artifacts, graph, bridge, events)
+    bridge.refresh = tasks.refresh
+    jobs = set()
+
+    def spawn(coroutine):
+        job = asyncio.create_task(coroutine)
+        jobs.add(job)
+        job.add_done_callback(jobs.discard)
+        return job
+
+    async def observe_artifacts():
+        signatures = {}
+        while True:
+            # Observe only current pointer mtimes. The browser receives pushed state;
+            # neither it nor this observer traverses the cache on every tick.
+            for project in repository.list():
+                state = artifacts.state(project["task_id"])
+                paths = [
+                    state / name
+                    for name in (
+                        "active-ir.json",
+                        "task-spec.json",
+                        "dsp-review.json",
+                        "dsp-core.json",
+                        "dsp-core-review.json",
+                        "dsp-experiment.json",
+                        "dsp-experiment-review.json",
+                        "dsp-analysis.json",
+                    )
+                ]
+                signature = tuple(
+                    p.stat().st_mtime_ns if p.exists() else None for p in paths
+                )
+                if signatures.get(project["task_id"]) != signature:
+                    signatures[project["task_id"]] = signature
+                    await tasks.refresh(project["task_id"])
+            await asyncio.sleep(3)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        events.loop = asyncio.get_running_loop()
+        tasks.discover()
+        spawn(bridge.monitor())
+        spawn(observe_artifacts())
+        yield
+        for job in tuple(jobs):
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        await bridge.close()
+
+    app = FastAPI(
+        title="GNU Radio Open Agent WebUI", version="0.1.0", lifespan=lifespan
+    )
+    app.state.tasks, app.state.events = tasks, events
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"]
+    )
+
+    @app.middleware("http")
+    async def origin_guard(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if not allowed_origin(origin, request.headers.get("host")):
+            return JSONResponse(
+                WebError("ORIGIN_REJECTED", "Untrusted browser origin", 403).payload(),
+                status_code=403,
+            )
+        return await call_next(request)
+
+    @app.exception_handler(WebError)
+    async def web_error(request, error):
+        return JSONResponse(error.payload(), status_code=error.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def request_error(request, error):
+        return JSONResponse(
+            WebError(
+                "INVALID_REQUEST",
+                "Request failed validation",
+                errors=[
+                    {"loc": list(e["loc"]), "message": e["msg"]} for e in error.errors()
+                ],
+            ).payload(),
+            status_code=422,
+        )
+
+    @app.exception_handler(ValueError)
+    async def gate_error(request, error):
+        return JSONResponse(
+            WebError("GATE_REJECTED", str(error), 409).payload(), status_code=409
+        )
+
+    @app.exception_handler(OSError)
+    async def artifact_error(request, error):
+        return JSONResponse(
+            WebError("ARTIFACT_UNAVAILABLE", str(error), 409).payload(), status_code=409
+        )
+
+    @app.exception_handler(RuntimeError)
+    async def runtime_error(request, error):
+        return JSONResponse(
+            WebError("RUNTIME_BLOCKED", str(error), 409).payload(), status_code=409
+        )
+
+    app.include_router(routes(tasks, Runtime(tasks), spawn))
+    dist = settings.root / "frontend/dist"
+    if (dist / "assets").exists():
+        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+    @app.get("/")
+    async def index():
+        if (dist / "index.html").exists():
+            return FileResponse(dist / "index.html")
+        return JSONResponse(
+            {
+                "code": "FRONTEND_NOT_BUILT",
+                "message": "Run cd frontend && pnpm install && pnpm build",
+            },
+            status_code=503,
+        )
+
+    return app

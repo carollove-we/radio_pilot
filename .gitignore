@@ -9,7 +9,15 @@ build/
 !.env.example
 /api
 .cache/
+.venv/
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
 .opencode/node_modules/
 .opencode/package.json
 .opencode/package-lock.json
 .opencode/bun.lock
+
+frontend/.cache/
+*.tsbuildinfo

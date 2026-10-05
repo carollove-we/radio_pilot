@@ -20,7 +20,7 @@ Planner: 可信任务信息 + 已知设计信息 ──> Analyst: 仿真输入�
                                                │
                                      Reviewer: 测试方案审批
                                                │ 已批准
-                                DSP 仿真 GRC / Python → 隔离运行与预测比较
+                                DSP 仿真 GRC / Python → 主机运行与预测比较
                                                            │ 通过
                                                            ▼
                                              原 IR → 完整 GRC → 完整 Python
@@ -34,27 +34,46 @@ Planner: 可信任务信息 + 已知设计信息 ──> Analyst: 仿真输入�
 获批后，硬件源/汇仍可留在 DSP 核心边界外；核心审批检查这一边界。随后实验图使用
 Analyst 根据任务信息声明、由工具生成并冻结哈希的确定性测试信号适配输入，再捕获输出。
 **这只验证被截取的 DSP 运算及该测试条件，不验证 SDR 驱动、时序、射频链路或 QT 窗口。**
-当前执行后端仍是受限的 Bubblewrap
-禁网沙箱，输出捕获须在私有 `/tmp`；GUI 与真实设备运行属于后续独立验证。
+当前 DSP 编译和运行直接在主机执行，保留超时与进程资源限制，但**没有文件系统或
+网络隔离**。Analyst 声明的 `/tmp` 输出逻辑路径会映射到任务私有工作目录，避免覆写
+宿主同名文件。DSP 实验图仍只允许已批准的无硬件、无 GUI 核心及适配器；完整原图
+仍只编译，不自动启动硬件或 QT 窗口。实际 QT 频谱窗口可用独立冒烟验证检查。
 
 解析预测可以从 DSP-IR 的函数和已知输入推导。系统记录并在运行前冻结预测及容差；
 仿真一致说明执行与这份设计的推导一致，不能单凭它证明原设计满足用户需求。Reviewer
 还需检查目标与设计是否相符。失败时按原因分流：核心切取或边界问题由 Analyst 修订核心
 并重新送核心审批；输入源、适配器或预测问题由 Analyst 修订实验并重新送测试方案审批；
-证实的原 IR 设计问题由 Planner 重写完整 IR；环境、输入、沙箱
+证实的原 IR 设计问题由 Planner 重写完整 IR；环境、输入、显示会话
 或无法归因的问题报告 `blocked`。成功结果不再回 Planner 重新设计。
 
 ## 本地检查
 
+Python 环境由 uv 管理，依赖锁定在 `uv.lock`。首次运行先创建可读取发行版 GNU Radio
+的 `.venv`；OpenCode 工具与仿真子进程使用该虚拟环境。
+
 ```bash
+make sync
 make check
 make block-index
 make environment-scan
 ```
 
+React WebUI 已提供项目 Dashboard、IR 图编辑、独立审批状态、OpenCode 对话和产物预览。
+安装并构建前端后，在两个终端分别运行 `make opencode` 和 `make web`，打开
+<http://127.0.0.1:8010>。完整环境、架构、API、事件、数据库与图操作协议见
+[`docs/webui.md`](docs/webui.md)，真实浏览器验收见
+[`docs/webui-acceptance.md`](docs/webui-acceptance.md)。
+
+工作区的 `API settings` 可保存现有服务商的 API key；密钥进入 OpenCode 本机
+凭据存储，不写入 IR 或任务报告。交付通过后，`Execution` 页可运行完整流图、
+停止执行并查看 QtGUI 截图。执行器核对当前审批、仿真、Analyst 放行及编译哈希，
+通过 uv 环境在主机直接执行。两组真实 IQ → WAV / QtGUI 验收和结构优化建议见
+[`docs/2026-10-04-repair-executor-e2e.md`](docs/2026-10-04-repair-executor-e2e.md)。
+
 测试包括原 IR 与 Review 身份、DSP 核心原样投影及边界、核心与测试方案两道审批门禁、
-运行前预测匹配、原流图后置编译与产物防篡改。真实隔离运行集成测试要求主机允许 Bubblewrap
-创建 network namespace；不允许时该项测试跳过，不能解释为实际运行已通过。
+运行前预测匹配、原流图后置编译与产物防篡改。当前 DSP 主路径的真实编译及运行
+集成测试无需 Bubblewrap；旧兼容 Runner 的 Bubblewrap 集成测试在不允许创建
+network namespace 的环境中仍会跳过，不能将其误报为旧路径已通过。
 
 ## 任务产物
 
@@ -84,6 +103,8 @@ dsp-experiments/<experiment-id>/
   delivery.json                       全部通过后的完整图交付索引
 generated/<original-ir-id>/<task-id>.grc  原 IR 的完整 GRC
 compilations/<original-ir-id>/<compile-id>/  原 IR 的 Python 与编译证据
+execution.json                        最近一次完整流图执行报告
+executions/<execution-id>/             独立执行报告、stdout/stderr 和 QtGUI 截图
 ```
 
 `.cache/` 不进入 Git。Agent 提交的文档由 `src/gnu_radio_artifact_schema/schemas/`
@@ -129,3 +150,5 @@ OpenCode 当前仅允许一层子 Agent：Analyst 提交核心后先将核心 ID
 [`docs/2026-09-26-hardware-gate-and-iq-wav-e2e.md`](docs/2026-09-26-hardware-gate-and-iq-wav-e2e.md)。
 TaskSpec、当前 IR 版本门禁及 78 项无跳过回归和 DeepSeek 真实多 Agent 验证记录在
 [`docs/2026-09-27-trust-gates-regression.md`](docs/2026-09-27-trust-gates-regression.md)。
+主机直运行与 QT Frequency Sink 实际窗口验证记录在
+[`docs/2026-10-04-host-direct-qt-spectrum.md`](docs/2026-10-04-host-direct-qt-spectrum.md)。

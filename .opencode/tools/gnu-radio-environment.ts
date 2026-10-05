@@ -11,7 +11,7 @@ export const scan = tool({
     const output = path.join(context.worktree, ".cache/gnu-radio-environment/snapshot.json")
     const child = Bun.spawn(
       [
-        "/usr/bin/python3",
+        path.join(context.worktree, ".venv/bin/python"),
         "-m",
         "gnu_radio_environment",
         "scan",

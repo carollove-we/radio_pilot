@@ -6,7 +6,7 @@ import { stateForSession, stateForTaskID, taskIDPattern } from "../lib/task-stat
 async function invoke(action: "run" | "get", worktree: string, taskID: string, stateDir: string) {
   const child = Bun.spawn(
     [
-      "/usr/bin/python3", "-m", "gnu_radio_compile", action,
+      path.join(worktree, ".venv/bin/python"), "-m", "gnu_radio_compile", action,
       "--state-dir", stateDir, "--task-id", taskID,
     ],
     {

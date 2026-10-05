@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gnu-radio-agent.local/schemas/compile-run-v1.schema.json",
-  "title": "GNU Radio isolated GRC compilation evidence v1",
+  "title": "GNU Radio GRC compilation evidence v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "compile_id", "report_id", "task_id", "flowgraph_ir_id", "review_id", "clearance_id", "block_snapshot_id", "environment_snapshot_id", "grc_sha256", "grc_path", "python_path", "python_sha256", "stage", "diagnostic_excerpt", "outcome", "recorded_at"],

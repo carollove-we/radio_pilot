@@ -48,7 +48,7 @@ class FlowgraphReferenceValidator:
                     "but hardware_binding.required is false"
                 )
 
-        self._check_connections(document["connections"], nodes, selected_blocks)
+        self._check_connections(document["connections"], nodes, selected_blocks, variables)
         self._check_graph_coverage(document["connections"], nodes)
         return [
             "flowgraph_schema",
@@ -211,6 +211,7 @@ class FlowgraphReferenceValidator:
         connections: list[dict[str, Any]],
         nodes: dict[str, dict[str, Any]],
         selected_blocks: dict[str, dict[str, Any]],
+        variables: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         for connection in connections:
             source = connection["from"]
@@ -245,6 +246,29 @@ class FlowgraphReferenceValidator:
                     f"connection dtype mismatch ({source_dtype} -> {target_dtype}): "
                     f"{source['node']}:{source['port']} -> {target['node']}:{target['port']}"
                 )
+            source_vlen = self._resolved_vlen(source_port, nodes[source["node"]], selected_blocks[source["node"]], variables or {})
+            target_vlen = self._resolved_vlen(target_port, nodes[target["node"]], selected_blocks[target["node"]], variables or {})
+            if source_vlen is not None and target_vlen is not None and source_vlen != target_vlen:
+                raise ValueError(f"connection vector length mismatch ({source_vlen} -> {target_vlen}): {source['node']}:{source['port']} -> {target['node']}:{target['port']}")
+
+    @staticmethod
+    def _resolved_vlen(port, node, block, variables):
+        value = port.get("vlen", 1)
+        match = SIMPLE_DYNAMIC_TYPE.fullmatch(str(value))
+        if match and not match.group(2):
+            parameter = next((p for p in block.get("parameters", []) if p["id"] == match.group(1)), None)
+            if parameter is None: return None
+            binding = node["parameters"].get(parameter["id"])
+            if binding and binding["kind"] == "variable_ref":
+                value = variables.get(binding["variable_id"], {}).get("value")
+            elif binding and binding["kind"] in {"literal", "catalog_symbol"}:
+                value = binding["value"]
+            else: value = parameter.get("default")
+        # Only resolve observed integer lengths; never evaluate GRC/Python expressions.
+        if isinstance(value, bool): return None
+        if isinstance(value, int): return value
+        if isinstance(value, str) and value.isdigit(): return int(value)
+        return None
 
     @staticmethod
     def _port(

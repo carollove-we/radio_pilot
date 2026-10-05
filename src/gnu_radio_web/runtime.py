@@ -1,0 +1,175 @@
+import asyncio
+
+from gnu_radio_execution import FinalFlowgraphExecutor
+from gnu_radio_flowgraph_ir.current import task_state_lock
+
+from .errors import WebError
+
+
+class Runtime:
+    def __init__(self, tasks):
+        self.tasks = tasks
+        self.executors = {}
+
+    def final_report(self, task_id):
+        state = self.tasks.artifacts.state(task_id)
+        return {
+            "running": task_id in self.executors,
+            "report": FinalFlowgraphExecutor.read(state)
+            if (state / "execution.json").exists()
+            else None,
+        }
+
+    async def start_final(self, task_id, request):
+        tasks = self.tasks
+        project = tasks.project(task_id)
+        if task_id in tasks.runtime_running or await tasks.bridge.busy(
+            task_id, project["session_id"]
+        ):
+            raise WebError("TASK_BUSY", "Task is already running", 409)
+        executor = FinalFlowgraphExecutor(
+            tasks.artifacts.state(task_id),
+            task_id,
+            tasks.settings.index,
+            tasks.settings.environment,
+            expected_ir_id=request.base_ir_id,
+            expected_experiment_id=request.experiment_id,
+            expected_review_id=request.review_id,
+            timeout_seconds=request.timeout_seconds,
+            gui_duration_seconds=request.gui_duration_seconds,
+            output_callback=lambda stream, text: tasks.events.publish(
+                task_id, "execution_" + stream, text=text
+            ),
+        )
+
+        def check():
+            with task_state_lock(tasks.artifacts.state(task_id)):
+                executor.prepare()
+
+        await asyncio.to_thread(check)
+        self.executors[task_id] = executor
+        tasks.runtime_running.add(task_id)
+        tasks.final_running.add(task_id)
+        tasks.events.publish(task_id, "execution_started")
+
+        async def run():
+            try:
+                report = await asyncio.to_thread(executor.run)
+                tasks.repository.run(
+                    task_id, "execute_final", report["outcome"], report
+                )
+                tasks.events.publish(task_id, "execution_result", report=report)
+            except (OSError, ValueError, RuntimeError, WebError) as error:
+                tasks.repository.run(
+                    task_id, "execute_final", "blocked", {"message": str(error)}
+                )
+                tasks.events.publish(task_id, "blocked", error=str(error))
+            except asyncio.CancelledError:
+                executor.stop()
+                raise
+            finally:
+                self.executors.pop(task_id, None)
+                tasks.runtime_running.discard(task_id)
+                tasks.final_running.discard(task_id)
+                await tasks.refresh(task_id)
+
+        return run()
+
+    def stop_final(self, task_id):
+        executor = self.executors.get(task_id)
+        if executor is None:
+            raise WebError("EXECUTION_IDLE", "No final graph is running", 409)
+        executor.stop()
+        return {"stopping": True}
+
+    def execute(self, task_id, request):
+        tasks = self.tasks
+        with task_state_lock(tasks.artifacts.state(task_id)):
+            workflow = tasks.workflow(
+                task_id,
+                expected_ir_id=request.base_ir_id,
+                expected_experiment_id=request.experiment_id,
+                expected_review_id=request.review_id,
+                output_callback=lambda stream, text: tasks.events.publish(
+                    task_id, "simulation_" + stream, text=text
+                ),
+            )
+            # Existing context verifies clearance, latest hardware snapshot, exact core,
+            # frozen fixtures and independent approvals before invoking deterministic tools.
+            workflow._approved()
+            if request.action == "simulate":
+                workflow.generate()
+                compiled = workflow.compile()
+                tasks.events.publish(task_id, "compile_result", report=compiled)
+                if compiled["outcome"] != "compiled":
+                    return compiled
+                return workflow.run()
+            return workflow.finalize()
+
+    async def start(self, task_id, request):
+        tasks = self.tasks
+        project = tasks.project(task_id)
+        if task_id in tasks.runtime_running or await tasks.bridge.busy(
+            task_id, project["session_id"]
+        ):
+            raise WebError("TASK_BUSY", "Task is already running", 409)
+
+        # Validate gates synchronously before accepting a background job.
+        def check():
+            with task_state_lock(tasks.artifacts.state(task_id)):
+                tasks.workflow(
+                    task_id,
+                    expected_ir_id=request.base_ir_id,
+                    expected_experiment_id=request.experiment_id,
+                    expected_review_id=request.review_id,
+                )._approved()
+
+        await asyncio.to_thread(check)
+        tasks.runtime_running.add(task_id)
+        tasks.events.publish(
+            task_id,
+            "simulation_started" if request.action == "simulate" else "compile_started",
+        )
+
+        async def run():
+            try:
+                result = await asyncio.to_thread(self.execute, task_id, request)
+                tasks.repository.run(
+                    task_id,
+                    request.action,
+                    result.get("outcome", result.get("route", "finished")),
+                    result,
+                )
+                tasks.events.publish(
+                    task_id,
+                    "simulation_result"
+                    if request.action == "simulate"
+                    else "compile_result",
+                    report=result,
+                )
+                snapshot = await asyncio.to_thread(tasks.snapshot, task_id)
+                experiment = (
+                    snapshot.get("context", {}).get("experiment")
+                    if snapshot.get("context")
+                    else None
+                )
+                if experiment:
+                    name = f"dsp-experiments/{experiment['artifact']['experiment_id']}/simulation/runtime.log"
+                    try:
+                        tasks.events.publish(
+                            task_id,
+                            "simulation_log",
+                            log=tasks.artifacts.read(task_id, name)["content"],
+                        )
+                    except WebError:
+                        pass
+            except (ValueError, OSError, RuntimeError, WebError) as error:
+                tasks.repository.run(
+                    task_id, request.action, "blocked", {"message": str(error)}
+                )
+                tasks.events.publish(task_id, "blocked", error=str(error))
+            finally:
+                tasks.runtime_running.discard(task_id)
+                await tasks.refresh(task_id)
+
+        return run()

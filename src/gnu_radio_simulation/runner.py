@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import hashlib
+import codecs
 import json
 import os
 import resource
 import shutil
 import signal
 import subprocess
+import sys
+import time
 import tempfile
 import wave
 from datetime import datetime, timezone
@@ -202,9 +205,17 @@ class SimulationRunner:
                 "outputs": outputs, "grc_hash": grc_hash, "run_id": run_id}
 
     @staticmethod
-    def _command(command: list[str], cwd: Path, timeout: int) -> dict[str, Any]:
+    def _command(command: list[str], cwd: Path, timeout: int, *,
+                 host_direct: bool = False, output_callback=None) -> dict[str, Any]:
         environment = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "TMPDIR": "/tmp",
                        "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
+        if host_direct:
+            temporary = cwd / "process-tmp"
+            temporary.mkdir(exist_ok=True)
+            environment.update({"HOME": str(temporary), "TMPDIR": str(temporary)})
+            for name in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "QT_QPA_PLATFORM"):
+                if os.environ.get(name):
+                    environment[name] = os.environ[name]
         def limits() -> None:
             resource.setrlimit(resource.RLIMIT_FSIZE,
                                (SimulationRunner.MAX_OUTPUT_BYTES,
@@ -218,8 +229,30 @@ class SimulationRunner:
                 stdout=stdout, stderr=stderr, start_new_session=True,
             )
             timed_out = False
+            offsets = [0, 0]
+            decoders = [codecs.getincrementaldecoder("utf-8")("replace") for _ in range(2)]
+            def publish_output(final=False):
+                if output_callback is None:
+                    return
+                for index, (name, stream) in enumerate((("stdout", stdout), ("stderr", stderr))):
+                    chunk = os.pread(stream.fileno(), max(0, 100_000 - offsets[index]), offsets[index])
+                    offsets[index] += len(chunk)
+                    text = decoders[index].decode(chunk, final=final)
+                    if text:
+                        output_callback(name, text)
             try:
-                process.wait(timeout=timeout)
+                if output_callback is None:
+                    process.wait(timeout=timeout)
+                else:
+                    deadline = time.monotonic() + timeout
+                    while process.poll() is None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise subprocess.TimeoutExpired(command, timeout)
+                        try:
+                            process.wait(timeout=min(0.2, remaining))
+                        except subprocess.TimeoutExpired:
+                            publish_output()
             except subprocess.TimeoutExpired:
                 timed_out = True
                 try:
@@ -227,6 +260,7 @@ class SimulationRunner:
                 except ProcessLookupError:
                     pass
                 process.wait()
+            publish_output(final=True)
             stdout.seek(0)
             stderr.seek(0)
             out = stdout.read(100_001)
@@ -238,6 +272,12 @@ class SimulationRunner:
                 "stderr": err[:100_000].decode(errors="replace"),
                 "log_truncated": len(out) > 100_000 or len(err) > 100_000,
             }
+
+    @staticmethod
+    def _host_command(compiled: Path) -> list[str]:
+        if not compiled.is_absolute() or not compiled.is_file() or compiled.is_symlink():
+            raise ValueError("compiled flowgraph must be an absolute regular file")
+        return [sys.executable, str(compiled)]
 
     def _sandbox_command(self, compiled: Path, private_tmp: Path, inputs: list[dict[str, Any]]) -> list[str]:
         if not shutil.which("bwrap"):

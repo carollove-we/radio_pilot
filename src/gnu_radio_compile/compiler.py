@@ -57,7 +57,7 @@ def _report_id(report: dict[str, Any]) -> str:
 class GrcCompiler:
     """Compile the exact reviewer-cleared GRC without executing generated Python."""
 
-    VERSION = "grc-compiler/v1"
+    VERSION = "grc-compiler/v2"
     MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 
     def __init__(
@@ -115,7 +115,9 @@ class GrcCompiler:
 
     @staticmethod
     def _command(command: list[str], cwd: Path, timeout: int) -> dict[str, Any]:
-        environment = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "TMPDIR": "/tmp",
+        temporary = cwd / "process-tmp"
+        temporary.mkdir(exist_ok=True)
+        environment = {"PATH": "/usr/bin:/bin", "HOME": str(temporary), "TMPDIR": str(temporary),
                        "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
 
         def limits() -> None:
@@ -153,17 +155,14 @@ class GrcCompiler:
 
     @staticmethod
     def _compile_command(grc: Path, compiled_dir: Path) -> list[str]:
-        if not shutil.which("bwrap"):
-            raise RuntimeError("bubblewrap (bwrap) is required for isolated compilation")
-        return [
-            "bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid",
-            "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib",
-            "--ro-bind", "/lib64", "/lib64", "--ro-bind", "/etc", "/etc",
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-            "--dir", "/input", "--ro-bind", str(grc), "/input/flowgraph.grc",
-            "--bind", str(compiled_dir), "/work", "--chdir", "/work",
-            "/usr/bin/grcc", "-o", "/work", "/input/flowgraph.grc",
-        ]
+        grcc = shutil.which("grcc")
+        if grcc is None:
+            raise RuntimeError("grcc is required for compilation")
+        if not grc.is_absolute() or not grc.is_file() or grc.is_symlink():
+            raise ValueError("GRC input must be an existing absolute regular file")
+        if not compiled_dir.is_absolute() or not compiled_dir.is_dir() or compiled_dir.is_symlink():
+            raise ValueError("compiled output must be an existing absolute directory")
+        return [grcc, "-o", str(compiled_dir), str(grc)]
 
     def run(self) -> dict[str, Any]:
         context = self._prepare()
@@ -204,7 +203,7 @@ class GrcCompiler:
                     "exit_code": result["exit_code"],
                     "timed_out": result["timed_out"],
                     "log_truncated": result["log_truncated"],
-                    "isolation": "bubblewrap: read-only system libraries, private output, no network, basic /dev",
+                    "isolation": "host_direct: no filesystem or network namespace; process time and resource limits only",
                     "log": str(destination / "compile.log"),
                     "log_sha256": _sha256(log),
                 },

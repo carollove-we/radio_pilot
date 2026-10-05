@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import os
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -77,6 +78,17 @@ def _cleared_state(
 
 
 class GrcValueTests(unittest.TestCase):
+    def test_gui_hint_is_layout_data_not_a_quoted_python_string(self):
+        for value, expected in [('', ''), (None, ''), ('0,0,1,1', '0,0,1,1')]:
+            self.assertEqual(expected, GrcEmitter._binding(
+                {'kind': 'literal', 'value': value}, {}, {}, 'gui_hint'))
+        with self.assertRaises(ValueError):
+            GrcEmitter._binding({'kind': 'literal', 'value': "__import__('os')"}, {}, {}, 'gui_hint')
+    def test_asset_home_path_is_expanded_before_generation(self):
+        self.assertEqual(repr(os.path.expanduser('~/outout.wav')), GrcEmitter._binding(
+            {'kind': 'asset_ref', 'asset_id': 'out'}, {'out': {'path': '~/outout.wav'}}, {},
+        ))
+
     def test_typed_bindings_do_not_inject_unquoted_file_paths(self):
         lower = GrcEmitter()._binding
         self.assertEqual("'sample_rate'", lower(
@@ -97,6 +109,19 @@ class GrcValueTests(unittest.TestCase):
 
 @unittest.skipUnless(_installed_grc_matches_fixture(), "requires GNU Radio 3.10.9.2 GRC")
 class GrcIntegrationTests(unittest.TestCase):
+    def test_float_to_complex_labelled_inputs_use_numeric_grc_ports(self):
+        ir = FlowgraphIrRecorder().record(flowgraph_document(), BLOCK_INDEX, ENVIRONMENT)
+        ir['nodes'][0]['parameters']['type'] = {'kind': 'catalog_symbol', 'value': 'float'}
+        ir['nodes'].append({'id': 'to_complex', 'block_id': 'blocks_float_to_complex',
+                            'parameters': {'vlen': {'kind': 'literal', 'value': 1}}})
+        ir['connections'][0] = {'from': {'node': 'source', 'port': '0'},
+                                 'to': {'node': 'to_complex', 'port': '0'}}
+        ir['connections'].extend([
+            {'from': {'node': 'source', 'port': '0'}, 'to': {'node': 'to_complex', 'port': '1'}},
+            {'from': {'node': 'to_complex', 'port': '0'}, 'to': {'node': 'envelope', 'port': '0'}},
+        ])
+        GrcEmitter().build(ir, GRC_TASK_ID)
+
     @staticmethod
     def _run(state: Path, root: Path, *extra: str) -> tuple[int, dict]:
         output = io.StringIO()
@@ -171,6 +196,7 @@ class GrcIntegrationTests(unittest.TestCase):
                 "parameters": {
                     "type": {"kind": "catalog_symbol", "value": "complex"},
                     "bw": {"kind": "variable_ref", "variable_id": "audio_rate"},
+                    "gui_hint": {"kind": "literal", "value_type": "string", "value": ""},
                 },
             })
             ir["connections"].append({

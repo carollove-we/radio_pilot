@@ -12,7 +12,7 @@ import { stateForSession, stateForTaskID, taskIDPattern } from "../lib/task-stat
 async function invoke(action: string, worktree: string, taskID: string,
                       stateDir: string, document?: object,
                       expected?: { irID: string, experimentID: string, reviewID: string }): Promise<string> {
-  const args = ["/usr/bin/python3", "-m", "gnu_radio_dsp_experiment", action,
+  const args = [path.join(worktree, ".venv/bin/python"), "-m", "gnu_radio_dsp_experiment", action,
     "--state-dir", stateDir, "--task-id", taskID]
   if (document !== undefined) args.push("--document", JSON.stringify(document))
   if (expected !== undefined) args.push(
@@ -42,6 +42,19 @@ const expectedIDs = {
   expected_ir_id: tool.schema.string().regex(/^flowgraph-ir-[a-f0-9]{16}$/),
   expected_experiment_id: tool.schema.string().regex(/^dsp-experiment-[a-f0-9]{16}$/),
   expected_review_id: tool.schema.string().regex(/^dsp-experiment-review-[a-f0-9]{16}$/),
+}
+
+// Historical artifacts retain the v1 read schema; every new tool submission
+// advertises the reviewed measurement program as required.
+const experimentSubmissionSchema = {
+  ...experimentSchema,
+  properties: {
+    ...experimentSchema.properties,
+    simulation_plan: {
+      ...experimentSchema.properties.simulation_plan,
+      required: [...experimentSchema.properties.simulation_plan.required, "measurement_program"],
+    },
+  },
 }
 
 export const core_submit = tool({
@@ -87,8 +100,8 @@ function expectation(args: { expected_ir_id: string, expected_experiment_id: str
 }
 
 export const submit = tool({
-  description: "Bind an independently approved DSP core to sourced task facts, task-generated known input fixtures and hashes, simulation adapters, and pre-run numeric predictions. External IQ files are not accepted as simulation inputs. No GRC is generated.",
-  args: { task_id: parentTaskID, document: zodFromJsonSchema(experimentSchema) },
+  description: "Bind an independently approved DSP core to sourced facts, generated fixtures, simulation adapters, Analyst-defined measurement Python/output types, and frozen typed predictions. Reviewer must approve the entire method before execution. External IQ is not a simulation fixture; no GRC is generated.",
+  args: { task_id: parentTaskID, document: zodFromJsonSchema(experimentSubmissionSchema) },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)
     return invoke("submit", context.worktree, state.taskID, state.stateDir, args.document)
@@ -133,7 +146,7 @@ export const generate = tool({
 })
 
 export const compile = tool({
-  description: "Compile approved DSP simulation GRC in network-isolated grcc, retaining Python and diagnostic evidence.",
+  description: "Compile approved DSP simulation GRC directly on the host with time and resource limits; retain Python and diagnostic evidence. This is not a network or filesystem sandbox.",
   args: { task_id: parentTaskID, ...expectedIDs },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)
@@ -152,7 +165,7 @@ export const compile_get = tool({
 })
 
 export const run = tool({
-  description: "Run approved compiled DSP experiment with deterministic inputs and compare outputs to frozen Analyst predictions.",
+  description: "Run approved compiled DSP experiment directly on the host with deterministic inputs and compare outputs to frozen Analyst predictions. No network or filesystem sandbox is provided.",
   args: { task_id: parentTaskID, ...expectedIDs },
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id)

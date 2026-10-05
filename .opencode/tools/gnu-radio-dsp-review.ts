@@ -13,7 +13,7 @@ import {
 async function refreshEnvironment(worktree: string): Promise<void> {
   const child = Bun.spawn(
     [
-      "/usr/bin/python3", "-m", "gnu_radio_environment", "scan",
+      path.join(worktree, ".venv/bin/python"), "-m", "gnu_radio_environment", "scan",
       "--output", path.join(worktree, ".cache/gnu-radio-environment/snapshot.json"),
     ],
     {
@@ -41,7 +41,7 @@ async function runReviewTool(
 ): Promise<string> {
   const child = Bun.spawn(
     [
-      "/usr/bin/python3",
+      path.join(worktree, ".venv/bin/python"),
       "-m",
       "gnu_radio_review",
       ...args,

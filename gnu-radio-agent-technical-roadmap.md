@@ -17,11 +17,11 @@
    引用与端口类型验证；核心内容不得被改写。
 3. 同一 Reviewer 以**第二种协议**审查原 IR、DSP 核心投影、边界、适配器与预测，
    产生单独的 `dsp-experiment-review/v1`。只有 `approved` 才允许生成仿真 GRC。
-4. 隔离 `grcc` 编译仿真图；隔离运行有限输入，采集输出并逐项对照冻结预测。若
+4. 在主机直接执行 `grcc` 编译仿真图；运行有限输入，采集输出并逐项对照冻结预测。若
    预测不一致，Analyst 先核查自己的推导和测试计划；只有证据指向原 IR 设计缺陷
    才送 Planner 重新设计。
-5. DSP 仿真 `passed` 后，对完整原 IR 生成 GRC、隔离编译 Python。编译报错若能
-   归因于原设计则回 Planner；工具链/沙箱故障则 `blocked`。全部成功后交付原图
+5. DSP 仿真 `passed` 后，对完整原 IR 生成 GRC、主机编译 Python。编译报错若能
+   归因于原设计则回 Planner；工具链故障则 `blocked`。全部成功后交付原图
    `.grc`、`.py` 和完整证据链，不把成功结果再送回 Planner。Analyst 用
    `dsp-analysis/v1` 固定其自检、故障归因和交付接收方；Planner 核验引用的证据。
 
@@ -33,7 +33,7 @@ flowchart TD
     A --> R2[Reviewer 实验审查]
     R2 -->|revise_analyst| A
     R2 -->|revise_planner| P
-    R2 -->|approved| S[仿真图 GRC → grcc → 隔离运行]
+    R2 -->|approved| S[仿真图 GRC → grcc → 主机运行]
     S -->|实验错误| A
     S -->|原设计缺陷| P
     S -->|预测匹配| F[原 IR GRC → grcc]
@@ -49,14 +49,16 @@ oracle，不必一律来自独立参考实现。但若系统函数本身不符�
 ## 当前执行边界
 
 仿真 GRC 必须使用 Analyst 声明、由工具生成的有限 `.f32`/`.cf32` 测试信号；当前 Runner 仍要求
-输出文件位于 `/tmp`，在 Bubblewrap 中映射为任务私有目录。编译和运行禁网、限时、
-限制输出大小；没有显示会话，也不访问真实 SDR。原图若含硬件或 QT GUI，最终只
+输出逻辑路径位于 `/tmp`，运行器映射为任务私有目录。按当前用户要求，编译和运行
+采用 `host_direct`，保留超时和资源限制，没有文件系统或网络隔离。实验图仍不允许
+硬件或 GUI。原图若含硬件或 QT GUI，最终只
 生成/编译，不能据此宣称设备、驱动、时钟、射频链路或窗口显示得到验证。
 
-主机若不允许 Bubblewrap 创建 network namespace，仿真会 `blocked`。不得为了
-获得“通过”结果而静默降级成不隔离运行。`make check` 中依赖该能力的真实执行
-测试会跳过；Schema、核心投影、审查门禁、报告哈希和后置编译由不依赖 namespace
-的测试覆盖。
+WebUI 和当前 OpenCode 主链路均使用 uv 虚拟环境与主机执行，不依赖 Bubblewrap。
+旧兼容诊断 Runner 保留 Bubblewrap；它的 namespace 检查不代表当前主链路。
+三道独立审批、硬件门禁、冻结预测、产物哈希和后置编译保持有效。
+
+React WebUI 已实现为现有流程的入口，协议与限制见 [`docs/webui.md`](docs/webui.md)。
 
 ## 下一阶段
 
