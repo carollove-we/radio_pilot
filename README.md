@@ -64,8 +64,10 @@ React WebUI 已提供项目 Dashboard、IR 图编辑、独立审批状态、Open
 [`docs/webui.md`](docs/webui.md)，真实浏览器验收见
 [`docs/webui-acceptance.md`](docs/webui-acceptance.md)。
 
-工作区的 `API settings` 可保存现有服务商的 API key；密钥进入 OpenCode 本机
-凭据存储，不写入 IR 或任务报告。交付通过后，`Execution` 页可运行完整流图、
+首页和工作区的 `API settings` 可配置自定义提供商、Base URL、模型和 API key，
+支持 OpenAI-compatible Chat Completions 接口，并可清除已有连接。密钥进入 OpenCode
+本机凭据存储，不写入 IR 或任务报告；保存后的模型用于后续 Agent 消息与继续任务。
+交付通过后，`Execution` 页可运行完整流图、
 停止执行并查看 QtGUI 截图。执行器核对当前审批、仿真、Analyst 放行及编译哈希，
 通过 uv 环境在主机直接执行。两组真实 IQ → WAV / QtGUI 验收和结构优化建议见
 [`docs/2026-10-04-repair-executor-e2e.md`](docs/2026-10-04-repair-executor-e2e.md)。
@@ -116,14 +118,15 @@ executions/<execution-id>/             独立执行报告、stdout/stderr 和 Qt
 [`docs/block-search-agent.md`](docs/block-search-agent.md)，路线见
 [`gnu-radio-agent-technical-roadmap.md`](gnu-radio-agent-technical-roadmap.md)。
 
-## OpenCode 与 DeepSeek
+## OpenCode 与模型连接
 
 本机 OpenCode `v1.18.31` 二进制位于被忽略的
-`.cache/tools/opencode-v1.18.31/opencode`。密钥仅从环境变量读取：
+`.cache/tools/opencode-v1.18.31/opencode`。启动服务后在 WebUI 配置连接：
 
 ```bash
-export DEEPSEEK_API_KEY='...'
-.cache/tools/opencode-v1.18.31/opencode
+make opencode
+# 在另一终端：
+make web
 ```
 
 Planner、Reviewer 和 Analyst 的权限定义分别位于 `.opencode/agents/`。三者仅通过
@@ -131,6 +134,10 @@ Planner、Reviewer 和 Analyst 的权限定义分别位于 `.opencode/agents/`�
 `gnu-radio-grc_generate`、`gnu-radio-compile_run` 与
 `gnu-radio-simulation_run` 入口仍保留作兼容和单独诊断，但不属于 Agent 当前主工作流；
 Agent 权限不允许跳过核心、测试方案审批和预测门禁。
+
+Planner 和 Reviewer 可按需使用 OpenCode 的 `websearch` 查询外部资料；本地安装的
+块、参数和硬件仍以环境扫描及块目录为准。`make opencode` 已设置
+`OPENCODE_ENABLE_EXA=1`，使当前配置的模型能够使用此搜索工具。
 
 OpenCode 当前仅允许一层子 Agent：Analyst 提交核心后先将核心 ID 交还顶层 Planner，
 由 Planner 发起 Reviewer 核心审批。核心获批后，Planner 向 Analyst 交接已知信息，
@@ -152,3 +159,9 @@ TaskSpec、当前 IR 版本门禁及 78 项无跳过回归和 DeepSeek 真实多
 [`docs/2026-09-27-trust-gates-regression.md`](docs/2026-09-27-trust-gates-regression.md)。
 主机直运行与 QT Frequency Sink 实际窗口验证记录在
 [`docs/2026-10-04-host-direct-qt-spectrum.md`](docs/2026-10-04-host-direct-qt-spectrum.md)。
+
+交付硬件图后，Execution 页提供确定性的七项 Hardware Preflight、用户显式批准、
+限时 Hardware Runner、停止按钮和独立 Hardware Runtime Report。Agent 不自动
+执行硬件；IR 或任务信息变更使预检和批准失效，批准一次性使用。当前支持 UHD USRP
+与 Soapy SDR；未实现能力查询的后端阻止执行。配置、接口、批准边界和限制见
+[`docs/hardware-execution.md`](docs/hardware-execution.md)。CLI 为 `uv run --locked gra-hardware`。

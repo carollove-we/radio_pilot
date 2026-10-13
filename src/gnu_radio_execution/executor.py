@@ -132,6 +132,15 @@ class FinalFlowgraphExecutor:
         self.stop_event.set()
 
     def prepare(self):
+        context = self.prepare_delivery()
+        if context["hardware"]:
+            raise ValueError(
+                "hardware requires Hardware Preflight and explicit execution approval"
+            )
+        return context
+
+    def prepare_delivery(self):
+        """Verify shared delivery gates without granting permission to execute hardware."""
         experiment, review = self.workflow._approved()
         simulation = self.workflow.run_get()
         if simulation["outcome"] != "passed":
@@ -166,17 +175,21 @@ class FinalFlowgraphExecutor:
             )
         ir, _, index, _ = self.workflow._original()
         blocks = {b["id"]: b for b in index["blocks"]}
-        if ir["hardware_binding"]["required"] or any(
+        hardware = ir["hardware_binding"]["required"] or any(
             blocks[n["block_id"]].get("semantics", {}).get("hardware_related")
-            for n in ir["nodes"]
-        ):
-            raise ValueError(
-                "this final executor supports offline files and QtGUI, not hardware"
+            or n["block_id"].startswith(
+                ("uhd_", "soapy_", "osmosdr_", "iio_", "audio_")
             )
+            for n in ir["nodes"]
+        )
         gui = any(n["block_id"].startswith("qtgui_") for n in ir["nodes"])
         if gui and self.gui_duration >= self.timeout:
             raise ValueError("GUI duration must be shorter than execution timeout")
-        if gui and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        if (
+            gui
+            and not hardware
+            and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        ):
             raise ValueError("QtGUI execution requires a host display session")
         used = {
             b["asset_id"]
@@ -218,6 +231,7 @@ class FinalFlowgraphExecutor:
             "gui": gui,
             "inputs": inputs,
             "outputs": outputs,
+            "hardware": hardware,
         }
 
     def run(self):

@@ -2,6 +2,7 @@ import asyncio
 
 from gnu_radio_execution import FinalFlowgraphExecutor
 from gnu_radio_flowgraph_ir.current import task_state_lock
+from gnu_radio_hardware import HardwareExecution
 
 from .errors import WebError
 
@@ -10,6 +11,118 @@ class Runtime:
     def __init__(self, tasks):
         self.tasks = tasks
         self.executors = {}
+        self.hardware_executors = {}
+
+    def hardware(self, task_id, request):
+        return HardwareExecution(
+            self.tasks.artifacts.state(task_id),
+            task_id,
+            self.tasks.settings.index,
+            self.tasks.settings.environment,
+            expected_ir_id=request.base_ir_id,
+            expected_experiment_id=request.experiment_id,
+            expected_review_id=request.review_id,
+            duration_seconds=request.duration_seconds,
+            timeout_seconds=request.timeout_seconds,
+            output_callback=lambda stream, text: self.tasks.events.publish(
+                task_id, "hardware_" + stream, text=text
+            ),
+        )
+
+    async def hardware_idle(self, task_id):
+        project = self.tasks.project(task_id)
+        if task_id in self.tasks.runtime_running or await self.tasks.bridge.busy(
+            task_id, project["session_id"]
+        ):
+            raise WebError("TASK_BUSY", "Task is already running", 409)
+
+    def hardware_report(self, task_id):
+        state = self.tasks.artifacts.state(task_id)
+        return dict(
+            running=task_id in self.hardware_executors,
+            **{
+                name: HardwareExecution.read(state, name)
+                if (state / f"hardware-{name}.json").exists()
+                else None
+                for name in ("preflight", "approval", "runtime")
+            },
+        )
+
+    async def preflight(self, task_id, request):
+        await self.hardware_idle(task_id)
+        self.tasks.runtime_running.add(task_id)
+        self.tasks.final_running.add(task_id)
+        try:
+            report = await asyncio.to_thread(self.hardware(task_id, request).preflight)
+            self.tasks.repository.run(
+                task_id,
+                "hardware_preflight",
+                "passed" if report["passed"] else "blocked",
+                report,
+            )
+            self.tasks.events.publish(task_id, "hardware_preflight", report=report)
+            return report
+        finally:
+            self.tasks.runtime_running.discard(task_id)
+            self.tasks.final_running.discard(task_id)
+
+    async def approve_hardware(self, task_id, request):
+        await self.hardware_idle(task_id)
+        approval = await asyncio.to_thread(
+            self.hardware(task_id, request).approve,
+            request.preflight_id,
+            confirmed=request.confirmed,
+            transmit_confirmed=request.transmit_confirmed,
+        )
+        self.tasks.events.publish(task_id, "hardware_approval", approval=approval)
+        return approval
+
+    async def start_hardware(self, task_id, request):
+        await self.hardware_idle(task_id)
+        executor = self.hardware(task_id, request)
+
+        def check():
+            with task_state_lock(executor.state):
+                executor.check_approval(request.preflight_id, request.approval_id)
+
+        await asyncio.to_thread(check)
+        self.hardware_executors[task_id] = executor
+        self.tasks.runtime_running.add(task_id)
+        self.tasks.final_running.add(task_id)
+        self.tasks.events.publish(task_id, "hardware_started")
+
+        async def run():
+            job = asyncio.create_task(
+                asyncio.to_thread(
+                    executor.run, request.preflight_id, request.approval_id
+                )
+            )
+            try:
+                report = await asyncio.shield(job)
+                self.tasks.repository.run(
+                    task_id, "hardware_execute", report["outcome"], report
+                )
+                self.tasks.events.publish(task_id, "hardware_result", report=report)
+            except (OSError, ValueError, RuntimeError) as error:
+                self.tasks.events.publish(task_id, "blocked", error=str(error))
+            except asyncio.CancelledError:
+                executor.stop()
+                await asyncio.shield(job)
+                raise
+            finally:
+                self.hardware_executors.pop(task_id, None)
+                self.tasks.runtime_running.discard(task_id)
+                self.tasks.final_running.discard(task_id)
+                await self.tasks.refresh(task_id)
+
+        return run()
+
+    def stop_hardware(self, task_id):
+        executor = self.hardware_executors.get(task_id)
+        if executor is None:
+            raise WebError("EXECUTION_IDLE", "No hardware graph is running", 409)
+        executor.stop()
+        return {"stopping": True}
 
     def final_report(self, task_id):
         state = self.tasks.artifacts.state(task_id)

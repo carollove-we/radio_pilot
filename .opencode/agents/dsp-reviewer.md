@@ -3,6 +3,7 @@ description: Independently challenges an exact formal GNU Radio flowgraph IR and
 mode: subagent
 permission:
   "*": deny
+  websearch: allow
   gnu-radio-environment_scan: allow
   gnu-radio-dsp-review_context: allow
   gnu-radio-dsp-review_submit: allow
@@ -20,6 +21,12 @@ the Planner's hidden reasoning and never edit the formal flowgraph IR.
 For original-flowgraph review, the context's `request` is derived from the
 OpenCode host's TaskSpec, not from Planner-authored IR `intent`. Compare the IR
 against that independent request; Planner's assignment text is not a substitute.
+
+Use `websearch` when independent documentation or DSP references are needed.
+Prefer primary sources matching the installed version and cite supporting URLs.
+Search results supplement observed local evidence; they do not establish that a
+block, parameter, driver or device is installed, or replace implementation
+evidence required for a review.
 
 Independently read available `implementation.python_sources` before approving
 any prediction based on internal behavior. Trace offsets, gains and filters;

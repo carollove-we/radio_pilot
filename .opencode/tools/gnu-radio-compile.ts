@@ -1,13 +1,30 @@
-import path from "node:path"
-import { tool } from "@opencode-ai/plugin"
+import path from "node:path";
+import { tool, type ToolContext } from "@opencode-ai/plugin";
+import { spawnPython } from "../lib/agent-process";
 
-import { stateForSession, stateForTaskID, taskIDPattern } from "../lib/task-state"
+import {
+  stateForSession,
+  stateForTaskID,
+  taskIDPattern,
+} from "../lib/task-state";
 
-async function invoke(action: "run" | "get", worktree: string, taskID: string, stateDir: string) {
-  const child = Bun.spawn(
+async function invoke(
+  action: "run" | "get",
+  context: ToolContext,
+  taskID: string,
+  stateDir: string,
+) {
+  const worktree = context.worktree;
+  const child = spawnPython(
     [
-      path.join(worktree, ".venv/bin/python"), "-m", "gnu_radio_compile", action,
-      "--state-dir", stateDir, "--task-id", taskID,
+      path.join(worktree, ".venv/bin/python"),
+      "-m",
+      "gnu_radio_compile",
+      action,
+      "--state-dir",
+      stateDir,
+      "--task-id",
+      taskID,
     ],
     {
       cwd: worktree,
@@ -15,37 +32,44 @@ async function invoke(action: "run" | "get", worktree: string, taskID: string, s
       stdout: "pipe",
       stderr: "pipe",
     },
-  )
+    context.abort,
+  );
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
-  ])
-  if (exitCode !== 0) throw new Error(stderr.trim() || `gra-compile exited with ${exitCode}`)
-  const report = JSON.parse(stdout)
-  if (report.task_id !== taskID) throw new Error("compile report belongs to another task")
-  return JSON.stringify(report, null, 2)
+  ]);
+  if (exitCode !== 0)
+    throw new Error(stderr.trim() || `gra-compile exited with ${exitCode}`);
+  const report = JSON.parse(stdout);
+  if (report.task_id !== taskID)
+    throw new Error("compile report belongs to another task");
+  return JSON.stringify(report, null, 2);
 }
 
 export const run = tool({
   description:
     "Compile the exact reviewer-cleared GRC in an isolated, network-free environment. Persist compiler outcome, log and generated Python hash; do not execute Python or use hardware.",
   args: {
-    task_id: tool.schema.string().regex(taskIDPattern)
-      .describe("Planner-supplied parent task ID; never use the child session ID"),
+    task_id: tool.schema
+      .string()
+      .regex(taskIDPattern)
+      .describe(
+        "Planner-supplied parent task ID; never use the child session ID",
+      ),
   },
   async execute(args, context) {
-    const state = stateForTaskID(context.worktree, args.task_id)
-    return invoke("run", context.worktree, state.taskID, state.stateDir)
+    const state = stateForTaskID(context.worktree, args.task_id);
+    return invoke("run", context, state.taskID, state.stateDir);
   },
-})
+});
 
 export const get = tool({
   description:
     "Re-read and authenticate the persisted compile report, clearance/GRC binding, compiler log and generated Python hash.",
   args: {},
   async execute(_args, context) {
-    const state = stateForSession(context.worktree, context.sessionID)
-    return invoke("get", context.worktree, state.taskID, state.stateDir)
+    const state = stateForSession(context.worktree, context.sessionID);
+    return invoke("get", context, state.taskID, state.stateDir);
   },
-})
+});

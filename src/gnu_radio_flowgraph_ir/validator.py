@@ -5,7 +5,6 @@ from typing import Any
 
 from gnu_radio_artifact_schema import validate_flowgraph_draft
 
-
 SIMPLE_DYNAMIC_TYPE = re.compile(
     r"^\$\{\s*([A-Za-z_][\w]*)(?:\.([A-Za-z_][\w]*))?\s*\}$"
 )
@@ -241,7 +240,7 @@ class FlowgraphReferenceValidator:
             target_dtype = self._resolved_dtype(
                 target_port, nodes[target["node"]], selected_blocks[target["node"]]
             )
-            if source_dtype and target_dtype and source_dtype != target_dtype:
+            if source_dtype and target_dtype and not self._compatible_dtype(source_dtype, target_dtype):
                 raise ValueError(
                     f"connection dtype mismatch ({source_dtype} -> {target_dtype}): "
                     f"{source['node']}:{source['port']} -> {target['node']}:{target['port']}"
@@ -250,6 +249,17 @@ class FlowgraphReferenceValidator:
             target_vlen = self._resolved_vlen(target_port, nodes[target["node"]], selected_blocks[target["node"]], variables or {})
             if source_vlen is not None and target_vlen is not None and source_vlen != target_vlen:
                 raise ValueError(f"connection vector length mismatch ({source_vlen} -> {target_vlen}): {source['node']}:{source['port']} -> {target['node']}:{target['port']}")
+
+    @staticmethod
+    def _compatible_dtype(source, target):
+        if source == target:
+            return True
+        try:
+            from gnuradio.grc.core.Constants import ALIASES_OF, TYPE_TO_SIZEOF
+        except ImportError:
+            return False
+        # Match installed GRC aliases and item widths (e.g. UHD fc32 → complex).
+        return source in ALIASES_OF.get(target, set()) and TYPE_TO_SIZEOF.get(source) == TYPE_TO_SIZEOF.get(target)
 
     @staticmethod
     def _resolved_vlen(port, node, block, variables):

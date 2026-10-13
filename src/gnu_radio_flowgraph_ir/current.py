@@ -20,6 +20,7 @@ CURRENT_POINTERS = (
     "dsp-review.json", "reviewer-clearance.json", "dsp-core.json",
     "dsp-core-review.json", "dsp-experiment.json",
     "dsp-experiment-review.json", "dsp-analysis.json",
+    "hardware-preflight.json", "hardware-approval.json",
 )
 
 

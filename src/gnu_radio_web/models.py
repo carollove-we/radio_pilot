@@ -1,4 +1,5 @@
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
@@ -102,6 +103,34 @@ class FinalExecute(Strict):
     gui_duration_seconds: int = Field(default=10, ge=1, le=300)
 
 
+class HardwarePreflight(Strict):
+    base_ir_id: str
+    experiment_id: str
+    review_id: str
+    duration_seconds: int = Field(default=10, ge=1, le=300)
+    timeout_seconds: int = Field(default=30, ge=4, le=600)
+
+
+class HardwareApproval(HardwarePreflight):
+    preflight_id: str
+    confirmed: Literal[True]
+    transmit_confirmed: bool = Field(default=False, strict=True)
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def explicit_boolean(cls, value):
+        if value is not True:
+            raise ValueError(
+                "Hardware execution requires an explicit true confirmation"
+            )
+        return value
+
+
+class HardwareRun(HardwarePreflight):
+    preflight_id: str
+    approval_id: str
+
+
 class QuestionReply(Strict):
     answers: list[list[str]]
 
@@ -110,10 +139,46 @@ class ApiKey(Strict):
     provider_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
     api_key: SecretStr
 
-    @field_validator('api_key')
+    @field_validator("api_key")
     @classmethod
     def key_is_nonempty(cls, value):
         key = value.get_secret_value()
-        if not key.strip() or len(key) > 16384 or '\n' in key or '\r' in key:
-            raise ValueError('Enter a nonempty API key without line breaks')
+        if not key.strip() or len(key) > 16384 or "\n" in key or "\r" in key:
+            raise ValueError("Enter a nonempty API key without line breaks")
         return value
+
+
+class ApiConnection(Strict):
+    provider_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+    provider_name: str = Field(default="", max_length=160)
+    base_url: str = Field(min_length=1, max_length=2048)
+    model_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$")
+    api_key: SecretStr | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def valid_base_url(cls, value):
+        value = value.strip().rstrip("/")
+        try:
+            parsed = urlsplit(value)
+            _ = parsed.port
+        except ValueError:
+            raise ValueError("Enter a valid HTTP or HTTPS Base URL") from None
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or any(char.isspace() for char in value)
+        ):
+            raise ValueError(
+                "Enter an HTTP or HTTPS Base URL without embedded credentials, query or fragment"
+            )
+        return value
+
+    @field_validator("api_key")
+    @classmethod
+    def valid_key(cls, value):
+        return ApiKey.key_is_nonempty(value) if value is not None else None

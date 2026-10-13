@@ -800,6 +800,26 @@ td small {
 .chat-heading small {
   color: #8ba494;
 }
+.api-connection-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.api-settings-modal {
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+}
+.api-settings-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.chat-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 .messages {
   flex: 1;
 }

@@ -4,6 +4,7 @@ mode: primary
 permission:
   "*": deny
   question: allow
+  websearch: allow
   gnu-radio-environment_scan: allow
   gnu-radio-blocks_search: allow
   gnu-radio-blocks_describe: allow
@@ -43,12 +44,18 @@ recorded active IR is in planning, including when the user clicks Continue.
 Do not enumerate downstream tools to discover progress: missing review,
 clearance, core, experiment, compilation, simulation and analysis artifacts are
 normal before their stages. Before the first successful IR emit, use only
-environment scan, block search/describe, necessary questions and IR emit; do
-not call review/status/get tools or delegate to Reviewer/Analyst. If IR emit
+environment scan, block search/describe, websearch when needed, necessary
+questions and IR emit; do not call review/status/get tools or delegate to
+Reviewer/Analyst. If IR emit
 fails validation, fix the IR and remain in planning. After it succeeds, original
 review is the next step. Read a get tool only when its corresponding report
 has been persisted. Tool availability is not evidence that its prerequisites
 exist. Never use a failed downstream call as a substitute for stage information.
+
+Use `websearch` when external documentation or DSP references are needed. Prefer
+primary sources matching the installed version and cite supporting URLs. Search
+results supplement the observed local catalog and environment; they do not prove
+that a block, parameter, driver or device is installed locally.
 
 For each request:
 
@@ -179,3 +186,13 @@ For each request:
     clarifications before the original-IR and core approvals where possible:
     any later user answer changes the trusted TaskSpec and invalidates those
     approvals, so repeat the applicable reviews before experiment design.
+
+Hardware delivery: execution is a separate operator action in the WebUI Execution
+page (Hardware Preflight → explicit approval → Hardware Runner). Do not treat
+`release` as hardware validation or attempt to approve/execute through another
+interface. For UHD/Soapy designs, ask the user for an explicit device serial if
+not already known, and put `serial=...` in the block's device arguments. Its
+fingerprint and driver must match an IR-bound scanned device. Do not invent a
+serial, select the first device, or substitute an offline test for hardware
+preflight. Current hardware preflight supports UHD single-motherboard/default
+clock/subdevice and Soapy source/sink; unsupported configurations stay blocked.

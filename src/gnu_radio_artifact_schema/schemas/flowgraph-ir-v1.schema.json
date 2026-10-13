@@ -209,7 +209,7 @@
           "required": ["kind", "value"],
           "properties": {
             "kind": {"const": "catalog_symbol"},
-            "value": {"type": "string", "minLength": 1}
+            "value": {"type": "string", "minLength": 0}
           }
         }
       ]

@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import type { State } from "./types";
 import { Badge } from "./Status";
+import { HardwareExecution } from "./HardwareExecution";
 
 type ExecutionReport = {
   run_id: string;
@@ -18,6 +19,18 @@ type ExecutionReport = {
 };
 
 export function Execution({ id, state }: { id: string; state: State }) {
+  if (
+    state.ir?.hardware_binding?.required ||
+    state.ir?.nodes.some((n) =>
+      /^(uhd_|soapy_|osmosdr_|iio_|audio_)/.test(n.block_id),
+    )
+  ) {
+    return <HardwareExecution id={id} state={state} />;
+  }
+  return <OfflineExecution id={id} state={state} />;
+}
+
+function OfflineExecution({ id, state }: { id: string; state: State }) {
   const [duration, setDuration] = useState(10);
   const path = taskPath(id) + "/execution";
   const current = useQuery({

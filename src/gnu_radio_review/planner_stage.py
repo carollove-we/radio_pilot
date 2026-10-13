@@ -27,7 +27,8 @@ POINTERS = {
 PLANNING_INSTRUCTION = (
     "No active IR has been recorded. Start planning from the trusted TaskSpec: "
     "scan the environment, search and describe installed blocks, ask necessary "
-    "questions, and emit a complete IR. Use only question, gnu-radio-environment_scan, "
+    "questions, use websearch for supporting references when needed, and emit a "
+    "complete IR. Use only question, websearch, gnu-radio-environment_scan, "
     "gnu-radio-blocks_search, gnu-radio-blocks_describe and gnu-radio-flowgraph-ir_emit "
     "at this stage. Do not probe review, clearance, core, experiment, compile, run "
     "or analysis status/get tools, and do not delegate to Reviewer or Analyst yet. "

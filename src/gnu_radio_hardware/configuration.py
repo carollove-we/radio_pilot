@@ -1,0 +1,234 @@
+"""Derive probe requests from the reviewed IR and installed block definitions."""
+
+import ast
+import hashlib
+import math
+import re
+from pathlib import Path
+
+import yaml
+
+
+def fingerprint(serial):
+    return hashlib.sha256(str(serial).encode()).hexdigest()[:12]
+
+
+def number(value, label, *, integer=False):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ValueError(f"{label} must be a finite literal number")
+    if integer and int(value) != value:
+        raise ValueError(f"{label} must be an integer")
+    return int(value) if integer else float(value)
+
+
+def selectors(text):
+    """Deliberately reject ambiguous/repeated address fields and default devices."""
+    if not isinstance(text, str):
+        raise TypeError("device arguments must be a literal string")
+    result = {}
+    for field in text.split(","):
+        if not field.strip():
+            continue
+        key, sep, value = field.strip().partition("=")
+        if not sep or not key or not value or key in result:
+            raise ValueError("ambiguous device arguments")
+        result[key] = value
+    return result
+
+
+def requests(ir, index, environment):
+    blocks = {b["id"]: b for b in index["blocks"]}
+    variables = {v["id"]: v["value"] for v in ir["variables"]}
+    devices = {d["device_id"]: d for d in environment["devices"]}
+    bound = [devices[b["device_id"]] for b in ir["hardware_binding"]["devices"]]
+    result, errors = [], []
+    for node in ir["nodes"]:
+        block = blocks[node["block_id"]]
+        name = node["block_id"]
+        if not (
+            block.get("semantics", {}).get("hardware_related")
+            or name.startswith(("uhd_", "soapy_", "osmosdr_", "iio_", "audio_"))
+        ):
+            continue
+        try:
+            params = {p["id"]: p for p in block["parameters"]}
+
+            def value(key, fallback=None, *, node=node, params=params):
+                parameter = params.get(key)
+                binding = node["parameters"].get(key)
+                if binding:
+                    if binding["kind"] == "literal":
+                        return binding["value"]
+                    if binding["kind"] == "variable_ref":
+                        return variables[binding["variable_id"]]
+                    if binding["kind"] != "catalog_symbol" or not parameter:
+                        raise ValueError(f"unresolved hardware parameter: {key}")
+                    raw = binding["value"]
+                    options = parameter.get("options", [])
+                    if raw not in options and raw != str(parameter.get("default")):
+                        raise ValueError(
+                            f"{key}: symbol is not in the installed catalog"
+                        )
+                else:
+                    if parameter is None:
+                        return fallback
+                    raw = (
+                        parameter.get("default")
+                        if parameter.get("has_default")
+                        else None
+                    )
+                    if raw is None:
+                        raw = (
+                            parameter["options"][0] if parameter.get("options") else ""
+                        )
+                if parameter["dtype"] == "enum":
+                    return raw
+                if not isinstance(raw, str):
+                    return raw
+                if (
+                    parameter["dtype"] == "string"
+                    and binding
+                    and binding["kind"] == "catalog_symbol"
+                    and raw in parameter.get("options", [])
+                ):
+                    return raw
+                if raw in variables:
+                    return variables[raw]
+                try:
+                    return ast.literal_eval(raw)
+                except (SyntaxError, ValueError):
+                    if parameter["dtype"] in ("string", "enum"):
+                        return raw
+                    raise ValueError(f"unresolved block default: {key}={raw}")
+
+            if name in ("uhd_usrp_source", "uhd_usrp_sink"):
+                backend, driver = "uhd", "uhd"
+                # Range queries cannot validate alternate clocks/subdevice mappings
+                # without changing hardware settings; fail closed for this version.
+                if (
+                    value("num_mboards") != 1
+                    or value("clock_rate") != 0
+                    or value("sd_spec0")
+                ):
+                    raise ValueError(
+                        "alternate motherboard/clock/subdevice mappings need a dedicated preflight adapter"
+                    )
+                address = selectors(",".join((value("dev_addr"), value("dev_args"))))
+                channels = value("stream_chans")
+                if not isinstance(channels, list):
+                    raise ValueError("stream_chans must resolve to a literal list")
+                count = number(value("nchan"), "nchan", integer=True)
+                channels = channels or list(range(count))
+                if len(channels) != count:
+                    raise ValueError("stream channel count differs from nchan")
+                rate = value("samp_rate")
+                frequencies = [value(f"center_freq{i}") for i in range(count)]
+            elif name.startswith("soapy_") and name.endswith(("_source", "_sink")):
+                backend = "soapy"
+                if name in ("soapy_custom_source", "soapy_custom_sink"):
+                    driver = value("driver")
+                else:
+                    template = yaml.safe_load(Path(block["source"]).read_text())[
+                        "templates"
+                    ]["make"]
+                    match = re.search(
+                        r"dev\s*=\s*['\"]driver=([a-zA-Z0-9_]+)['\"]", template
+                    )
+                    if not match:
+                        raise ValueError(
+                            "installed Soapy template has no verifiable driver selector"
+                        )
+                    driver = match[1]
+                if not driver or not re.fullmatch(r"[A-Za-z0-9_]+", driver):
+                    raise ValueError("Soapy driver must be an installed plugin name")
+                address = selectors(value("dev_args"))
+                if address.get("driver", driver) != driver:
+                    raise ValueError("device arguments override the block driver")
+                address["driver"] = driver
+                count = number(value("nchan", 1), "nchan", integer=True)
+                channels = list(range(count))
+                rate = value("samp_rate")
+                frequencies = [
+                    value(
+                        f"center_freq{i}" if "center_freq0" in params else "center_freq"
+                    )
+                    for i in range(count)
+                ]
+            else:
+                raise ValueError(f"no deterministic capability adapter for {name}")
+            if not 1 <= count <= 32 or len(set(channels)) != count:
+                raise ValueError(
+                    "channel count must be 1..32 with distinct channel indices"
+                )
+            channels = [number(c, "channel", integer=True) for c in channels]
+            if min(channels) < 0:
+                raise ValueError("channel indices must be nonnegative")
+            rate = number(rate, "sample rate")
+            frequencies = [number(f, "frequency") for f in frequencies]
+            if rate <= 0 or min(frequencies) < 0:
+                raise ValueError(
+                    "sample rate must be positive and frequencies nonnegative"
+                )
+            serial = address.get("serial")
+            identity_keys = (
+                {"serial", "addr", "type", "name"}
+                if backend == "uhd"
+                else {"serial", "driver", "label", "addr"}
+            )
+            if set(address) - identity_keys:
+                raise ValueError(
+                    "non-identity device arguments need a dedicated read-only preflight adapter"
+                )
+            if not serial:
+                raise ValueError(
+                    "explicit serial= is required; default/first device selection cannot be approved"
+                )
+            candidates = [
+                d
+                for d in bound
+                if d.get("kind") == "sdr"
+                and d.get("driver") == driver
+                and d.get("serial_fingerprint") == fingerprint(serial)
+            ]
+            if len(candidates) != 1:
+                raise ValueError(
+                    "serial and driver do not identify exactly one scanned, IR-bound device"
+                )
+            result.append(
+                {
+                    "node_id": node["id"],
+                    "block_id": name,
+                    "backend": backend,
+                    "driver": driver,
+                    "device_id": candidates[0]["device_id"],
+                    "serial_fingerprint": fingerprint(serial),
+                    "selectors": address,
+                    "direction": "rx" if name.endswith("_source") else "tx",
+                    "channels": channels,
+                    "sample_rate_hz": rate,
+                    "frequencies_hz": frequencies,
+                    "cpu_format": value("type"),
+                    "otw_format": value("otw", ""),
+                    "stream_args": value("stream_args", ""),
+                }
+            )
+        except (KeyError, OSError, ValueError, TypeError) as error:
+            errors.append({"node_id": node["id"], "message": str(error)})
+    if not result and not errors:
+        errors.append(
+            {"node_id": None, "message": "IR has no supported hardware source/sink"}
+        )
+    if {r["device_id"] for r in result} != {
+        b["device_id"] for b in ir["hardware_binding"]["devices"]
+    }:
+        errors.append(
+            {
+                "node_id": None,
+                "message": "every bound device must be covered by a capability probe",
+            }
+        )
+    return result, errors

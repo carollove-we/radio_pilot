@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -83,6 +84,11 @@ class FakeOpenCode:
                     state, artifact["artifact"]["ir_id"], changed=True, previous=None
                 )
         self.events.publish(task, "ir_updated")
+
+    async def stop(self, task, session):
+        self.statuses[task] = "stopped"
+        self.events.publish(task, "agent_stopped")
+        return {"stopped": True, "session_id": session}
 
     async def monitor(self):
         await asyncio.Event().wait()
@@ -407,6 +413,31 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(409, response.status_code)
         self.assertEqual(before, (self.state / "task-spec.json").read_bytes())
 
+    def test_stop_and_send_preserves_session_history_and_ir(self):
+        project = self.app.state.tasks.project(self.task)
+        before = (self.state / "task-spec.json").read_bytes()
+        ir_before = (self.state / "flowgraph-ir.json").read_bytes()
+        self.app.state.tasks.bridge.statuses[self.task] = "running"
+        response = self.client.post(self.url + "/agent/stop")
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual(project["session_id"], response.json()["session_id"])
+        snapshot = self.client.get(self.url).json()
+        self.assertFalse(snapshot["agent_running"])
+        self.assertEqual("stopped", snapshot["agent_status"])
+        self.assertEqual(before, (self.state / "task-spec.json").read_bytes())
+        self.assertEqual(ir_before, (self.state / "flowgraph-ir.json").read_bytes())
+        response = self.client.post(
+            self.url + "/messages", json={"text": "Continue with a 2 kHz tone"}
+        )
+        self.assertEqual(202, response.status_code, response.text)
+        spec = TaskSpecStore().load(self.state)
+        self.assertEqual(project["session_id"], spec["source_session_id"])
+        self.assertEqual(
+            ["Test DSP", "Continue with a 2 kHz tone"],
+            [m["text"] for m in spec["messages"]],
+        )
+        self.assertEqual(ir_before, (self.state / "flowgraph-ir.json").read_bytes())
+
     def test_workspace_updates_merge_without_touching_ir(self):
         before = (self.state / "flowgraph-ir.json").read_bytes()
         for workspace in (
@@ -542,6 +573,93 @@ class WebApiTests(unittest.TestCase):
 
 
 class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_aborts_only_this_session_tree_and_can_resume_the_root(self):
+        active = {
+            session: {"type": "busy"}
+            for session in ("root", "child", "grandchild", "other")
+        }
+        parents = {"child": "root", "grandchild": "child", "other": None}
+        aborted, prompts = [], []
+
+        def respond(request):
+            path = request.url.path
+            if path == "/session/status":
+                return httpx.Response(200, json=dict(active))
+            session = path.split("/")[2]
+            if path.endswith("/abort"):
+                aborted.append(session)
+                active.pop(session, None)
+                return httpx.Response(200, json=True)
+            if path.endswith("/prompt_async"):
+                prompts.append(session)
+                active[session] = {"type": "busy"}
+                return httpx.Response(204)
+            return httpx.Response(
+                200, json={"id": session, "parentID": parents.get(session)}
+            )
+
+        with tempfile.TemporaryDirectory() as root:
+            repository = SimpleNamespace(
+                list=lambda: [{"task_id": "task-owned", "session_id": "root"}]
+            )
+            bridge = OpenCode(Settings(Path(root)), Events(), repository)
+            await bridge.client.aclose()
+            bridge.client = httpx.AsyncClient(
+                base_url="http://opencode.test", transport=httpx.MockTransport(respond)
+            )
+            bridge.active_tools["task-owned"] = {"tool": "gnu-radio-dsp-experiment_run"}
+            try:
+                result = await bridge.stop("task-owned", "root")
+                self.assertEqual({"stopped": True, "session_id": "root"}, result)
+                self.assertEqual("root", aborted[0])
+                self.assertEqual({"root", "child", "grandchild"}, set(aborted))
+                self.assertEqual({"other"}, set(active))
+                self.assertNotIn("task-owned", bridge.active_tools)
+                self.assertFalse(await bridge.busy("task-owned", "root"))
+                self.assertEqual("stopped", bridge.statuses["task-owned"])
+                await bridge.continue_task("task-owned", "root")
+                self.assertEqual(["root"], prompts)
+                self.assertEqual("running", bridge.statuses["task-owned"])
+            finally:
+                await bridge.close()
+
+    async def test_orphaned_subagent_keeps_messaging_busy(self):
+        def respond(request):
+            if request.url.path == "/session/status":
+                return httpx.Response(200, json={"child": {"type": "retry"}})
+            return httpx.Response(200, json={"id": "child", "parentID": "root"})
+
+        repository = SimpleNamespace(
+            list=lambda: [{"task_id": "task-owned", "session_id": "root"}]
+        )
+        bridge = OpenCode(Settings(Path("/tmp")), Events(), repository)
+        await bridge.client.aclose()
+        bridge.client = httpx.AsyncClient(
+            base_url="http://opencode.test", transport=httpx.MockTransport(respond)
+        )
+        try:
+            self.assertTrue(await bridge.busy("task-owned", "root"))
+            with self.assertRaises(WebError):
+                await bridge.continue_task("task-owned", "root")
+        finally:
+            await bridge.close()
+
+    async def test_failed_stop_does_not_claim_idle_and_allows_retry(self):
+        bridge = OpenCode(Settings(Path("/tmp")), Events(), None)
+        await bridge.client.aclose()
+        bridge.client = httpx.AsyncClient(
+            base_url="http://opencode.test",
+            transport=httpx.MockTransport(lambda request: httpx.Response(500)),
+        )
+        try:
+            with self.assertRaises(WebError):
+                await bridge.stop("task-owned", "root")
+            self.assertEqual("running", bridge.statuses["task-owned"])
+            self.assertNotIn("task-owned", bridge.stopping)
+            self.assertNotIn("task-owned", bridge.stopped)
+        finally:
+            await bridge.close()
+
     async def test_initial_and_no_ir_continue_prompt_stays_in_planning(self):
         await self.check_stage_prompt(record_ir=False)
 

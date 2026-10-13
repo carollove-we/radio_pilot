@@ -1,0 +1,116 @@
+// @vitest-environment jsdom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, expect, it, vi } from "vitest";
+import { Chat } from "../src/Chat";
+import { api } from "../src/api";
+
+vi.mock("../src/api", () => ({
+  api: vi.fn(),
+  taskPath: (id: string) => "/tasks/" + id,
+}));
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+function show(busy: boolean, agentStatus: string, onError = vi.fn()) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <Chat
+        id="task-test"
+        busy={busy}
+        agentStatus={agentStatus}
+        onError={onError}
+      />
+    </QueryClientProvider>,
+  );
+  return client;
+}
+
+it("stops a running Agent and disables sending until cancellation finishes", async () => {
+  let finish!: (value: unknown) => void;
+  vi.mocked(api).mockImplementation(async (path, method) => {
+    if (method === "POST")
+      return await new Promise((resolve) => {
+        finish = resolve;
+      });
+    return [];
+  });
+  show(true, "running");
+  fireEvent.change(screen.getByLabelText("Agent message"), {
+    target: { value: "Continue" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Stop Agent" }));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith("/tasks/task-test/agent/stop", "POST"),
+  );
+  expect(
+    (
+      (await screen.findByRole("button", {
+        name: "Stopping Agent…",
+      })) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Send to Planner",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  finish({ stopped: true });
+});
+
+it("keeps final execution separate from Agent cancellation", () => {
+  vi.mocked(api).mockResolvedValue([]);
+  show(true, "idle");
+  expect(
+    (screen.getByRole("button", { name: "Stop Agent" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+});
+
+it("sends a follow-up to the same task after Stop", async () => {
+  vi.mocked(api).mockResolvedValue([]);
+  show(false, "stopped");
+  expect(screen.getByText(/conversation history/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Agent message"), {
+    target: { value: "Continue with a new rate" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send to Planner" }));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith("/tasks/task-test/messages", "POST", {
+      text: "Continue with a new rate",
+    }),
+  );
+});
+
+it("presents an aborted historical turn as stopped without a failure alert", async () => {
+  vi.mocked(api).mockImplementation(async (path) =>
+    path.endsWith("/messages")
+      ? [
+          {
+            info: {
+              id: "message",
+              role: "assistant",
+              error: { name: "MessageAbortedError" },
+            },
+            parts: [],
+          },
+        ]
+      : [],
+  );
+  show(false, "stopped");
+  expect(await screen.findByText("Turn stopped.")).toBeTruthy();
+  expect(screen.queryByText(/MessageAbortedError/)).toBeNull();
+});

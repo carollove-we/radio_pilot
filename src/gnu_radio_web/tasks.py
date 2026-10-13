@@ -130,6 +130,11 @@ class Tasks:
                 task_id, project["session_id"], review_only=review_only
             )
 
+    async def stop_agent(self, task_id):
+        async with self.locks.setdefault(task_id, asyncio.Lock()):
+            project = self.project(task_id)
+            return await self.bridge.stop(task_id, project["session_id"])
+
     def workflow(self, task_id, **kwargs):
         return DspExperimentWorkflow(
             self.artifacts.state(task_id),
@@ -338,6 +343,7 @@ class Tasks:
                 if "experiment_finalize" in tool:
                     stages["delivery"]["status"] = "running"
             statuses = {stage["status"] for stage in stages.values()}
+            agent_status = self.bridge.statuses.get(task_id, "idle")
             status = (
                 "completed"
                 if delivery and not integrity
@@ -349,8 +355,10 @@ class Tasks:
                 or (analysis and analysis["document"]["route"] == "blocked")
                 or (not ir and spec and self.bridge.statuses.get(task_id) == "idle")
                 else "running"
-                if self.bridge.statuses.get(task_id) == "running"
+                if agent_status in {"running", "stopping"}
                 or task_id in self.runtime_running
+                else "stopped"
+                if agent_status == "stopped"
                 else "rejected"
                 if "rejected" in statuses
                 else "failed"
@@ -360,7 +368,8 @@ class Tasks:
             return {
                 "project": project,
                 "status": status,
-                "agent_running": self.bridge.statuses.get(task_id) == "running",
+                "agent_running": agent_status in {"running", "stopping"},
+                "agent_status": agent_status,
                 "runtime_running": task_id in self.runtime_running,
                 "active_ir": active,
                 "ir": ir,
@@ -395,6 +404,7 @@ class Tasks:
                         "stages",
                         "status",
                         "agent_running",
+                        "agent_status",
                         "runtime_running",
                         "integrity_error",
                     )

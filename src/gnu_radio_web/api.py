@@ -9,11 +9,15 @@ from gnu_radio_execution import FinalFlowgraphExecutor
 from .credentials import Credentials
 from .errors import WebError
 from .models import (
+    ApiConnection,
     ApiKey,
     CreateProject,
     Execute,
     FinalExecute,
     GraphOperations,
+    HardwareApproval,
+    HardwarePreflight,
+    HardwareRun,
     Layout,
     Message,
     ProjectEdit,
@@ -44,7 +48,7 @@ def allowed_origin(origin, host):
 
 def routes(tasks, runtime, spawn):
     router = APIRouter(prefix="/api")
-    credentials = Credentials(tasks.bridge)
+    credentials = Credentials(tasks.bridge, tasks.settings.root)
 
     @router.get("/settings/api-key")
     async def credential_status(response: Response):
@@ -54,6 +58,21 @@ def routes(tasks, runtime, spawn):
     @router.put("/settings/api-key")
     async def save_credential(request: ApiKey):
         return await credentials.save(request)
+
+    @router.get("/settings/connection")
+    async def connection_status(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return await credentials.status()
+
+    @router.put("/settings/connection")
+    async def save_connection(request: ApiConnection, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return await credentials.configure(request)
+
+    @router.delete("/settings/connection")
+    async def clear_connection(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return await credentials.clear()
 
     @router.get("/health")
     async def health():
@@ -188,6 +207,12 @@ def routes(tasks, runtime, spawn):
         await tasks.continue_task(task_id)
         return {"accepted": True}
 
+    @router.post("/tasks/{task_id}/agent/stop")
+    async def stop_agent(task_id: str):
+        result = await tasks.stop_agent(task_id)
+        spawn(tasks.refresh(task_id))
+        return result
+
     @router.post("/tasks/{task_id}/review", status_code=202)
     async def review(task_id: str):
         await tasks.continue_task(task_id, review_only=True)
@@ -214,6 +239,32 @@ def routes(tasks, runtime, spawn):
     async def runs(task_id: str):
         tasks.project(task_id)
         return tasks.repository.history(task_id)
+
+    @router.get("/tasks/{task_id}/hardware")
+    async def hardware_report(task_id: str):
+        tasks.project(task_id)
+        return await asyncio.to_thread(runtime.hardware_report, task_id)
+
+    @router.post("/tasks/{task_id}/hardware/preflight")
+    async def hardware_preflight(task_id: str, request: HardwarePreflight):
+        async with tasks.locks.setdefault(task_id, asyncio.Lock()):
+            return await runtime.preflight(task_id, request)
+
+    @router.post("/tasks/{task_id}/hardware/approval")
+    async def hardware_approval(task_id: str, request: HardwareApproval):
+        async with tasks.locks.setdefault(task_id, asyncio.Lock()):
+            return await runtime.approve_hardware(task_id, request)
+
+    @router.post("/tasks/{task_id}/hardware/execution", status_code=202)
+    async def hardware_execution(task_id: str, request: HardwareRun):
+        async with tasks.locks.setdefault(task_id, asyncio.Lock()):
+            spawn(await runtime.start_hardware(task_id, request))
+        return {"accepted": True}
+
+    @router.post("/tasks/{task_id}/hardware/execution/stop")
+    async def hardware_stop(task_id: str):
+        tasks.project(task_id)
+        return runtime.stop_hardware(task_id)
 
     @router.get("/tasks/{task_id}/execution")
     async def final_execution(task_id: str):

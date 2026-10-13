@@ -49,6 +49,7 @@ export type IR = {
   variables: { id: string; value_type: string; value: unknown }[];
   assets: { id: string; direction: string; path: string }[];
   artifact: { ir_id: string };
+  hardware_binding?: { required: boolean; devices: Record<string, unknown>[] };
   [key: string]: unknown;
 };
 export type Stage = { status: string; artifact_id: string | null };
@@ -71,6 +72,7 @@ export type State = {
   project: Project;
   status: string;
   agent_running?: boolean;
+  agent_status?: string;
   runtime_running?: boolean;
   active_ir: { flowgraph_ir_id: string; epoch: number } | null;
   ir: IR | null;

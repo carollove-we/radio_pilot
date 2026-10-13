@@ -2,14 +2,24 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import { Badge } from "./Status";
-import type { AgentMessage, Question } from "./types";
+import type { AgentMessage, Question, State } from "./types";
+function aborted(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "MessageAbortedError"
+  );
+}
 export function Chat({
   id,
   busy,
+  agentStatus = busy ? "running" : "idle",
   onError,
 }: {
   id: string;
   busy: boolean;
+  agentStatus?: string;
   onError: (error: Error) => void;
 }) {
   const [text, setText] = useState("");
@@ -31,12 +41,49 @@ export function Chat({
     },
     onError,
   });
+  const stop = useMutation({
+    mutationFn: () => api(taskPath(id) + "/agent/stop", "POST"),
+    onSuccess: () => {
+      client.setQueryData<State>(["task", id], (state) =>
+        state
+          ? {
+              ...state,
+              agent_status: "stopped",
+              agent_running: false,
+              status:
+                state.status === "running" && !state.runtime_running
+                  ? "stopped"
+                  : state.status,
+            }
+          : state,
+      );
+      for (const key of ["task", "messages", "questions"])
+        void client.invalidateQueries({ queryKey: [key, id] });
+    },
+    onError,
+  });
+  const stopping = agentStatus === "stopping" || stop.isPending;
   return (
     <div className="chat">
       <div className="chat-heading">
-        <h3>OpenCode Agent</h3>
-        <small>Planner · Reviewer · Analyst</small>
+        <div>
+          <h3>OpenCode Agent</h3>
+          <small>Planner · Reviewer · Analyst</small>
+        </div>
+        <button
+          type="button"
+          disabled={agentStatus !== "running" || stopping}
+          onClick={() => stop.mutate()}
+        >
+          {stopping ? "Stopping Agent…" : "Stop Agent"}
+        </button>
       </div>
+      {agentStatus === "stopped" && (
+        <p className="notice">
+          Agent stopped. Send a message to continue in this project with its
+          conversation history.
+        </p>
+      )}
       <div className="messages">
         {messages.data?.map((m) => (
           <article className={"message " + m.info.role} key={m.info.id}>
@@ -59,7 +106,8 @@ export function Chat({
                   {p.state?.error && <p>{p.state.error}</p>}
                 </div>
               ))}
-            {Boolean(m.info.error) && (
+            {aborted(m.info.error) && <small>Turn stopped.</small>}
+            {Boolean(m.info.error) && !aborted(m.info.error) && (
               <pre className="error">
                 {JSON.stringify(m.info.error, null, 2)}
               </pre>
@@ -85,7 +133,7 @@ export function Chat({
         />
         <button
           className="primary"
-          disabled={!text.trim() || busy || send.isPending}
+          disabled={!text.trim() || busy || stopping || send.isPending}
         >
           Send to Planner
         </button>

@@ -22,6 +22,7 @@ gra-simulation = "gnu_radio_simulation.cli:main"
 gra-dsp-experiment = "gnu_radio_dsp_experiment.cli:main"
 gra-web = "gnu_radio_web.main:main"
 gra-execute = "gnu_radio_execution.cli:main"
+gra-hardware = "gnu_radio_hardware.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

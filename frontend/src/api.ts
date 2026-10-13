@@ -49,10 +49,16 @@ export function useEvents(
             "ir_updated",
             "task_spec_updated",
             "agent_started",
+            "agent_stopping",
+            "agent_stopped",
             "simulation_result",
             "delivery_ready",
             "execution_started",
             "execution_result",
+            "hardware_preflight",
+            "hardware_approval",
+            "hardware_started",
+            "hardware_result",
             "blocked",
           ].includes(event.type)
         )
@@ -60,6 +66,7 @@ export function useEvents(
         if (
           [
             "agent_message",
+            "agent_stopped",
             "review_completed",
             "state_updated",
             "blocked",
@@ -75,6 +82,8 @@ export function useEvents(
             "delivery_ready",
             "simulation_result",
             "execution_result",
+            "hardware_preflight",
+            "hardware_result",
           ].includes(event.type)
         )
           void client.invalidateQueries({ queryKey: ["artifacts", id] });

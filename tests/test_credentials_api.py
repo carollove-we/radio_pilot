@@ -1,4 +1,5 @@
 import asyncio
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,6 +33,12 @@ class CredentialBridge:
         if method == "PUT" and path == "/auth/custom":
             self.stored = kwargs["json"]["key"]
             return True
+        if method == "PUT" and path.startswith("/auth/"):
+            self.stored = kwargs["json"]["key"]
+            return True
+        if method == "DELETE" and path.startswith("/auth/"):
+            self.stored = None
+            return True
         if path == "/instance/dispose":
             return True
         raise AssertionError(path)
@@ -44,6 +51,101 @@ class CredentialBridge:
 
 
 class CredentialApiTests(unittest.TestCase):
+    def test_create_connection_edit_url_and_clear_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = {
+                "default_agent": "gnu-radio-block-planner",
+                "permission": {"*": "deny"},
+            }
+            (root / "opencode.json").write_text(json.dumps(config))
+            app = create_app(Settings(root), CredentialBridge)
+            with TestClient(app) as client:
+                saved = client.put(
+                    "/api/settings/connection",
+                    json={
+                        "provider_id": "my-relay",
+                        "provider_name": "My relay",
+                        "base_url": "http://localhost:1234/v1",
+                        "model_id": "my-model",
+                        "api_key": "test-private-key",
+                    },
+                )
+                self.assertEqual(200, saved.status_code, saved.text)
+                self.assertNotIn("test-private-key", saved.text)
+                status = client.get("/api/settings/connection")
+                self.assertEqual("no-store", status.headers["cache-control"])
+                self.assertEqual("my-relay/my-model", status.json()["model"])
+                self.assertEqual(
+                    "http://localhost:1234/v1",
+                    status.json()["providers"][0]["base_url"],
+                )
+                self.assertNotIn("test-private-key", status.text)
+                updated = client.put(
+                    "/api/settings/connection",
+                    json={
+                        "provider_id": "my-relay",
+                        "base_url": "https://new.example/v1",
+                        "model_id": "other-model",
+                        "api_key": None,
+                    },
+                )
+                self.assertEqual(200, updated.status_code, updated.text)
+                self.assertEqual("test-private-key", app.state.tasks.bridge.stored)
+                self.assertEqual(
+                    200, client.delete("/api/settings/connection").status_code
+                )
+                self.assertIsNone(app.state.tasks.bridge.stored)
+                status = client.get("/api/settings/connection").json()
+                self.assertEqual([], status["providers"])
+                self.assertIsNone(status["model"])
+
+    def test_invalid_urls_keys_models_and_foreign_origins_cannot_change_configuration(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            app = create_app(Settings(Path(directory)), CredentialBridge)
+            with TestClient(app) as client:
+                payload = {
+                    "provider_id": "custom",
+                    "base_url": "https://valid.example/v1",
+                    "model_id": "model",
+                    "api_key": "test-private-key",
+                }
+                for url in (
+                    "file:///tmp/key",
+                    "https://private-test-key@host/v1",
+                    "https://host/v1?key=private-test-key",
+                    "https://host:bad/v1",
+                    "javascript:alert(1)",
+                ):
+                    response = client.put(
+                        "/api/settings/connection", json={**payload, "base_url": url}
+                    )
+                    self.assertEqual(422, response.status_code)
+                    self.assertNotIn("private-test-key", response.text)
+                for field, value in (
+                    ("model_id", "model with spaces"),
+                    ("api_key", "private-test-key\n"),
+                    ("provider_id", "../other"),
+                ):
+                    response = client.put(
+                        "/api/settings/connection", json={**payload, field: value}
+                    )
+                    self.assertEqual(422, response.status_code)
+                    self.assertNotIn("private-test-key", response.text)
+                for method in (client.put, client.delete):
+                    options = {"json": payload} if method == client.put else {}
+                    self.assertEqual(
+                        403,
+                        method(
+                            "/api/settings/connection",
+                            headers={"Origin": "https://untrusted.example"},
+                            **options,
+                        ).status_code,
+                    )
+                self.assertIsNone(app.state.tasks.bridge.stored)
+
     def test_save_validation_origin_and_responses_do_not_expose_secrets(self):
         with tempfile.TemporaryDirectory() as directory:
             app = create_app(Settings(Path(directory)), CredentialBridge)

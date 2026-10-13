@@ -5,7 +5,8 @@ from typing import Any
 
 HARDWARE_PREFIXES = {
     "uhd_": ("sdr", "uhd"),
-    "soapy_": ("sdr", "soapy"),
+    # Soapy scan records the plugin (rtlsdr/hackrf/...); preflight verifies it.
+    "soapy_": ("sdr", None),
     "osmosdr_": ("sdr", "osmosdr"),
     "iio_": ("sdr", "iio"),
     "audio_": ("audio", None),

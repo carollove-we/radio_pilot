@@ -9,6 +9,7 @@ import httpx
 from gnu_radio_flowgraph_ir.current import task_state_lock
 from gnu_radio_review.planner_stage import stage_context
 
+from .agent_process import stop_tools, task_tools
 from .errors import WebError
 
 
@@ -33,6 +34,8 @@ class OpenCode:
         self.active_tools = {}
         self.refresh = None
         self._parents = {}
+        self.stopped = set()
+        self.stopping = set()
         self.configuration_lock = asyncio.Lock()
 
     async def request(self, method, path, **kwargs):
@@ -55,16 +58,100 @@ class OpenCode:
             ) from error
 
     async def create(self, title):
+        self.require_configuration()
         return await self.request("POST", "/session", json={"title": title})
+
+    def require_configuration(self):
+        path = self.settings.root / "opencode.json"
+        if not path.exists():
+            return
+        config = json.loads(path.read_text())
+        provider, separator, model = (config.get("model") or "").partition("/")
+        if not separator or model not in config.get("provider", {}).get(
+            provider, {}
+        ).get("models", {}):
+            raise WebError(
+                "API_CONFIGURATION_MISSING",
+                "Configure a Base URL and model in API settings before starting the Agent",
+                409,
+            )
+        return {"providerID": provider, "modelID": model}
 
     async def busy(self, task_id, session_id):
         # Query the sole runtime even after a Web service restart or missed SSE event.
         statuses = await self.request("GET", "/session/status")
-        running = statuses.get(session_id, {}).get("type") in {"busy", "retry"}
-        self.statuses[task_id] = "running" if running else "idle"
+        running = bool(await self.running_sessions(task_id, session_id, statuses))
+        self.statuses[task_id] = (
+            "stopping"
+            if task_id in self.stopping
+            else "running"
+            if running
+            else "stopped"
+            if task_id in self.stopped
+            else "idle"
+        )
+        return running or task_id in self.stopping
+
+    async def running_sessions(self, task_id, session_id, statuses):
+        running = []
+        for session, status in statuses.items():
+            if status.get("type") not in {"busy", "retry"}:
+                continue
+            if session == session_id or await self.root_task(session) == task_id:
+                running.append(session)
         return running
 
+    async def stop(self, task_id, session_id):
+        """Abort this project's root and active descendants without deleting history."""
+        self.stopping.add(task_id)
+        self.statuses[task_id] = "stopping"
+        self.events.publish(task_id, "agent_stopping")
+        try:
+            state = self.settings.runs / task_id
+            captured = await asyncio.to_thread(task_tools, self.settings.root, state)
+            # Stop the Planner first so it cannot launch another delegation.
+            await self.request("POST", f"/session/{session_id}/abort")
+            # Also stop orphaned Reviewer / Analyst turns, including after a restart.
+            for _ in range(20):
+                statuses = await self.request("GET", "/session/status")
+                sessions = await self.running_sessions(task_id, session_id, statuses)
+                if not sessions:
+                    if not await asyncio.to_thread(
+                        stop_tools, self.settings.root, state, captured
+                    ):
+                        raise WebError(
+                            "AGENT_STOP_PENDING",
+                            "Agent tool process cancellation is still pending; retry Stop",
+                            409,
+                        )
+                    self.stopped.add(task_id)
+                    self.errors.pop(task_id, None)
+                    self.active_tools.pop(task_id, None)
+                    self.statuses[task_id] = "stopped"
+                    self.events.publish(task_id, "agent_stopped")
+                    return {"stopped": True, "session_id": session_id}
+                await asyncio.gather(
+                    *(
+                        self.request("POST", f"/session/{session}/abort")
+                        for session in sessions
+                    )
+                )
+                await asyncio.sleep(0.1)
+            self.statuses[task_id] = "running"
+            raise WebError(
+                "AGENT_STOP_PENDING",
+                "Agent cancellation is still pending; retry Stop",
+                409,
+            )
+        except BaseException:
+            # A failed upstream cancellation must leave Stop available for retry.
+            self.statuses[task_id] = "running"
+            raise
+        finally:
+            self.stopping.discard(task_id)
+
     async def capture(self, session_id, text):
+        model = self.require_configuration()
         # noReply runs the existing trusted-task-spec chat hook before any agent execution.
         await self.request(
             "POST",
@@ -72,6 +159,7 @@ class OpenCode:
             json={
                 "agent": "gnu-radio-block-planner",
                 "noReply": True,
+                **({"model": model} if model else {}),
                 "parts": [{"type": "text", "text": text}],
             },
         )
@@ -81,6 +169,7 @@ class OpenCode:
             await self._continue_task(task_id, session_id, review_only=review_only)
 
     async def _continue_task(self, task_id, session_id, *, review_only=False):
+        model = self.require_configuration()
         if await self.busy(task_id, session_id):
             raise WebError(
                 "AGENT_BUSY", "This task already has an active Agent turn", 409
@@ -121,6 +210,7 @@ class OpenCode:
             "Deliver formal persisted artifacts, not just prose. Stop at a missing prerequisite or rejected gate."
         )
         self.statuses[task_id] = "running"
+        self.stopped.discard(task_id)
         self.errors.pop(task_id, None)
         try:
             await self.request(
@@ -128,6 +218,7 @@ class OpenCode:
                 f"/session/{session_id}/prompt_async",
                 json={
                     "agent": "gnu-radio-block-planner",
+                    **({"model": model} if model else {}),
                     "parts": [{"type": "text", "synthetic": True, "text": text}],
                 },
             )
@@ -180,10 +271,17 @@ class OpenCode:
             try:
                 statuses = await self.request("GET", "/session/status")
                 for project in self.repository.list():
-                    self.statuses[project["task_id"]] = (
-                        "running"
-                        if statuses.get(project["session_id"], {}).get("type")
-                        in {"busy", "retry"}
+                    task_id = project["task_id"]
+                    running = await self.running_sessions(
+                        task_id, project["session_id"], statuses
+                    )
+                    self.statuses[task_id] = (
+                        "stopping"
+                        if task_id in self.stopping
+                        else "running"
+                        if running
+                        else "stopped"
+                        if task_id in self.stopped
                         else "idle"
                     )
                     if self.refresh:
@@ -210,24 +308,23 @@ class OpenCode:
                         if not task_id:
                             continue
                         kind = event.get("type", "")
-                        if (kind == 'message.updated' and info.get('role') == 'assistant'
-                            and info.get('finish') == 'stop' and not info.get('error')
-                            and session == self.repository.get(task_id)['session_id']):
+                        if (
+                            kind == "message.updated"
+                            and info.get("role") == "assistant"
+                            and info.get("finish") == "stop"
+                            and not info.get("error")
+                            and session == self.repository.get(task_id)["session_id"]
+                        ):
                             self.errors.pop(task_id, None)
                         if kind == "session.status":
                             project = self.repository.get(task_id)
-                            if session == project["session_id"]:
-                                self.statuses[task_id] = (
-                                    "running"
-                                    if properties["status"]["type"] in {"busy", "retry"}
-                                    else "idle"
-                                )
+                            await self.busy(task_id, project["session_id"])
                         if kind == "session.error":
-                            self.errors[task_id] = properties.get("error", {})
-                            self.statuses[task_id] = "blocked"
-                            self.events.publish(
-                                task_id, "blocked", error=self.errors[task_id]
-                            )
+                            error = properties.get("error", {})
+                            if error.get("name") != "MessageAbortedError":
+                                self.errors[task_id] = error
+                                self.statuses[task_id] = "blocked"
+                                self.events.publish(task_id, "blocked", error=error)
                         if kind.startswith("question."):
                             self.events.publish(
                                 task_id, "agent_question", question=properties

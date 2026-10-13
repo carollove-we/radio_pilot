@@ -422,7 +422,12 @@ function Workspace({ id }: { id: string }) {
               </div>
             )
           ) : tab === "Agent" ? (
-            <Chat id={id} busy={busy} onError={setError} />
+            <Chat
+              id={id}
+              busy={busy}
+              agentStatus={data.agent_status}
+              onError={setError}
+            />
           ) : tab === "Simulation" ? (
             <Simulation state={data} />
           ) : tab === "Execution" ? (
@@ -462,7 +467,12 @@ function Workspace({ id }: { id: string }) {
             </button>
           </div>
           {side === "agent" ? (
-            <Chat id={id} busy={busy} onError={setError} />
+            <Chat
+              id={id}
+              busy={busy}
+              agentStatus={data.agent_status}
+              onError={setError}
+            />
           ) : (
             <>
               {ir && (

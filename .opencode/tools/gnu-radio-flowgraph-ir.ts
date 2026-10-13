@@ -1,9 +1,10 @@
-import path from "node:path"
-import { tool } from "@opencode-ai/plugin"
-import flowgraphSchema from "../../src/gnu_radio_artifact_schema/schemas/flowgraph-ir-v1.schema.json"
+import path from "node:path";
+import { tool } from "@opencode-ai/plugin";
+import { spawnPython } from "../lib/agent-process";
+import flowgraphSchema from "../../src/gnu_radio_artifact_schema/schemas/flowgraph-ir-v1.schema.json";
 
-import { zodFromJsonSchema } from "../lib/json-schema"
-import { stateForSession } from "../lib/task-state"
+import { zodFromJsonSchema } from "../lib/json-schema";
+import { stateForSession } from "../lib/task-state";
 
 export const emit = tool({
   description:
@@ -14,8 +15,8 @@ export const emit = tool({
     ),
   },
   async execute(args, context) {
-    const state = stateForSession(context.worktree, context.sessionID)
-    const child = Bun.spawn(
+    const state = stateForSession(context.worktree, context.sessionID);
+    const child = spawnPython(
       [
         path.join(context.worktree, ".venv/bin/python"),
         "-m",
@@ -34,16 +35,19 @@ export const emit = tool({
         stdout: "pipe",
         stderr: "pipe",
       },
-    )
+      context.abort,
+    );
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
       child.exited,
-    ])
+    ]);
     if (exitCode !== 0) {
-      throw new Error(stderr.trim() || `gra-flowgraph-ir exited with ${exitCode}`)
+      throw new Error(
+        stderr.trim() || `gra-flowgraph-ir exited with ${exitCode}`,
+      );
     }
-    const receipt = JSON.parse(stdout)
-    return JSON.stringify({ ...receipt, task_id: state.taskID }, null, 2)
+    const receipt = JSON.parse(stdout);
+    return JSON.stringify({ ...receipt, task_id: state.taskID }, null, 2);
   },
-})
+});

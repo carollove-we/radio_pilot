@@ -1,42 +1,113 @@
-import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 
-type Settings = {
-  model: string;
-  storage: string;
-  providers: { id: string; name: string; configured: boolean }[];
+type Provider = {
+  id: string;
+  name: string;
+  configured: boolean;
+  base_url: string;
+  models: string[];
 };
+type Settings = {
+  model: string | null;
+  storage: string;
+  providers: Provider[];
+};
+type Connection = {
+  provider_id: string;
+  provider_name: string;
+  base_url: string;
+  model_id: string;
+  api_key: string;
+};
+const emptyConnection = (): Connection => ({
+  provider_id: "custom-api",
+  provider_name: "Custom API",
+  base_url: "",
+  model_id: "",
+  api_key: "",
+});
+function connectionFor(settings: Settings, provider?: Provider): Connection {
+  if (!provider) return emptyConnection();
+  const prefix = provider.id + "/";
+  return {
+    provider_id: provider.id,
+    provider_name: provider.name,
+    base_url: provider.base_url || "",
+    model_id: settings.model?.startsWith(prefix)
+      ? settings.model.slice(prefix.length)
+      : provider.models?.[0] || "",
+    api_key: "",
+  };
+}
 
 export function ApiSettings() {
-  const [open, setOpen] = useState(false),
-    [provider, setProvider] = useState(""),
-    [key, setKey] = useState(""),
-    [saved, setSaved] = useState(false);
+  const client = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [initialized, setInitialized] = useState(false);
+  const [form, setForm] = useState<Connection>(emptyConnection);
+  const [notice, setNotice] = useState("");
   const settings = useQuery({
     queryKey: ["api-settings"],
-    queryFn: () => api<Settings>("/settings/api-key"),
+    queryFn: () => api<Settings>("/settings/connection"),
     enabled: open,
   });
-  const selected =
-    provider ||
-    settings.data?.model?.split("/")[0] ||
-    settings.data?.providers[0]?.id ||
-    "";
+  useEffect(() => {
+    if (!open || initialized || settings.isFetching || !settings.data) return;
+    const data = settings.data;
+    const active = data.providers.find((provider) =>
+      data.model?.startsWith(provider.id + "/"),
+    );
+    setForm(connectionFor(data, active || data.providers[0]));
+    setInitialized(true);
+  }, [open, initialized, settings.data, settings.isFetching]);
   const save = useMutation({
     mutationFn: () =>
-      api("/settings/api-key", "PUT", { provider_id: selected, api_key: key }),
+      api("/settings/connection", "PUT", {
+        ...form,
+        api_key: form.api_key.trim() || null,
+      }),
     onSuccess: () => {
-      setKey("");
-      setSaved(true);
+      setForm((current) => ({ ...current, api_key: "" }));
+      setNotice(
+        "Connection saved. The selected model applies to subsequent Agent turns.",
+      );
       void settings.refetch();
     },
   });
+  const clear = useMutation({
+    mutationFn: () => api("/settings/connection", "DELETE"),
+    onSuccess: () => {
+      client.setQueryData<Settings>(["api-settings"], {
+        model: null,
+        providers: [],
+        storage: "OpenCode local credential store",
+      });
+      setForm(emptyConnection());
+      setNotice(
+        "Connection configuration cleared. Enter a Base URL, model and API key to configure a new connection.",
+      );
+      void settings.refetch();
+    },
+  });
+  const pending = save.isPending || clear.isPending;
+  const existing = settings.data?.providers.find(
+    (provider) => provider.id === form.provider_id,
+  );
+  function update(field: keyof Connection, value: string) {
+    setForm((current) => ({ ...current, [field]: value }));
+    setNotice("");
+    save.reset();
+    clear.reset();
+  }
   function close() {
     setOpen(false);
-    setKey("");
-    setSaved(false);
+    setInitialized(false);
+    setForm(emptyConnection());
+    setNotice("");
     save.reset();
+    clear.reset();
   }
   return (
     <>
@@ -46,7 +117,7 @@ export function ApiSettings() {
       {open && (
         <div className="modal-backdrop">
           <section
-            className="modal"
+            className="modal api-settings-modal"
             role="dialog"
             aria-modal="true"
             aria-label="API settings"
@@ -55,62 +126,166 @@ export function ApiSettings() {
               className="close"
               onClick={close}
               aria-label="Close API settings"
+              disabled={pending}
             >
               ×
             </button>
             <small className="eyebrow">AGENT CONNECTION</small>
             <h2>API settings</h2>
             <p>
-              Current model: <code>{settings.data?.model || "Loading…"}</code>
+              Current model:{" "}
+              <code>
+                {settings.isPending
+                  ? "Loading…"
+                  : settings.data?.model || "Not configured"}
+              </code>
             </p>
-            <label>
-              Provider
-              <select
-                aria-label="API provider"
-                value={selected}
-                onChange={(e) => {
-                  setProvider(e.target.value);
-                  setSaved(false);
-                }}
-              >
-                {settings.data?.providers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} · {p.configured ? "Configured" : "Key required"}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              API key
-              <input
-                aria-label="API key"
-                type="password"
-                autoComplete="new-password"
-                value={key}
-                onChange={(e) => {
-                  setKey(e.target.value);
-                  setSaved(false);
-                }}
-                placeholder="Enter a new key to replace the saved credential"
-              />
-            </label>
             <p className="muted">
-              Stored by OpenCode on this computer. Saved keys are never sent
-              back to the browser. Changes apply to subsequent Agent tasks.
+              Configure an OpenAI-compatible Chat Completions service. Local
+              services without authentication can leave the key empty.
             </p>
-            {(save.error || settings.error) && (
-              <p role="alert" className="error">
-                {(save.error || settings.error)?.message}
-              </p>
-            )}
-            {saved && <p role="status">API key saved.</p>}
-            <button
-              className="primary"
-              disabled={!selected || !key.trim() || save.isPending}
-              onClick={() => save.mutate()}
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                save.mutate();
+              }}
             >
-              {save.isPending ? "Saving…" : "Save API key"}
-            </button>
+              <fieldset
+                disabled={pending || !initialized}
+                className="api-connection-fields"
+              >
+                <label>
+                  Saved provider
+                  <select
+                    aria-label="Saved API provider"
+                    value={existing?.id || "__new__"}
+                    onChange={(event) => {
+                      setForm(
+                        connectionFor(
+                          settings.data!,
+                          settings.data?.providers.find(
+                            (provider) => provider.id === event.target.value,
+                          ),
+                        ),
+                      );
+                      setNotice("");
+                      save.reset();
+                      clear.reset();
+                    }}
+                  >
+                    {settings.data?.providers.map((provider) => (
+                      <option key={provider.id} value={provider.id}>
+                        {provider.name}
+                      </option>
+                    ))}
+                    <option value="__new__">New custom provider</option>
+                  </select>
+                </label>
+                <label>
+                  Provider ID
+                  <input
+                    aria-label="API provider"
+                    value={form.provider_id}
+                    onChange={(event) =>
+                      update("provider_id", event.target.value)
+                    }
+                    required
+                    placeholder="custom-api"
+                  />
+                </label>
+                <label>
+                  Provider name
+                  <input
+                    aria-label="Provider name"
+                    value={form.provider_name}
+                    onChange={(event) =>
+                      update("provider_name", event.target.value)
+                    }
+                    placeholder="My API service"
+                  />
+                </label>
+                <label>
+                  Base URL
+                  <input
+                    aria-label="Base URL"
+                    type="url"
+                    value={form.base_url}
+                    onChange={(event) => update("base_url", event.target.value)}
+                    required
+                    placeholder="https://service.example/v1"
+                  />
+                </label>
+                <label>
+                  Model ID
+                  <input
+                    aria-label="Model ID"
+                    value={form.model_id}
+                    onChange={(event) => update("model_id", event.target.value)}
+                    required
+                    list="api-model-ids"
+                    placeholder="Model ID accepted by your service"
+                  />
+                </label>
+                <datalist id="api-model-ids">
+                  {existing?.models.map((model) => (
+                    <option key={model} value={model} />
+                  ))}
+                </datalist>
+                <label>
+                  API key
+                  <input
+                    aria-label="API key"
+                    type="password"
+                    autoComplete="new-password"
+                    value={form.api_key}
+                    onChange={(event) => update("api_key", event.target.value)}
+                    placeholder={
+                      existing
+                        ? "Leave empty to keep the saved key"
+                        : "Enter your API key"
+                    }
+                  />
+                </label>
+              </fieldset>
+              <p className="muted">
+                Keys are stored by OpenCode on this computer and never returned
+                to the browser. Stop active Agent tasks before changing or
+                clearing the connection.
+              </p>
+              {(save.error || clear.error || settings.error) && (
+                <p role="alert" className="error">
+                  {(save.error || clear.error || settings.error)?.message}
+                </p>
+              )}
+              {notice && <p role="status">{notice}</p>}
+              <div className="api-settings-actions">
+                <button
+                  className="primary"
+                  disabled={
+                    pending ||
+                    !initialized ||
+                    !form.provider_id.trim() ||
+                    !form.base_url.trim() ||
+                    !form.model_id.trim()
+                  }
+                >
+                  {save.isPending ? "Saving…" : "Save connection"}
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    pending ||
+                    !initialized ||
+                    (!settings.data?.model && !settings.data?.providers.length)
+                  }
+                  onClick={() => clear.mutate()}
+                >
+                  {clear.isPending
+                    ? "Clearing…"
+                    : "Clear connection configuration"}
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       )}

@@ -25,12 +25,22 @@ make web
 `OPENCODE=/path/to/opencode make opencode` 可以选择已安装的二进制；默认使用
 仓库原有被忽略的 `.cache/tools/opencode-v1.18.31/opencode`，本任务未安装或升级它。
 服务的运行数据放在项目 `.cache/opencode-*`，便于保留和恢复 WebUI 创建的主会话。
+`make opencode` 设置 `OPENCODE_ENABLE_EXA=1`，向当前模型注册
+`websearch`；Planner 和 Reviewer 已允许按需调用。手动启动 OpenCode 时也需设置
+该环境变量。外部搜索用于补充参考资料，本地块和硬件是否可用仍以扫描结果为准。
 
-启动后先在首页或工作区点 `API settings`，选择已在 `opencode.json` 定义的服务商，
-填入密钥并保存。当前配置使用 `deepseek-stage0/deepseek-flash`。仍可在启动
-OpenCode 前设置 `DEEPSEEK_API_KEY`；通过页面保存的本机凭据可覆盖该环境来源。
-接口仅返回配置状态，不读取密钥到浏览器。保存后刷新 OpenCode 的 provider 缓存；
-有 Agent 正在运行时返回 409，待任务结束后再保存。
+启动后先在首页或工作区点 `API settings`，填写自定义 Provider ID、名称、Base URL、
+Model ID 和 API key，连接 OpenAI-compatible Chat Completions 接口。Base URL 填服务
+接口前缀（例如 `https://service.example/v1`），Model ID 填该服务接受的模型标识，支持
+`vendor/model` 形式。可从 Saved provider 选择已有连接并修改，也可选择 New custom
+provider 添加连接；本地无鉴权服务可留空密钥，修改已有连接时留空会保留原密钥。
+
+URL、提供商和模型写入项目 `opencode.json`，密钥写入 OpenCode 本机 auth 存储；接口
+仅返回配置状态，不读取密钥到浏览器。保存后刷新 provider 缓存，每次发送和继续任务
+都明确指定当前模型，旧会话也会使用新连接。Clear connection configuration 删除项目
+定义的提供商、模型和对应本机密钥；保留任务历史与工具权限，并禁用自动提供商回退。
+清除后需重新配置才能启动或继续 Agent。有 Agent（包括子会话）正在运行时返回 409，
+先停止 Agent 或等待任务结束再保存或清除。
 
 前端开发可运行 `cd frontend && pnpm dev`，Vite 将 `/api` 与 WebSocket 转发到
 8010。`GRA_ROOT` 指定仓库根目录，`GRA_OPENCODE_URL` 指定现有 OpenCode HTTP
@@ -86,13 +96,15 @@ SQLite 不存放第二套权威 IR / 审批 / 仿真结论。它们仍由原有�
 | GET / PUT | `/tasks/{task_id}/layout` | 独立读取 / 保存位置、viewport、工作区状态 |
 | GET | `/tasks/{task_id}/artifacts`、`/artifact?path=` | 只读文本产物清单和含哈希的预览 |
 | GET / POST | `/tasks/{task_id}/messages` | 读取 OpenCode 主会话；记录真实用户消息并继续 Planner |
+| POST | `/tasks/{task_id}/agent/stop` | 停止本任务的 Planner、活动子会话及其工具进程；保留历史与产物 |
 | POST | `/tasks/{task_id}/continue` | 以 synthetic 控制消息继续既有流程，不伪造新用户目标 |
 | POST | `/tasks/{task_id}/review` | 请求当前原图的独立审查 / clearance，到此停止；需要已记录 IR |
 | GET | `/tasks/{task_id}/questions` | Planner 待回答问题 |
 | POST | `/tasks/{task_id}/questions/{request_id}` | 向本任务的 OpenCode question 工具提交独立问答 |
 | POST | `/tasks/{task_id}/execute` | 仅 `simulate` / `finalize`；必须带当前 IR / experiment / review ID |
 | GET | `/tasks/{task_id}/runs` | Web 发起的执行索引；结论仍以正式产物为准 |
-| GET / PUT | `/settings/api-key` | 已配置服务商 / 模型状态；密钥只提交到 OpenCode 本机 auth 存储 |
+| GET / PUT / DELETE | `/settings/connection` | 查看、保存自定义提供商 / Base URL / 模型 / 密钥，或清除项目连接；响应不回传密钥 |
+| GET / PUT | `/settings/api-key` | 兼容旧版密钥接口；仅对已配置服务商保存密钥 |
 | GET / POST | `/tasks/{task_id}/execution` | 最近完整流图报告 / 启动当前精确交付；需 IR、experiment、review ID |
 | POST | `/tasks/{task_id}/execution/stop` | 请求终止本任务的完整流图进程组 |
 | GET | `/tasks/{task_id}/execution/{run_id}/screenshot` | 核对报告与截图哈希后的 QtGUI PNG |
@@ -208,6 +220,19 @@ Analyst 链路推进，用户通过 Agent 对话提出修改、继续任务或�
 内容导航中的 Projects 返回项目列表，底栏显示任务名称、当前 IR ID / epoch 和运行
 状态。Agent / Web runtime 忙碌状态仍独立于 completed / blocked 结论，运行中
 Agent 消息发送继续禁用。后端既有诊断 / 控制接口保留，但内容导航不触发这些操作。
+
+Agent 对话区提供 `Stop Agent`；取消期间显示 `Stopping Agent…`，确认主会话和
+活动 Reviewer / Analyst 子会话停止、工具进程退出后才允许再次发送。自定义 Python
+工具监听 OpenCode 的取消信号，Linux 子进程监管器会清理各自独立进程组中的后代；
+API 还按精确任务状态目录及项目工作目录清理旧版编译、仿真等带任务目录的工具进程。
+该入口控制 Agent；Execution 页发起的独立最终流图或硬件运行仍通过各自停止按钮控制。
+
+同一项目的后续消息使用原 OpenCode 主会话 ID，既有消息、可信 TaskSpec、IR 和持久化
+产物保留。停止本身不修改需求或使审批失效；新增用户消息会更新 TaskSpec，并按既有
+规则使旧审批失效。API 的最近 100 条消息是 UI 显示范围，不是模型的上下文截断规则。
+模型上下文由 OpenCode 管理，长会话可自动压缩。Reviewer / Analyst 是独立子会话；
+`task` 使用原 child session ID 才复用子会话历史，新 child session 只接收交接内容及工具
+读取的正式证据，Planner 不会自动取得全部子会话对话。停止时尚未产出的内容不能恢复。
 
 Simulation 展示实验 / 核心审批身份、输入依据、fixture / hashes、适配器、冻结预测 / 容差、
 实际输出 / 指标比较以及日志。页面明确：仿真仅验证获批 DSP 核心的冻结测试条件。
