@@ -1,91 +1,129 @@
-import { tool } from "@opencode-ai/plugin"
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+import Ajv2020 from "ajv/dist/2020.js";
+import { tool, type ToolContext } from "@opencode-ai/plugin";
 
-type JsonSchema = boolean | Record<string, any>
-
-function resolveReference(reference: string, root: Record<string, any>): JsonSchema {
-  if (!reference.startsWith("#/")) {
-    throw new Error(`Only local JSON Schema references are supported: ${reference}`)
-  }
-  return reference
-    .slice(2)
-    .split("/")
-    .map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"))
-    .reduce((value, part) => value?.[part], root)
+const directory = fileURLToPath(
+  new URL("../../src/gnu_radio_artifact_schema/schemas/", import.meta.url),
+);
+const documents = new Map<string, any>();
+function document(name: string): any {
+  if (!documents.has(name))
+    documents.set(
+      name,
+      JSON.parse(fs.readFileSync(path.join(directory, name), "utf8")),
+    );
+  return documents.get(name);
 }
 
-/**
- * Convert the structural subset used by the checked-in schemas to Zod so the
- * OpenCode tool advertises the same contract that Python validates. Runtime
- * cross-artifact and conditional checks remain the recorder's responsibility.
- */
-export function zodFromJsonSchema(schema: JsonSchema, root?: Record<string, any>): any {
-  if (schema === true) return tool.schema.unknown()
-  if (schema === false) return tool.schema.never()
-  const document = root ?? schema
-  if (schema.$ref) return zodFromJsonSchema(resolveReference(schema.$ref, document), document)
-  if (schema.oneOf) {
-    const variants = schema.oneOf.map((item: JsonSchema) => zodFromJsonSchema(item, document))
-    return variants.length === 1 ? variants[0] : tool.schema.union(variants)
+// Bundle references without translating JSON Schema into another type system.
+export function contractFor(name: string): any {
+  const file = "agent-tools-v1.schema.json";
+  let selected = document(file).$defs[name];
+  if (!selected) throw new Error(`Unknown tool contract: ${name}`);
+  while (selected.$ref?.startsWith("#/$defs/"))
+    selected = document(file).$defs[selected.$ref.slice(8)];
+  const definitions: Record<string, any> = {};
+  const seen = new Map<string, string>();
+  function walk(value: any, origin: string): any {
+    if (Array.isArray(value)) return value.map((v) => walk(v, origin));
+    if (!value || typeof value !== "object") return value;
+    const result: Record<string, any> = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (["$id", "$schema", "$defs"].includes(key)) continue;
+      if (key !== "$ref") {
+        result[key] = walk(item, origin);
+        continue;
+      }
+      const [filename, fragment = ""] = String(item).split("#");
+      const targetFile = filename || origin;
+      const identity = targetFile + "#" + fragment;
+      let id = seen.get(identity);
+      if (!id) {
+        id =
+          "ref_" +
+          createHash("sha256").update(identity).digest("hex").slice(0, 16);
+        seen.set(identity, id);
+        definitions[id] = {};
+        const target = fragment
+          .split("/")
+          .slice(1)
+          .reduce(
+            (node, part) => node[part.replace(/~1/g, "/").replace(/~0/g, "~")],
+            document(targetFile),
+          );
+        if (target === undefined)
+          throw new Error(`Unresolved schema reference: ${identity}`);
+        definitions[id] = walk(target, targetFile);
+      }
+      result.$ref = "#/$defs/" + id;
+    }
+    return result;
   }
-  if (schema.anyOf) {
-    const variants = schema.anyOf.map((item: JsonSchema) => zodFromJsonSchema(item, document))
-    return variants.length === 1 ? variants[0] : tool.schema.union(variants)
-  }
-  if (Object.hasOwn(schema, "const")) return tool.schema.literal(schema.const)
-  if (schema.enum) {
-    const literals = schema.enum.map((value: unknown) => tool.schema.literal(value))
-    return literals.length === 1 ? literals[0] : tool.schema.union(literals)
-  }
-  if (Array.isArray(schema.type)) {
-    const variants = schema.type.map((type: string) =>
-      zodFromJsonSchema({ ...schema, type }, document),
-    )
-    return variants.length === 1 ? variants[0] : tool.schema.union(variants)
-  }
+  return { ...walk(selected, file), $defs: definitions };
+}
 
-  let result: any
-  switch (schema.type) {
-    case "object": {
-      const required = new Set<string>(schema.required ?? [])
-      const shape = Object.fromEntries(
-        Object.entries(schema.properties ?? {}).map(([name, property]) => {
-          const field = zodFromJsonSchema(property as JsonSchema, document)
-          return [name, required.has(name) ? field : field.optional()]
-        }),
-      )
-      result = tool.schema.object(shape)
-      if (schema.additionalProperties === false) result = result.strict()
-      else if (typeof schema.additionalProperties === "object") {
-        result = result.catchall(zodFromJsonSchema(schema.additionalProperties, document))
-      } else result = result.passthrough()
-      break
-    }
-    case "array": {
-      result = tool.schema.array(zodFromJsonSchema(schema.items ?? true, document))
-      if (schema.minItems !== undefined) result = result.min(schema.minItems)
-      if (schema.maxItems !== undefined) result = result.max(schema.maxItems)
-      break
-    }
-    case "string":
-      result = tool.schema.string()
-      if (schema.minLength !== undefined) result = result.min(schema.minLength)
-      if (schema.maxLength !== undefined) result = result.max(schema.maxLength)
-      if (schema.pattern) result = result.regex(new RegExp(schema.pattern))
-      break
-    case "integer":
-      result = tool.schema.number().int()
-      break
-    case "number":
-      result = tool.schema.number()
-      break
-    case "boolean":
-      result = tool.schema.boolean()
-      break
-    case "null":
-      result = tool.schema.null()
-      break
-    default:
-      result = tool.schema.unknown()
+const validator = new Ajv2020({
+  strict: false,
+  allErrors: true,
+  validateFormats: false,
+});
+const contracts = new Map<
+  string,
+  { schema: any; validate: ReturnType<typeof validator.compile> }
+>();
+function get(name: string) {
+  if (!contracts.has(name)) {
+    const schema = contractFor(name);
+    contracts.set(name, { schema, validate: validator.compile(schema) });
   }
-  return schema.description ? result.describe(schema.description) : result
+  return contracts.get(name)!;
+}
+
+export function publishContract(
+  name: string,
+  output: { parameters: any; jsonSchema?: any },
+) {
+  // OpenCode 1.18.31 keeps its internal Effect schema in `parameters` and
+  // publishes `jsonSchema` verbatim. Replacing parameters with JSON would make
+  // the runtime attempt to decode JSON as an Effect schema.
+  if (document("agent-tools-v1.schema.json").$defs[name])
+    output.jsonSchema = structuredClone(get(name).schema);
+}
+
+export function jsonTool(
+  name: string,
+  definition: {
+    description: string;
+    execute: (args: any, context: ToolContext) => Promise<string> | string;
+  },
+) {
+  const { schema, validate } = get(name);
+  // The SDK requires an args placeholder. The definition hook supplies the raw
+  // JSON contract; Ajv below owns validation, without translating to Zod.
+  return tool({
+    description: definition.description,
+    args: {},
+    async execute(args: any, context) {
+      if (schema["x-agent"] && context.agent !== schema["x-agent"])
+        throw new Error("Independent Reviewer required");
+      if (!validate(args))
+        throw new Error(
+          JSON.stringify({
+            error: "TOOL_ARGUMENTS_INVALID",
+            tool: name,
+            details: validate.errors?.slice(0, 5).map((e) => ({
+              path: e.instancePath || "/",
+              message: e.message,
+              ...e.params,
+            })),
+            instruction:
+              "Correct the listed fields against this tool's JSON Schema and send the declared object directly. Do not add wrappers or stringify objects.",
+          }),
+        );
+      return definition.execute(args, context);
+    },
+  });
 }

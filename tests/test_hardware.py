@@ -12,10 +12,10 @@ from unittest.mock import patch
 
 from gnu_radio_compile.compiler import _sha256
 from gnu_radio_flowgraph_ir.current import write_pointer
-from gnu_radio_hardware.configuration import fingerprint, requests, selectors
+from gnu_radio_hardware.configuration import requests, selectors
 from gnu_radio_hardware.probe_worker import CHECKS, probe, ranges_support
+from gnu_radio_hardware.readback import effective_configuration
 from gnu_radio_hardware.service import HardwareExecution
-from gnu_radio_hardware.worker import effective_configuration
 from gnu_radio_review.hardware import hardware_review_issues
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +34,7 @@ def device_request():
         "backend": "uhd",
         "driver": "uhd",
         "selectors": {"serial": "TEST-ONLY"},
-        "serial_fingerprint": fingerprint("TEST-ONLY"),
+        "serial": "TEST-ONLY",
         "channels": [0],
         "direction": "rx",
         "sample_rate_hz": 48000.0,
@@ -70,7 +70,7 @@ class ConfigurationTests(unittest.TestCase):
                     "device_id": "device-test",
                     "kind": "sdr",
                     "driver": "uhd",
-                    "serial_fingerprint": fingerprint("TEST-ONLY"),
+                    "serial": "TEST-ONLY",
                 }
             ]
         }
@@ -145,6 +145,13 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual([], hardware_review_issues(self.ir, self.index, self.env))
         self.env["devices"][0]["driver"] = "hackrf"
         self.assertTrue(requests(self.ir, self.index, self.env)[1])
+
+    def test_duplicate_serial_is_rejected_even_when_only_one_device_is_bound(self):
+        duplicate = {**self.env["devices"][0], "device_id": "device-other"}
+        self.env["devices"].append(duplicate)
+        found, errors = requests(self.ir, self.index, self.env)
+        self.assertEqual([], found)
+        self.assertIn("exactly one", errors[0]["message"])
 
 
 class Range:
@@ -270,6 +277,63 @@ class ProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "coerced"):
             effective_configuration(types.SimpleNamespace(radio=radio), [r])
 
+    def test_soapy_preflight_rejects_missing_wrong_and_duplicate_serials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "compiled.py"
+            source.write_text(
+                'raise AssertionError("preflight must not execute graph")'
+            )
+            d = device_request()
+            d.update(
+                backend="soapy",
+                driver="rtlsdr",
+                selectors={"serial": "TEST-ONLY", "driver": "rtlsdr"},
+            )
+            request = {
+                "device": d,
+                "modules": [],
+                "python_path": str(source),
+                "gui": False,
+                "inputs": [],
+                "outputs": [],
+                "gnuradio_version": "3.10.9.2",
+            }
+            fake = self.fake_soapy()
+            for found in (
+                [{"driver": "rtlsdr"}],
+                [{"serial": "WRONG"}],
+                [d["selectors"]] * 2,
+            ):
+                with (
+                    self.subTest(found=found),
+                    patch.dict(
+                        sys.modules,
+                        {
+                            "SoapySDR": fake,
+                            "gnuradio.soapy": types.ModuleType("gnuradio.soapy"),
+                        },
+                    ),
+                    patch.object(fake.Device, "enumerate", return_value=found),
+                ):
+                    checks = probe(request)
+                    self.assertEqual("failed", checks["device_accessible"]["status"])
+
+    def test_runtime_rejects_serial_mismatch_for_uhd_and_soapy(self):
+        r = device_request()
+        radio = types.SimpleNamespace(
+            get_samp_rate=lambda: 48000,
+            get_center_freq=lambda c: 100e6,
+            get_usrp_info=lambda c: {"mboard_serial": "WRONG"},
+            get_sample_rate=lambda c: 48000,
+            get_frequency=lambda c: 100e6,
+            get_hardware_info=lambda: {"serial": "WRONG"},
+        )
+        for backend in ("uhd", "soapy"):
+            with self.subTest(backend=backend):
+                r["backend"] = backend
+                with self.assertRaisesRegex(ValueError, "identity differs"):
+                    effective_configuration(types.SimpleNamespace(radio=radio), [r])
+
 
 SURROGATE = """from gnuradio import gr, analog, blocks
 class RadioReadback:
@@ -303,16 +367,12 @@ class ApprovalRunnerTests(unittest.TestCase):
             expected_ir_id="ir-test",
             expected_experiment_id="exp-test",
             expected_review_id="review-test",
-            duration_seconds=1,
-            timeout_seconds=4,
         )
         devices = [device_request()]
         binding = {
             "flowgraph_ir_id": "ir-test",
             "devices": devices,
             "python_sha256": _sha256(self.source),
-            "duration_seconds": 1,
-            "timeout_seconds": 4,
             "epoch": 1,
         }
         self.context = {
@@ -367,7 +427,7 @@ class ApprovalRunnerTests(unittest.TestCase):
         self.assertEqual(7, len(report["checks"]))
         self.assertFalse(report["passed"])
 
-    def test_explicit_approval_tx_confirmation_staleness_duration_and_expiry(self):
+    def test_explicit_approval_tx_confirmation_staleness_and_expiry(self):
         preflight = self.service.preflight()
         with self.assertRaisesRegex(ValueError, "explicit"):
             self.service.approve(preflight["preflight_id"], confirmed=False)
@@ -390,7 +450,7 @@ class ApprovalRunnerTests(unittest.TestCase):
         self.service.approve(
             preflight["preflight_id"], confirmed=True, transmit_confirmed=True
         )
-        self.context["binding"]["duration_seconds"] = 2
+        self.context["binding"]["termination"] = "changed"
         with self.assertRaisesRegex(ValueError, "stale"):
             self.service.check_approval(
                 preflight["preflight_id"],
@@ -398,6 +458,14 @@ class ApprovalRunnerTests(unittest.TestCase):
             )
 
     def test_single_use_real_gnu_radio_surrogate_clean_stop_and_log_integrity(self):
+        self.source.write_text(
+            SURROGATE.replace(
+                "self.connect(self.source, self.throttle, self.sink)",
+                "self.head = blocks.head(gr.sizeof_float, 4800); self.connect(self.source, self.throttle, self.head, self.sink)",
+            )
+        )
+        self.context["compiled"]["python_sha256"] = _sha256(self.source)
+        self.context["binding"]["python_sha256"] = _sha256(self.source)
         preflight, approval = self.approved()
         report = self.service.run(preflight["preflight_id"], approval["approval_id"])
         self.assertEqual("executed", report["outcome"], report)
@@ -409,6 +477,22 @@ class ApprovalRunnerTests(unittest.TestCase):
         Path(report["runtime"]["stdout_log"]).write_text("tampered")
         with self.assertRaisesRegex(ValueError, "modified"):
             HardwareExecution.read(self.state, "runtime")
+
+    def test_preflight_that_expires_during_validation_cannot_create_approval(self):
+        preflight = self.service.preflight()
+        clock = [preflight["expires_at"] - 1]
+
+        def slow_context():
+            clock[0] = preflight["expires_at"] + 1
+            return copy.deepcopy(self.context)
+
+        self.service.context.side_effect = slow_context
+        with (
+            patch("gnu_radio_hardware.service.time.time", side_effect=lambda: clock[0]),
+            self.assertRaisesRegex(ValueError, "expired during validation"),
+        ):
+            self.service.approve(preflight["preflight_id"], confirmed=True)
+        self.assertFalse((self.state / "hardware-approval.json").exists())
 
     def test_live_capability_drift_prevents_any_stream_launch(self):
         preflight, approval = self.approved()
@@ -432,10 +516,24 @@ class ApprovalRunnerTests(unittest.TestCase):
         self.assertEqual("blocked", report["outcome"])
         self.assertIn("busy", report["error"])
 
-    def test_operator_stop_and_hard_timeout(self):
-        self.context["binding"]["duration_seconds"] = 10
-        self.service.duration = 10
-        self.service.timeout = 15
+    def test_device_lock_uses_driver_and_serial_without_path_traversal(self):
+        devices = [device_request()]
+        devices[0]["serial"] = "../000123"
+        with self.service.device_locks(devices):
+            with (
+                self.assertRaisesRegex(ValueError, "busy"),
+                self.service.device_locks(copy.deepcopy(devices)),
+            ):
+                self.fail("same driver and serial must contend")
+            other = copy.deepcopy(devices)
+            other[0]["driver"] = "rtlsdr"
+            with self.service.device_locks(other):
+                pass
+        locks = list((self.root / ".hardware-locks").iterdir())
+        self.assertEqual(2, len(locks))
+        self.assertTrue(all("%2F000123" in p.name for p in locks))
+
+    def test_operator_stop_cleans_up_continuous_graph(self):
         preflight, approval = self.approved()
         timer = threading.Timer(1, self.service.stop)
         timer.start()
@@ -447,20 +545,6 @@ class ApprovalRunnerTests(unittest.TestCase):
             timer.cancel()
         self.assertEqual("stopped", report["outcome"], report)
         self.assertTrue(report["lifecycle"]["stop_called"])
-        self.service.stop_event.clear()
-        self.source.write_text(
-            SURROGATE.replace(
-                "super().__init__('test-only offline hardware runner surrogate')",
-                "super().__init__('test-only offline hardware runner surrogate'); __import__('time').sleep(20)",
-            )
-        )
-        self.context["compiled"]["python_sha256"] = _sha256(self.source)
-        self.context["binding"]["python_sha256"] = _sha256(self.source)
-        self.service.timeout = 1
-        preflight, approval = self.approved()
-        report = self.service.run(preflight["preflight_id"], approval["approval_id"])
-        self.assertEqual("timed_out", report["outcome"], report)
-        self.assertIsNone(report["lifecycle"])
 
     def test_tampered_preflight_report_and_new_preflight_revoke_previous_approval(self):
         preflight, approval = self.approved()
@@ -491,7 +575,12 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
             ReviewContextBuilder,
             ReviewerClearanceRecorder,
         )
-        from tests.test_dsp_experiment import _approve_core, _document, _review
+        from tests.test_dsp_experiment import (
+            _approve_core,
+            _document,
+            _review,
+            _review_after_read,
+        )
         from tests.test_flowgraph_ir import flowgraph_document
         from tests.test_review import review_document
         from tests.test_simulation import _fixture
@@ -517,7 +606,7 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
                     "device_id": "device-test",
                     "kind": "sdr",
                     "driver": "uhd",
-                    "serial_fingerprint": fingerprint("TEST-ONLY"),
+                    "serial": "TEST-ONLY",
                     "capabilities": ["rx"],
                 }
             ]
@@ -596,7 +685,9 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
             _approve_core(workflow)
             plan = _document(workflow)
             receipt = workflow.submit(plan)
-            exp_review = workflow.review(_review(plan, receipt["experiment_id"]))
+            exp_review = _review_after_read(
+                workflow, _review(plan, receipt["experiment_id"])
+            )
             workflow.generate()
             dsp_compile = workflow.compile()
             simulation = workflow.run()
@@ -709,7 +800,7 @@ class HardwareAliasTests(unittest.TestCase):
                     "device_id": "device-test",
                     "kind": "sdr",
                     "driver": "uhd",
-                    "serial_fingerprint": fingerprint("TEST-ONLY"),
+                    "serial": "TEST-ONLY",
                 }
             ]
         }

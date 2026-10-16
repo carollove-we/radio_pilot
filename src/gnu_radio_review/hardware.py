@@ -43,7 +43,7 @@ def hardware_review_issues(
             issues.append({"code": "DEVICE_NOT_IN_LATEST_SCAN", "evidence": device_id})
             continue
         for key, value in binding.items():
-            if key != "device_id" and observed.get(key) != value:
+            if key in {"kind", "driver", "model", "address", "serial", "capabilities"} and observed.get(key) != value:
                 issues.append({
                     "code": "DEVICE_CLAIM_DIFFERS_FROM_SCAN",
                     "evidence": f"{device_id}.{key}",

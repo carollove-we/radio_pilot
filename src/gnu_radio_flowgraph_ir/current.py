@@ -10,10 +10,12 @@ import fcntl
 import json
 import os
 import tempfile
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
+from gnu_radio_validation import depend, read_json
 
 ACTIVE_IR_VERSION = "active-ir/v1"
 CURRENT_POINTERS = (
@@ -25,7 +27,7 @@ CURRENT_POINTERS = (
 
 
 def _read_object(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = read_json(path)
     if not isinstance(value, dict):
         raise ValueError(f"expected JSON object: {path}")
     return value
@@ -66,6 +68,7 @@ def read_active_ir(state_dir: Path) -> dict[str, Any] | None:
     """
     state_dir = Path(state_dir)
     active_path = state_dir / "active-ir.json"
+    depend(active_path)
     current_path = state_dir / "flowgraph-ir.json"
     if not active_path.is_file():
         return None

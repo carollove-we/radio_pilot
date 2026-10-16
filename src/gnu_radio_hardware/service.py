@@ -1,4 +1,4 @@
-"""Deterministic hardware gates and single-use, bounded host execution."""
+"""Deterministic hardware gates and single-use host execution until completion or operator stop."""
 
 import fcntl
 import hashlib
@@ -10,6 +10,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 from gnu_radio_compile.compiler import _json, _sha256
 from gnu_radio_dsp_experiment.workflow import _id, _now
@@ -19,6 +20,7 @@ from gnu_radio_flowgraph_ir.current import (
     task_state_lock,
     write_pointer,
 )
+from gnu_radio_validation import validated
 
 from .configuration import requests
 from .probe_worker import CHECKS
@@ -55,37 +57,25 @@ class HardwareExecution:
         block_index,
         environment,
         *,
-        duration_seconds=10,
-        timeout_seconds=30,
         output_callback=None,
         **identities,
     ):
-        if (
-            not 1 <= duration_seconds <= 300
-            or not duration_seconds + 3 <= timeout_seconds <= 600
-        ):
-            raise ValueError(
-                "hardware duration must be 1..300 seconds and timeout at least duration + 3, at most 600"
-            )
         self.executor = FinalFlowgraphExecutor(
             state_dir,
             task_id,
             block_index,
             environment,
-            timeout_seconds=timeout_seconds,
-            gui_duration_seconds=duration_seconds,
             **identities,
         )
         self.state = self.executor.state
         self.task_id = task_id
-        self.duration = duration_seconds
-        self.timeout = timeout_seconds
         self.stop_event = threading.Event()
         self.callback = output_callback
 
     def stop(self):
         self.stop_event.set()
 
+    @validated
     def context(self):
         context = self.executor.prepare_delivery()
         if not context["hardware"]:
@@ -138,8 +128,7 @@ class HardwareExecution:
             "implementation": implementation_id(),
             "python_executable": sys.executable,
             "effective_uid": os.geteuid(),
-            "duration_seconds": self.duration,
-            "timeout_seconds": self.timeout,
+            "termination": "completion_or_user_stop",
             "display": {
                 n: os.environ.get(n)
                 for n in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "QT_QPA_PLATFORM")
@@ -162,7 +151,12 @@ class HardwareExecution:
         streams = []
         try:
             for key in sorted(
-                {d["driver"] + "-" + d["serial_fingerprint"] for d in devices}
+                {
+                    "alsa-playback"
+                    if d.get("backend") == "alsa"
+                    else quote(d["driver"], safe="") + "-" + quote(d["serial"], safe="")
+                    for d in devices
+                }
             ):
                 stream = (directory / (key + ".lock")).open("a+b")
                 streams.append(stream)
@@ -299,6 +293,10 @@ class HardwareExecution:
         if time.time() >= report["expires_at"]:
             raise ValueError("Hardware Preflight expired; run preflight again")
         context = self.context()
+        if time.time() >= report["expires_at"]:
+            raise ValueError(
+                "Hardware Preflight expired during validation; run preflight again"
+            )
         if context["binding"] != report["binding"]:
             raise ValueError(
                 "Hardware Preflight is stale; IR, delivery, inputs, environment or run settings changed"
@@ -418,19 +416,18 @@ class HardwareExecution:
                         "gui": context["gui"],
                         "devices": context["devices"],
                         "inputs": context["inputs"],
-                        "duration_seconds": self.duration,
                     },
                 )
                 runtime = host_process(
                     [
                         sys.executable,
                         "-m",
-                        "gnu_radio_hardware.worker",
+                        "gnu_radio_execution.worker",
                         "--request",
                         str(directory / "request.json"),
                     ],
                     directory,
-                    self.timeout,
+                    None,
                     self.stop_event,
                     self.callback,
                 )
@@ -451,14 +448,6 @@ class HardwareExecution:
                     or not lifecycle["wait_completed"]
                     else "executed"
                 )
-                if (
-                    context["gui"]
-                    and outcome == "executed"
-                    and not (
-                        lifecycle["window_opened"] and lifecycle["screenshot_saved"]
-                    )
-                ):
-                    outcome = "display_failed"
         except (OSError, ValueError, RuntimeError) as exception:
             error = str(exception)
             if self.stop_event.is_set():

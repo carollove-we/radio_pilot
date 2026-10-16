@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [
+    {
+      "$ref": "dsp-experiment-v1.schema.json"
+    },
+    {
+      "properties": {
+        "simulation_plan": {
+          "required": [
+            "measurement_program"
+          ],
+          "properties": {
+            "assets": {
+              "items": {
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "direction": {
+                          "const": "input"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "path": {
+                          "pattern": "^fixture://",
+                          "description": "Use fixture://asset_id; the host generates and hashes this input."
+                        }
+                      }
+                    },
+                    "else": {
+                      "properties": {
+                        "path": {
+                          "pattern": "^/tmp/",
+                          "description": "Simulation captures must use an absolute /tmp/ path, distinct from final delivery outputs."
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

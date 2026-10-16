@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +9,8 @@ from gnu_radio_artifact_schema import (
     validate_review_draft,
 )
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder, FlowgraphReferenceValidator
-from gnu_radio_flowgraph_ir.current import read_active_ir, require_current_ir
+from gnu_radio_flowgraph_ir.current import require_current_ir
+from gnu_radio_validation import read_json
 
 from .clearance import ReviewerClearanceRecorder
 from .context import ReviewContextBuilder
@@ -151,7 +151,7 @@ class ReviewerClearanceResolver:
     @staticmethod
     def _read(path: Path, label: str) -> dict[str, Any]:
         try:
-            document = json.loads(path.read_text(encoding="utf-8"))
+            document = read_json(path)
         except FileNotFoundError as error:
             raise ValueError(f"missing {label} artifact: {path}") from error
         if not isinstance(document, dict):

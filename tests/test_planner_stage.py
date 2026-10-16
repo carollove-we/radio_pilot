@@ -3,6 +3,8 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.current import advance_active_ir, write_pointer
@@ -153,6 +155,74 @@ class PlannerStageTests(unittest.TestCase):
         write_pointer(self.state / "flowgraph-ir.json", artifact)
         with self.assertRaisesRegex(ValueError, "content differs"):
             stage_context(self.state)
+
+    def test_phase_handoffs_are_small_exact_and_follow_persisted_artifacts(self):
+        self.emit()
+        self.assertEqual("original", stage_context(self.state)["assignment"]["reader_scope"])
+        self.pointer("clearance")
+        self.assertEqual("core_selection", stage_context(self.state)["phase"])
+        self.pointer("core", {"artifact": {"core_id": "dsp-core-current"}})
+        self.assertEqual("core_review", stage_context(self.state)["phase"])
+        self.pointer(
+            "core_review",
+            {
+                "core_review_id": "dsp-core-review-current",
+                "document": {"verdict": "approved"},
+            },
+        )
+        self.assertEqual("experiment_design", stage_context(self.state)["phase"])
+        self.pointer(
+            "experiment", {"artifact": {"experiment_id": "dsp-experiment-current"}}
+        )
+        self.assertEqual("experiment_review", stage_context(self.state)["phase"])
+        self.pointer(
+            "experiment_review",
+            {
+                "review_id": "dsp-experiment-review-current",
+                "document": {"verdict": "approved"},
+            },
+        )
+        handoff = stage_context(self.state)["handoff"]
+        self.assertEqual("experiment_execution", handoff["stage"])
+        self.assertEqual("simulation-analyst", stage_context(self.state)["assignment"]["role"])
+        self.assertEqual(
+            "dsp-experiment-review-current",
+            handoff["artifact_refs"]["experiment_review_id"],
+        )
+        self.assertNotIn("original_ir", handoff)
+        self.pointer("analysis", {"document": {"route": "release"}})
+        self.assertIsNone(stage_context(self.state)["handoff"])
+
+    def test_revisions_return_to_the_owning_phase_without_advancing(self):
+        self.emit()
+        self.pointer("clearance")
+        self.pointer("core")
+        self.pointer("core_review", {"document": {"verdict": "revise_analyst"}})
+        self.assertEqual("core_selection", stage_context(self.state)["phase"])
+        self.pointer("core_review", {"document": {"verdict": "revise_planner"}})
+        self.assertEqual("revise_planner", stage_context(self.state)["phase"])
+        self.assertIsNone(stage_context(self.state)["handoff"])
+        self.pointer("core_review", {"document": {"verdict": "approved"}})
+        self.pointer("experiment")
+        self.pointer("experiment_review", {"document": {"verdict": "revise_analyst"}})
+        self.assertEqual("experiment_design", stage_context(self.state)["phase"])
+
+    def test_stale_read_receipt_returns_delegation_to_its_review_phase(self):
+        self.emit()
+        self.pointer(
+            "original_review",
+            {"verdict": "plausible", "artifact": {"review_id": "dsp-review-current"}},
+        )
+        self.pointer("clearance")
+        with patch(
+            "gnu_radio_review.evidence.load_reader",
+            return_value=SimpleNamespace(covered=lambda _: False),
+        ) as load:
+            self.assertEqual("core_selection", stage_context(self.state)["phase"])
+            load.assert_not_called()
+            stage = stage_context(self.state, verify_evidence=True)
+            self.assertEqual("original_review", stage["phase"])
+            self.assertEqual("dsp-reviewer", stage["assignment"]["role"])
 
 
 if __name__ == "__main__":

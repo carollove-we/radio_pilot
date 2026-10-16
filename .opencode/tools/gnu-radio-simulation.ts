@@ -1,12 +1,9 @@
+import { jsonTool } from "../lib/json-schema";
 import path from "node:path";
-import { tool, type ToolContext } from "@opencode-ai/plugin";
+import type { ToolContext } from "@opencode-ai/plugin";
 import { spawnPython } from "../lib/agent-process";
 
-import {
-  stateForSession,
-  stateForTaskID,
-  taskIDPattern,
-} from "../lib/task-state";
+import { stateForSession, stateForTaskID } from "../lib/task-state";
 
 async function invoke(
   action: "run" | "get",
@@ -47,27 +44,20 @@ async function invoke(
   return JSON.stringify(report, null, 2);
 }
 
-export const run = tool({
+export const run = jsonTool("gnu-radio-simulation_run", {
   description:
     "Run a separately compiled, reviewer-cleared GRC Python artifact in an offline, network-isolated file sandbox. Requires a successful persisted compile report; never edit IR/GRC or claim DSP correctness.",
-  args: {
-    task_id: tool.schema
-      .string()
-      .regex(taskIDPattern)
-      .describe(
-        "Planner-supplied parent task ID; never use the child session ID",
-      ),
-  },
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke("run", context, state.taskID, state.stateDir);
   },
 });
 
-export const get = tool({
+export const get = jsonTool("gnu-radio-simulation_get", {
   description:
     "Re-read and verify the current task's persisted simulation report, exact clearance/GRC binding, input hashes, and output hashes.",
-  args: {},
+
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID);
     return invoke("get", context, state.taskID, state.stateDir);

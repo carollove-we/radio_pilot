@@ -9,7 +9,9 @@ import httpx
 from gnu_radio_flowgraph_ir.current import task_state_lock
 from gnu_radio_review.planner_stage import stage_context
 
+from .activity import message_activity
 from .agent_process import stop_tools, task_tools
+from .agents import invocation_messages, public_events, snapshot
 from .errors import WebError
 
 
@@ -37,6 +39,8 @@ class OpenCode:
         self.stopped = set()
         self.stopping = set()
         self.configuration_lock = asyncio.Lock()
+        self._activity_sync = None
+        self._agent_cache = {}
 
     async def request(self, method, path, **kwargs):
         try:
@@ -153,7 +157,7 @@ class OpenCode:
     async def capture(self, session_id, text):
         model = self.require_configuration()
         # noReply runs the existing trusted-task-spec chat hook before any agent execution.
-        await self.request(
+        return await self.request(
             "POST",
             f"/session/{session_id}/message",
             json={
@@ -234,6 +238,128 @@ class OpenCode:
             params={"directory": str(self.settings.root), "limit": 100},
         )
 
+    async def agents(self, task_id, session_id):
+        children, statuses = await asyncio.gather(
+            self.request("GET", f"/session/{session_id}/children"),
+            self.request("GET", "/session/status"),
+        )
+        # The project permits one delegation level. Never fetch an unrelated
+        # session returned by an inconsistent upstream listing.
+        children = [
+            s
+            for s in children
+            if s.get("parentID") == session_id
+            and s.get("directory") == str(self.settings.root)
+        ]
+        children.sort(key=lambda s: s.get("time", {}).get("created", 0), reverse=True)
+
+        async def child_activity(child):
+            sid = child["id"]
+            status = statuses.get(sid, {})
+            stamp = child.get("time", {}).get("updated")
+            cached = self._agent_cache.get(sid)
+            if (
+                cached
+                and status.get("type") not in {"busy", "retry"}
+                and cached[0] == stamp
+            ):
+                return cached[1]
+            messages = await self.request(
+                "GET",
+                f"/session/{sid}/message",
+                params={"directory": str(self.settings.root), "limit": 12},
+            )
+            result = snapshot(child, messages, status, self.settings.runs / task_id)
+            if result["status"] not in {"running", "idle"}:
+                self._agent_cache[sid] = (stamp, result)
+            return result
+
+        return await asyncio.gather(*(child_activity(child) for child in children[:64]))
+
+    async def agent_events(
+        self, task_id, root_session, session_id, *, before=None, since=None, until=None
+    ):
+        child = await self.request("GET", f"/session/{session_id}")
+        if child.get("parentID") != root_session or child.get("directory") != str(
+            self.settings.root
+        ):
+            raise WebError(
+                "AGENT_NOT_FOUND", "Subagent does not belong to this task", 404
+            )
+        page = await self.request(
+            "GET",
+            f"/session/{session_id}/message",
+            params={
+                "directory": str(self.settings.root),
+                "limit": 40,
+                **({"before": before} if before else {}),
+            },
+        )
+        selected = invocation_messages(page, since, until)
+        # Do not page into an earlier invocation of the same child session.
+        earliest = min(
+            (
+                m.get("info", {}).get("time", {}).get("created", float("inf"))
+                for m in page
+            ),
+            default=0,
+        )
+        older = (
+            min(m["info"]["id"] for m in page)
+            if len(page) == 40 and (since is None or earliest > since)
+            else None
+        )
+        return {"events": public_events(selected), "next_before": older}
+
+    async def reconcile_messages(self):
+        """Catch up real conversation times missed while the Web service was down."""
+        for project in self.repository.list():
+            task_id = project["task_id"]
+            pending, visited = [project["session_id"]], set()
+            try:
+                while pending:
+                    session = pending.pop()
+                    if session in visited:
+                        continue
+                    visited.add(session)
+                    before, seen = None, set()
+                    while True:
+                        page = await self.request(
+                            "GET",
+                            f"/session/{session}/message",
+                            params={
+                                "directory": str(self.settings.root),
+                                "limit": 100,
+                                **({"before": before} if before else {}),
+                            },
+                        )
+                        infos = [item.get("info", {}) for item in page]
+                        infos = [i for i in infos if i.get("id") not in seen]
+                        if not infos:
+                            break
+                        records = [
+                            record
+                            for info in infos
+                            if info.get("sessionID") == session
+                            for record in message_activity(info)
+                        ]
+                        self.repository.reconcile_activity(task_id, records)
+                        seen.update(i.get("id") for i in infos)
+                        if len(page) < 100:
+                            break
+                        # Message IDs are time ordered in OpenCode. Do not use the
+                        # API list order (or a session's volatile updated time).
+                        before = min(i["id"] for i in infos)
+                    children = await self.request("GET", f"/session/{session}/children")
+                    pending.extend(
+                        child["id"]
+                        for child in children
+                        if child.get("parentID") == session
+                    )
+            except (WebError, ValueError, KeyError, TypeError):
+                # Deleted or unavailable host sessions leave local evidence intact.
+                continue
+
     async def questions(self, session_id):
         questions = await self.request("GET", "/question")
         return [q for q in questions if q.get("sessionID") == session_id]
@@ -270,6 +396,8 @@ class OpenCode:
         while True:
             try:
                 statuses = await self.request("GET", "/session/status")
+                if self._activity_sync is None or self._activity_sync.done():
+                    self._activity_sync = asyncio.create_task(self.reconcile_messages())
                 for project in self.repository.list():
                     task_id = project["task_id"]
                     running = await self.running_sessions(
@@ -308,6 +436,29 @@ class OpenCode:
                         if not task_id:
                             continue
                         kind = event.get("type", "")
+                        if kind in {
+                            "message.updated",
+                            "session.status",
+                            "session.error",
+                        } or (
+                            kind == "message.part.updated"
+                            and part.get("type") in {"text", "tool"}
+                        ):
+                            self._agent_cache.pop(session, None)
+                            if (
+                                session != self.repository.get(task_id)["session_id"]
+                                or part.get("tool") == "task"
+                            ):
+                                self.events.publish(
+                                    task_id,
+                                    "agent_activity",
+                                    session_id=session,
+                                    delegation=part.get("tool") == "task",
+                                )
+                        if kind == "message.updated":
+                            self.repository.reconcile_activity(
+                                task_id, message_activity(info)
+                            )
                         if (
                             kind == "message.updated"
                             and info.get("role") == "assistant"
@@ -384,4 +535,7 @@ class OpenCode:
                 await asyncio.sleep(3)
 
     async def close(self):
+        if self._activity_sync is not None:
+            self._activity_sync.cancel()
+            await asyncio.gather(self._activity_sync, return_exceptions=True)
         await self.client.aclose()

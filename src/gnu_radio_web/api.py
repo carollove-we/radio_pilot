@@ -2,9 +2,6 @@ import asyncio
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
-
-from gnu_radio_execution import FinalFlowgraphExecutor
 
 from .credentials import Credentials
 from .errors import WebError
@@ -197,6 +194,27 @@ def routes(tasks, runtime, spawn):
     async def messages(task_id: str):
         return await tasks.bridge.messages(tasks.project(task_id)["session_id"])
 
+    @router.get("/tasks/{task_id}/agents")
+    async def agents(task_id: str):
+        return await tasks.bridge.agents(task_id, tasks.project(task_id)["session_id"])
+
+    @router.get("/tasks/{task_id}/agents/{session_id}")
+    async def agent_events(
+        task_id: str,
+        session_id: str,
+        before: str | None = None,
+        since: int | None = None,
+        until: int | None = None,
+    ):
+        return await tasks.bridge.agent_events(
+            task_id,
+            tasks.project(task_id)["session_id"],
+            session_id,
+            before=before,
+            since=since,
+            until=until,
+        )
+
     @router.post("/tasks/{task_id}/messages", status_code=202)
     async def message(task_id: str, request: Message):
         await tasks.message(task_id, request.text)
@@ -224,9 +242,13 @@ def routes(tasks, runtime, spawn):
 
     @router.post("/tasks/{task_id}/questions/{request_id}")
     async def answer(task_id: str, request_id: str, request: QuestionReply):
-        return await tasks.bridge.answer(
+        result = await tasks.bridge.answer(
             tasks.project(task_id)["session_id"], request_id, request.answers
         )
+        tasks.repository.activity(
+            task_id, "question-answered", event_key=f"question:{request_id}"
+        )
+        return result
 
     @router.post("/tasks/{task_id}/execute", status_code=202)
     async def execute(task_id: str, request: Execute):
@@ -281,20 +303,6 @@ def routes(tasks, runtime, spawn):
     async def stop_final(task_id: str):
         tasks.project(task_id)
         return runtime.stop_final(task_id)
-
-    @router.get("/tasks/{task_id}/execution/{run_id}/screenshot")
-    async def execution_screenshot(task_id: str, run_id: str):
-        tasks.project(task_id)
-        report = await asyncio.to_thread(
-            FinalFlowgraphExecutor.read, tasks.artifacts.state(task_id), run_id
-        )
-        if report.get("screenshot") is None:
-            from .errors import WebError
-
-            raise WebError(
-                "SCREENSHOT_MISSING", "This execution has no QtGUI screenshot", 404
-            )
-        return FileResponse(report["screenshot"], media_type="image/png")
 
     @router.websocket("/tasks/{task_id}/events")
     async def events(websocket: WebSocket, task_id: str):

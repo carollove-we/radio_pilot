@@ -9,13 +9,13 @@ from typing import Any
 from gnu_radio_artifact_schema import validate_clearance_artifact
 from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
 
-from .context import ReviewContextBuilder
 from .clearance import ReviewerClearanceRecorder
+from .context import ReviewContextBuilder
+from .evidence import EvidenceReader
 from .recorder import DspReviewRecorder
 from .resolver import ReviewerClearanceResolver
 from .store import ReviewArtifactStore
 from .task_spec import TaskSpecStore
-
 
 DEFAULT_INDEX = Path(".cache/gnu-radio-blocks/index.json")
 DEFAULT_ENVIRONMENT = Path(".cache/gnu-radio-environment/snapshot.json")
@@ -59,6 +59,8 @@ def _parser() -> argparse.ArgumentParser:
     _add_evidence_arguments(submit)
     _add_storage_arguments(submit)
     submit.add_argument("--document", required=True, help="dsp-review/v1 JSON object")
+    submit.add_argument("--reviewer-session")
+    submit.add_argument("--evidence-receipt")
 
     resolve = commands.add_parser(
         "resolve",
@@ -157,7 +159,8 @@ def main(argv: list[str] | None = None) -> int:
         with task_state_lock(args.state_dir):
             return _run(args)
     except (OSError, ValueError, json.JSONDecodeError) as error:
-        json.dump({"error": type(error).__name__, "message": str(error)}, sys.stderr, ensure_ascii=False)
+        json.dump({"error": type(error).__name__, "message": str(error),
+                   **getattr(error, "details", {})}, sys.stderr, ensure_ascii=False)
         sys.stderr.write("\n")
         return 2
 
@@ -202,6 +205,15 @@ def _run(args: argparse.Namespace) -> int:
         context = ReviewContextBuilder().build(
             flowgraph, index, environment, task_spec, active_ir,
         )
+        reader = EvidenceReader(args.state_dir, "original", context, task_spec)
+        proof = None
+        submitted = None
+        if args.command == "submit":
+            submitted = DspReviewRecorder().record(
+                json.loads(args.document), flowgraph, index, environment, task_spec, active_ir,
+            )
+        if args.command == "submit" and json.loads(args.document).get("verdict") == "plausible":
+            proof = reader.approve(args.reviewer_session, args.evidence_receipt)
         store = ReviewArtifactStore(args.output, args.history_dir)
         existing = store.find_for_state(
             context["review_state_id"],
@@ -209,9 +221,12 @@ def _run(args: argparse.Namespace) -> int:
             context["block_snapshot_id"],
             context["environment_snapshot_id"],
         )
+        reaffirmed = (proof is not None and existing is not None and
+                      submitted["artifact"]["review_id"] == existing[0]["artifact"]["review_id"])
         if (existing is not None and existing[0]["verdict"] == "plausible"
-                and context["hardware_review_issues"]):
-            # A review issued before the strict hardware gate is not reusable.
+                and (context["hardware_review_issues"] or
+                     not (reaffirmed or reader.covered(existing[0]["artifact"]["review_id"])))):
+            # Legacy approvals need complete current evidence before reuse.
             existing = None
         if args.command == "context":
             result = {
@@ -252,10 +267,7 @@ def _run(args: argparse.Namespace) -> int:
                 "reused": True,
             }
         else:
-            document = json.loads(args.document)
-            result = DspReviewRecorder().record(
-                document, flowgraph, index, environment, task_spec, active_ir,
-            )
+            result = submitted
             versioned_output = store.save(result)
             clearance_output: str | None = None
             clearance_versioned_output: str | None = None
@@ -278,11 +290,14 @@ def _run(args: argparse.Namespace) -> int:
                 "clearance_versioned_output": clearance_versioned_output,
                 "reused": False,
             }
+        if proof is not None:
+            reader.bind(result["artifact"]["review_id"], proof)
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return 0
     except (OSError, ValueError, json.JSONDecodeError) as error:
-        json.dump({"error": type(error).__name__, "message": str(error)}, sys.stderr, ensure_ascii=False)
+        json.dump({"error": type(error).__name__, "message": str(error),
+                   **getattr(error, "details", {})}, sys.stderr, ensure_ascii=False)
         sys.stderr.write("\n")
         return 2
 

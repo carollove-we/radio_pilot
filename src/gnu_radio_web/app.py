@@ -39,35 +39,40 @@ def create_app(settings=None, bridge_factory=OpenCode):
     async def observe_artifacts():
         signatures = {}
         while True:
-            # Observe only current pointer mtimes. The browser receives pushed state;
-            # neither it nor this observer traverses the cache on every tick.
+            # Stat formal JSON only. mtimes trigger reconciliation; persisted source
+            # IDs and timestamps determine activity, never the observation time.
             for project in repository.list():
-                state = artifacts.state(project["task_id"])
-                paths = [
-                    state / name
-                    for name in (
-                        "active-ir.json",
-                        "task-spec.json",
-                        "dsp-review.json",
-                        "dsp-core.json",
-                        "dsp-core-review.json",
-                        "dsp-experiment.json",
-                        "dsp-experiment-review.json",
-                        "dsp-analysis.json",
+                task_id = project["task_id"]
+                try:
+                    signature = await asyncio.to_thread(
+                        tasks.activity_evidence.signature, task_id
                     )
-                ]
-                signature = tuple(
-                    p.stat().st_mtime_ns if p.exists() else None for p in paths
-                )
-                if signatures.get(project["task_id"]) != signature:
-                    signatures[project["task_id"]] = signature
-                    await tasks.refresh(project["task_id"])
+                    # Pointer changes can invalidate workflow state without adding
+                    # a dated result. Observe them without treating them as activity.
+                    state = artifacts.state(task_id)
+                    signature += tuple(
+                        (name, (state / name).stat().st_mtime_ns)
+                        for name in ("active-ir.json", "task-spec.json")
+                        if (state / name).is_file() and not (state / name).is_symlink()
+                    )
+                    if signatures.get(task_id) != signature:
+                        await asyncio.to_thread(tasks.reconcile_artifacts, task_id)
+                        signatures[task_id] = signature
+                        await tasks.refresh(task_id)
+                except (OSError, ValueError, WebError) as error:
+                    events.publish(task_id, "blocked", error=str(error))
             await asyncio.sleep(3)
 
     @asynccontextmanager
     async def lifespan(app):
         events.loop = asyncio.get_running_loop()
         tasks.discover()
+        for project in repository.list():
+            try:
+                await asyncio.to_thread(tasks.reconcile_artifacts, project["task_id"])
+            except (OSError, ValueError, WebError):
+                # One corrupt project must not prevent other projects from starting.
+                continue
         spawn(bridge.monitor())
         spawn(observe_artifacts())
         yield

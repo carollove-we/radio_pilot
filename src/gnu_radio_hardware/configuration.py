@@ -1,16 +1,13 @@
 """Derive probe requests from the reviewed IR and installed block definitions."""
 
 import ast
-import hashlib
 import math
 import re
 from pathlib import Path
 
 import yaml
 
-
-def fingerprint(serial):
-    return hashlib.sha256(str(serial).encode()).hexdigest()[:12]
+from .capabilities import backend_for
 
 
 def number(value, label, *, integer=False):
@@ -44,8 +41,22 @@ def requests(ir, index, environment):
     blocks = {b["id"]: b for b in index["blocks"]}
     variables = {v["id"]: v["value"] for v in ir["variables"]}
     devices = {d["device_id"]: d for d in environment["devices"]}
-    bound = [devices[b["device_id"]] for b in ir["hardware_binding"]["devices"]]
-    result, errors = [], []
+    bound = [
+        devices[b["device_id"]]
+        for b in ir["hardware_binding"]["devices"]
+        if b["device_id"] in devices
+    ]
+    result, errors = (
+        [],
+        [
+            {
+                "node_id": None,
+                "message": f"bound device missing from scan: {b['device_id']}",
+            }
+            for b in ir["hardware_binding"]["devices"]
+            if b["device_id"] not in devices
+        ],
+    )
     for node in ir["nodes"]:
         block = blocks[node["block_id"]]
         name = node["block_id"]
@@ -105,7 +116,47 @@ def requests(ir, index, environment):
                         return raw
                     raise ValueError(f"unresolved block default: {key}={raw}")
 
-            if name in ("uhd_usrp_source", "uhd_usrp_sink"):
+            backend = backend_for(name)
+            if backend == "alsa":
+                from .audio import output_device
+
+                pcm = output_device(value("device_name", ""))
+                count = number(
+                    value("num_inputs", 1), "audio input count", integer=True
+                )
+                rate = number(value("samp_rate"), "audio sample rate", integer=True)
+                if not 1 <= count <= 32 or rate <= 0:
+                    raise ValueError(
+                        "audio requires 1..32 inputs and a positive integer sample rate"
+                    )
+                candidates = [
+                    d
+                    for d in bound
+                    if d.get("kind") == "audio"
+                    and d.get("driver") == "alsa"
+                    and "output" in d.get("capabilities", [])
+                    and d.get("address") == pcm.replace("plughw:", "hw:", 1)
+                ]
+                if len(candidates) != 1:
+                    raise ValueError(
+                        f"audio PCM {pcm!r} must identify one scanned, IR-bound playback device"
+                    )
+                result.append(
+                    {
+                        "node_id": node["id"],
+                        "block_id": name,
+                        "backend": backend,
+                        "driver": "alsa",
+                        "device_id": candidates[0]["device_id"],
+                        "pcm": pcm,
+                        "direction": "playback",
+                        "channels": list(range(count)),
+                        "sample_rate_hz": rate,
+                        "frequencies_hz": [],
+                    }
+                )
+                continue
+            if backend == "uhd":
                 backend, driver = "uhd", "uhd"
                 # Range queries cannot validate alternate clocks/subdevice mappings
                 # without changing hardware settings; fail closed for this version.
@@ -127,10 +178,14 @@ def requests(ir, index, environment):
                     raise ValueError("stream channel count differs from nchan")
                 rate = value("samp_rate")
                 frequencies = [value(f"center_freq{i}") for i in range(count)]
-            elif name.startswith("soapy_") and name.endswith(("_source", "_sink")):
+            elif backend == "soapy":
                 backend = "soapy"
                 if name in ("soapy_custom_source", "soapy_custom_sink"):
                     driver = value("driver")
+                elif name in ("soapy_source", "soapy_sink"):
+                    driver = value("devname")
+                    if driver == "custom":
+                        driver = selectors(value("dev")).get("driver")
                 else:
                     template = yaml.safe_load(Path(block["source"]).read_text())[
                         "templates"
@@ -146,6 +201,17 @@ def requests(ir, index, environment):
                 if not driver or not re.fullmatch(r"[A-Za-z0-9_]+", driver):
                     raise ValueError("Soapy driver must be an installed plugin name")
                 address = selectors(value("dev_args"))
+                if (
+                    name in ("soapy_source", "soapy_sink")
+                    and value("devname") == "custom"
+                ):
+                    custom = selectors(value("dev"))
+                    if any(
+                        key in address and address[key] != item
+                        for key, item in custom.items()
+                    ):
+                        raise ValueError("conflicting custom Soapy device selectors")
+                    address = {**custom, **address}
                 if address.get("driver", driver) != driver:
                     raise ValueError("device arguments override the block driver")
                 address["driver"] = driver
@@ -189,12 +255,12 @@ def requests(ir, index, environment):
                 )
             candidates = [
                 d
-                for d in bound
+                for d in devices.values()
                 if d.get("kind") == "sdr"
                 and d.get("driver") == driver
-                and d.get("serial_fingerprint") == fingerprint(serial)
+                and d.get("serial") == serial
             ]
-            if len(candidates) != 1:
+            if len(candidates) != 1 or candidates[0] not in bound:
                 raise ValueError(
                     "serial and driver do not identify exactly one scanned, IR-bound device"
                 )
@@ -205,7 +271,7 @@ def requests(ir, index, environment):
                     "backend": backend,
                     "driver": driver,
                     "device_id": candidates[0]["device_id"],
-                    "serial_fingerprint": fingerprint(serial),
+                    "serial": serial,
                     "selectors": address,
                     "direction": "rx" if name.endswith("_source") else "tx",
                     "channels": channels,

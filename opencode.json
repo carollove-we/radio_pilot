@@ -5,7 +5,8 @@
   "share": "disabled",
   "permission": {
     "*": "deny",
-    "question": "allow"
+    "question": "allow",
+    "invalid": "allow"
   },
   "enabled_providers": []
 }

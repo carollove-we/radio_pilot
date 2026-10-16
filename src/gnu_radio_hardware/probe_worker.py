@@ -11,8 +11,6 @@ from pathlib import Path
 
 from gnu_radio_flowgraph_ir.current import write_pointer
 
-from .configuration import fingerprint
-
 CHECKS = (
     "driver_installed",
     "device_accessible",
@@ -86,7 +84,7 @@ def gr_soapy_probe(r, mark):
         enumeration.returncode
         or len(found) != 1
         or found[0].get("driver") != r["driver"]
-        or found[0].get("serial_fingerprint") != r["serial_fingerprint"]
+        or found[0].get("serial") != r["serial"]
     ):
         raise ValueError("Soapy enumeration did not resolve one matching driver/serial")
     if r["channels"] != list(range(len(r["channels"]))):
@@ -99,7 +97,7 @@ def gr_soapy_probe(r, mark):
         "device_accessible",
         True,
         {
-            "serial_fingerprint": r["serial_fingerprint"],
+            "serial": r["serial"],
             "driver": r["driver"],
             "identity_source": "exact SoapySDRUtil enumeration + constructor selectors",
         },
@@ -169,6 +167,12 @@ def probe(request):
     r = request["device"]
     device = None
     try:
+        if r["backend"] == "alsa":
+            from .audio import output_device, query
+
+            output_device(r["pcm"])
+            query(r, mark)
+            return checks
         if r["backend"] == "uhd":
             from gnuradio import uhd
 
@@ -185,9 +189,9 @@ def probe(request):
                 ),
             )
             info = [dict(device.get_usrp_info(i)) for i in range(len(r["channels"]))]
-            identities = [fingerprint(i.get("mboard_serial", "")) for i in info]
-            identity_ok = all(i == r["serial_fingerprint"] for i in identities)
-            mark("device_accessible", identity_ok, {"serial_fingerprints": identities})
+            identities = [i.get("mboard_serial") for i in info]
+            identity_ok = all(i == r["serial"] for i in identities)
+            mark("device_accessible", identity_ok, {"serials": identities})
             mark(
                 "permissions_valid",
                 identity_ok,
@@ -218,11 +222,7 @@ def probe(request):
             else:
                 mark("driver_installed", True, "SoapySDR and gnuradio.soapy imported")
                 found = list(soapy.Device.enumerate(r["selectors"]))
-                if (
-                    len(found) != 1
-                    or fingerprint(dict(found[0]).get("serial", ""))
-                    != r["serial_fingerprint"]
-                ):
+                if len(found) != 1 or dict(found[0]).get("serial") != r["serial"]:
                     raise ValueError(
                         "device enumeration did not resolve one matching serial"
                     )
@@ -233,7 +233,7 @@ def probe(request):
                     identity_ok,
                     {
                         "driver": device.getDriverKey(),
-                        "serial_fingerprint": r["serial_fingerprint"],
+                        "serial": r["serial"],
                     },
                 )
                 mark(

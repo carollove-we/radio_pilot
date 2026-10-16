@@ -1,5 +1,7 @@
 # GNU Radio Open Agent WebUI
 
+Agent 页面在 Planner 每次委派的位置展示可展开的子 Agent 动态，包含公开消息、工具执行和错误；运行时顶部跟随显示当前角色和动作。工具契约与阶段交接的实现、Audio Sink 预检范围，以及动态端口和函数嵌入的后续方案见 [本轮改进说明](2026-10-15-contracts-handoffs-progress.md)。
+
 ## 启动与 uv 环境
 
 Python 依赖以 `pyproject.toml` 和 `uv.lock` 为准；项目使用 uv 管理的 `.venv`。
@@ -61,7 +63,7 @@ URL、提供商和模型写入项目 `opencode.json`，密钥写入 OpenCode 本
 | `Canvas.tsx`、`mapping.ts` | IR 节点 / 连接映射；使用真实 React Flow Handle |
 | `Palette.tsx`、`Bindings.tsx`、`Properties.tsx`、`Variables.tsx` | Registry 驱动的 typed binding / 变量编辑 |
 | `Chat.tsx`、`ArtifactViewer.tsx`、`Status.tsx` | OpenCode 交互、只读产物、门禁和仿真状态 |
-| `ApiSettings.tsx`、`Execution.tsx` | 本机密钥配置、完整交付流图执行与 QtGUI 截图 |
+| `ApiSettings.tsx`、`Execution.tsx` | 本机密钥配置、完整交付流图执行与停止 |
 | `api.ts`、`store.ts` | TanStack Query + WebSocket、Zustand 显示状态 |
 | `src/gnu_radio_web/api.py`、`models.py` | FastAPI 路由、严格的 Pydantic 请求协议 |
 | `tasks.py` | 任务发现、状态投影、现有证据链验证 |
@@ -72,6 +74,7 @@ URL、提供商和模型写入项目 `opencode.json`，密钥写入 OpenCode 本
 | `credentials.py`、`src/gnu_radio_execution/` | OpenCode auth 存储适配、完整流图执行器与 Qt worker |
 | `events.py` | 有界 WebSocket 队列，线程安全事件派发 |
 | `repository.py` | SQLite 元数据、布局、工作区状态、运行索引 |
+| `activity.py` | 正式历史产物 / 消息的活动时间提取、身份校验和去重依据 |
 | `app.py`、`main.py` | 生命周期、静态资源与本机启动入口 |
 
 所有 OpenCode Python 工具和可信 TaskSpec 插件改为执行 `.venv/bin/python`；
@@ -80,6 +83,32 @@ URL、提供商和模型写入项目 `opencode.json`，密钥写入 OpenCode 本
 
 浏览器不知道 `.cache` 目录布局，只使用 API 返回的逻辑 artifact path。
 SQLite 不存放第二套权威 IR / 审批 / 仿真结论。它们仍由原有文件产物定义。
+
+## 任务修改时间
+
+Dashboard 的 Last modified 读取 SQLite `projects.updated_at`，服务端以 UTC 存储，
+浏览器按本地时区展示。该字段表示最后一次有记录的任务活动：创建任务、修改标题 / 归档、
+发送消息 / 回答问题、继续 / 停止 Agent、语义图修改，以及新的审查、分析、编译、运行、
+硬件预检 / 审批结果。OpenCode 主会话和子会话的新消息及其完成时间也会纳入。
+失败或 blocked 的真实执行尝试同样属于活动。
+
+状态读取、`Tasks.refresh()`、服务启动、WebSocket 重连、心跳和画布布局保存不会写当前时间。
+标题 / 归档的同值 PATCH 和没有改变 IR 的图操作也不会推进时间。
+`project_updated` 推送使前端任务列表缓存失效；推送事件自身的 `time` 只是通知发送时间，
+不会用来代替修改时间。
+
+`project_activity(task_id, event_key, occurred_at)` 持久保存事件身份和原始时间。
+相同产物 ID、消息 ID / 阶段或 question request ID 重复处理时不增加活动。
+观察器只对正式 JSON 和当前指针做文件状态检查；mtime 用于发现变化，不作为活动时间。
+正式产物用其 `recorded_at`，硬件审批用 `approved_at`；后台断开期间的结果在恢复后按原时间补入。
+消息历史在启动 / 重连时分页读取并包含子会话，避免前端最近 100 条消息的限制影响恢复。
+
+旧版曾在重启时批量覆盖时间。升级后的首次启动按正式历史产物、`run_history.created_at`
+和可访问的 OpenCode 消息回填，并在 `activity_baselines` 中记录迁移已完成。
+没有可信来源时 API 返回空字符串，页面显示 Unknown。曾被覆盖而且没有审计记录的旧改名 / 归档
+时间无法准确还原；回填恢复的是可证明的最新活动。后续真实编辑会正常登记新时间。
+迁移只改 Web 元数据，不重写任何正式产物。升级前可用 SQLite backup 保留原数据库；
+本次实际迁移备份位于 `.cache/gnu-radio-web/backups/metadata-before-activity-v1-20261013T071008Z.sqlite3`。
 
 ## API
 
@@ -107,7 +136,6 @@ SQLite 不存放第二套权威 IR / 审批 / 仿真结论。它们仍由原有�
 | GET / PUT | `/settings/api-key` | 兼容旧版密钥接口；仅对已配置服务商保存密钥 |
 | GET / POST | `/tasks/{task_id}/execution` | 最近完整流图报告 / 启动当前精确交付；需 IR、experiment、review ID |
 | POST | `/tasks/{task_id}/execution/stop` | 请求终止本任务的完整流图进程组 |
-| GET | `/tasks/{task_id}/execution/{run_id}/screenshot` | 核对报告与截图哈希后的 QtGUI PNG |
 | WS | `/tasks/{task_id}/events` | 有界事件推送、断线重连、heartbeat |
 
 没有任意 IR PUT、任意审批写入、强制放行、硬件忽略、任意 Python 执行或浏览器提供的
@@ -190,6 +218,36 @@ clearance。核心 / 实验审批和读取运行报告也检查相应前置产�
 Planner / Reviewer / Analyst 继续使用既有 Agent 权限与工具交接正式产物；后端没有
 实现第二套 Agent，也没有 Agent 自然语言转审批的逻辑。
 OpenCode SSE 事件映射回主任务，包括其 Reviewer / Analyst 子会话。
+
+Agent 上下文工具现在默认返回小索引：原始及最新用户消息 ID、由程序生成的澄清引用、
+产物身份和当前审查覆盖。`gnu-radio-context_read` 用同一协议读取 TaskSpec、原图、
+DSP core 或实验资料；TaskSpec 不依赖 IR。正文每页同时限制字节数和行数，调用者
+带上 `context_id` 和 `next_cursor` 续读，最后一页返回 `evidence_receipt`。大量引用
+也保存在分页正文的 `references` 中。引用错误会指出当前 TaskSpec、首尾消息 ID
+及恢复工具，Agent 应读取当前资料再修正，不应猜 ID 或原样重试。
+
+原图 `plausible`、core / experiment `approved` 必须提供实际 Reviewer 子会话读完
+当前版本后取得的凭据。会话和角色取自 OpenCode ToolContext，不能由模型参数冒充；
+另一会话、另一审查层、旧版本或已知截断的源码均不能放行。审批覆盖作为独立旁证
+保存在任务的 `review-evidence` 目录，不改写历史审查。继续生成、编译、仿真或交付时
+仍检查当前三层覆盖，旧审批缺少旁证时需要补审；历史报告继续可读。
+
+正文采用规范化内容散列，审批本身与环境扫描时间不参与证据身份。分页缓存只在
+当前输入不变时复用，避免每一页重新生成 IQ 校验数据；批准前重新核对完整资料、
+不可变历史和实际夹具。凭据证明资料已取回，无法证明模型理解正确，Reviewer 仍须
+独立解释测量源码、预测依据及引用的实际证据。
+
+交付和报告校验在每次操作内共享 `ValidationContext`：只复用已成功校验的结果，
+依赖文件的身份、大小、mtime、ctime 或模式改变后重新检查。预检、审批及启动复检
+分别建立上下文，不跨这些边界复用文件校验；设备探针与审批有效期检查仍保留。
+
+确定性夹具创建时把预期哈希写入任务的 `fixture-digests`，键绑定完整参数、生成器
+实现和数值运行环境，后续 CLI 进程可以复用。缓存缺失或损坏时重算；实际输入文件
+仍计算哈希并核对当前实验、审批和不可变历史，缓存本身不授予执行权限。
+
+任务状态查询读取当前版本的报告及其身份关联，显示已经记录的实验与交付结果。
+它不合成 IQ、不运行测量、不重建 GRC，也不实时扫描产物字节完整性。生成、审批和
+执行入口仍完成完整校验，因此页面上的历史通过状态不代替执行前的检查。
 后端低频观察当前指针的 mtime 补充 CLI 外部更新，不扫描整棵缓存；前端无周期轮询。
 服务重连时从 OpenCode `/session/status` 恢复忙碌状态；每次消息、继续或执行请求还会
 查询唯一 Runtime，避免 Web 重启后重复启动同一主会话。
@@ -241,8 +299,11 @@ GRC / Python 和所有 trust-critical JSON 默认只读。
 `Execution` 执行最终交付的原流图，和 DSP 核心仿真分别记录。运行前要求当前
 独立审批、冻结预测全部通过、Analyst `release`、delivery 与编译哈希相符；旧 ID
 或输入缺失会拒绝。当前执行器支持本机离线文件和 QtGUI 场景，拒绝硬件流图。
-WAV 运行到 EOF；QtGUI 运行指定观察时间后保存原窗口截图并停止。使用 uv 的
-Python 直接在主机运行，支持停止、超时、输出测量、输入与产物哈希核对。
+Execute 不接受执行时长／超时覆盖；离线与硬件执行共用 worker，GUI 只增加 Qt 事件循环。
+文件流图自然运行到 EOF；连续流运行到用户点击 Stop，Qt 窗口运行到用户关闭或 Stop。
+不设置默认执行期限，不自动截图。硬件仍要求预检和一次性显式批准，审批仅限定启动有效期，
+不限定已经启动后的运行时间。预检探针、编译和可重复的 DSP 验证测试仍有超时。
+使用 uv 的 Python 直接在主机运行；Stop 先发 SIGTERM 等待清理，3 秒后仍未退出才强制终止。
 运行日志在 `executions/<run-id>/`，最近报告为 `execution.json`；已通过的
 DSP Simulation 状态不会因为完整流图运行而改成 running。
 

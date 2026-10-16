@@ -15,7 +15,7 @@
 ## 确定性检查
 
 - Driver installed：运行进程使用的驱动及控制查询绑定可以导入。
-- Device accessible：用 IR 中明确的驱动、序列号打开设备，核对扫描绑定中的身份指纹。
+- Device accessible：用 IR 中明确的驱动、序列号打开设备，直接核对扫描绑定中的 serial。
 - Frequency supported：对每个 RX/TX 通道查询频率范围，检查所请求值。
 - Sample rate supported：查询通道的采样率范围，检查离散步长与范围间隙；不自动替换成附近值。
 - Channel supported：检查所请求物理通道；UHD 会按实际 stream channel 映射打开并读取信息。
@@ -26,17 +26,21 @@
 
 ## 支持范围与配置
 
-当前有 UHD USRP source/sink，以及 Soapy source/sink 两类适配器。Soapy 的具体插件从安装的 GRC 模板或 custom 块的 `driver` 参数取得，不为每种型号写一份 runner。需要系统提供 `gnuradio.uhd` 或 `gnuradio.soapy`；Soapy 预检优先使用 `.venv` 可导入的 `SoapySDR` 控制绑定；没有这个 Python 包时，使用 `SoapySDRUtil` 精确枚举身份及 gr-soapy 查询能力，构造时使用空设置参数，并不调用 start。具体设备插件仍必须已安装。某些本机 gr-soapy Python 版本不暴露硬件身份 getter，此时身份依据是精确枚举、批准的选择参数和启动前复检，报告明确记录这个依据。本次没有安装系统驱动。
+当前支持 UHD USRP source/sink、Soapy source/sink，以及 Linux ALSA audio_sink 适配器。Soapy 的具体插件从安装的 GRC 模板或 custom 块的 `driver` 参数取得，不为每种型号写一份 runner。需要系统提供 `gnuradio.uhd` 或 `gnuradio.soapy`；Soapy 预检优先使用 `.venv` 可导入的 `SoapySDR` 控制绑定；没有这个 Python 包时，使用 `SoapySDRUtil` 精确枚举身份及 gr-soapy 查询能力，构造时使用空设置参数，并不调用 start。具体设备插件仍必须已安装。某些本机 gr-soapy Python 版本不暴露硬件身份 getter，此时身份依据是精确枚举、批准的选择参数和启动前复检，报告明确记录这个依据。本次没有安装系统驱动。
 
-UHD `dev_addr`/`dev_args`、Soapy `dev_args` 必须明确包含 `serial=...`，其指纹、驱动必须匹配 IR 绑定的扫描设备；禁止默认选择“第一个设备”。频率、采样率和通道配置从获审查 IR 与安装块默认值解析，不执行任意参数表达式。合法目录枚举（包括空枚举）可解析；UHD `fc32` 与 `complex` 等端口按本机 GRC 的别名和 item width 比对。
+扫描结果直接返回原始 `serial`，不再提供序列号指纹。UHD `dev_addr`/`dev_args`、Soapy `dev_args` 必须明确包含 `serial=...`，其 serial、驱动必须唯一匹配 IR 绑定的扫描设备；Planner 使用扫描值，无需让用户重复填写。重复 serial 不会被扫描器合并，也不能默认选择“第一个设备”。预检、运行前核对与跨任务设备锁统一使用 driver + serial。历史报告不改写；旧指纹快照需要重新扫描并修订 IR、重新审查和预检批准后才能执行。频率、采样率和通道配置从获审查 IR 与安装块默认值解析，不执行任意参数表达式。合法目录枚举（包括空枚举）可解析；UHD `fc32` 与 `complex` 等端口按本机 GRC 的别名和 item width 比对。
 
-UHD 当前支持单主板、默认时钟与默认 subdevice 映射。预检仅接受设备身份选择参数（UHD：serial/addr/type/name；Soapy：serial/driver/label/addr），会阻止可能在驱动打开时更改硬件状态的额外设备参数。修改 master clock/subdevice、多主板及没有适配器的 audio/IIO/Osmocom 硬件图会被阻止，需要增加可以验证对应配置的适配器后才能运行。预检证明驱动声称支持请求值，不能证明 USB/网络持续吞吐、实际信号质量或 DSP 预测。运行前、设备对象完成配置后，runner 再读取实际频率与采样率；若驱动自动调整请求值，数据流不会启动。
+UHD 当前支持单主板、默认时钟与默认 subdevice 映射。预检仅接受设备身份选择参数（UHD：serial/addr/type/name；Soapy：serial/driver/label/addr），会阻止可能在驱动打开时更改硬件状态的额外设备参数。修改 master clock/subdevice、多主板及没有适配器的其他 audio/IIO/Osmocom 硬件图会被阻止，需要增加可以验证对应配置的适配器后才能运行。预检证明驱动声称支持请求值，不能证明 USB/网络持续吞吐、实际信号质量或 DSP 预测。运行前、设备对象完成配置后，runner 再读取实际频率与采样率；若驱动自动调整请求值，数据流不会启动。
 
 ## 批准与运行一致性
 
+补充：现在支持 Linux ALSA `audio_sink`；空 `device_name` 按 GNU Radio 的默认输出配置解析，扫描包含 `default` 等逻辑 PCM。音频按 PCM 地址绑定，无需 SDR serial；预检只打开能力句柄并查询联合采样率/声道限制，频率项标为不适用，不播放声音。音频输出共用播放锁以避免默认路由与物理设备别名冲突；仍需显式批准。环境扫描与原始审查上下文向 Agent 提供当前预检能力和配置诊断，详情见 [改进说明](2026-10-15-contracts-handoffs-progress.md)。
+
 每次批准绑定当前 IR/epoch、TaskSpec、审查产物、交付 Python/GRC 哈希、输入哈希、块定义、环境快照、设备及通道配置、Python/用户/显示环境、runner 版本和运行时限。预检和批准有效期为五分钟；修改 IR、任务信息、输入或运行时限后必须重新预检批准。新的预检会撤销旧批准，历史证据保留。
 
-批准是一次性的：运行器取得设备锁后、复检之前就原子记录消费。复检失败、启动失败或停止后再次执行也需要新的明确批准。不同任务不能通过本应用同时操作同一设备。进程组支持 Stop、超时 SIGTERM，三秒后仍未退出则 SIGKILL。代码快照校验后才在 worker 中执行；结束时调用 stop/wait，报告清理是否完成。强制终止的驱动可能无法留下完整生命周期记录，报告保留 timed_out 和进程退出信息，不推断清理成功。
+交付校验复用确定性夹具生成的预期哈希，以及按 IR 内容、GRC 可执行语义、安装模板和 emitter 实现绑定的成功校验结果。缓存仅存在于进程内且有大小上限；真实夹具文件、GRC、编译 Python、日志和模板字节仍重新核对，文件修改不能靠缓存继续执行。审批时既在校验前检查过期，也在校验结束后检查，避免耗时校验产生已经过期的批准。这些优化不延长五分钟有效期，也不省略启动前的设备复检。
+
+批准是一次性的：运行器取得设备锁后、复检之前就原子记录消费。复检失败、启动失败或停止后再次执行也需要新的明确批准。不同任务不能通过本应用同时操作同一设备。进程组支持 Stop，SIGTERM 后三秒仍未退出则 SIGKILL；最终运行不设默认期限。代码快照校验后才在 worker 中执行；结束时调用 stop/wait，报告清理是否完成。强制终止的驱动可能无法留下完整生命周期记录，报告保留停止原因和进程退出信息，不推断清理成功。
 
 这是本机单用户 UI/CLI 的批准边界，不是多租户鉴权系统。批准记录中的有效 UID 标识本机进程，不构成远程身份认证。
 
@@ -51,7 +55,7 @@ UHD 当前支持单主板、默认时钟与默认 subdevice 映射。预检仅�
 | 启动 | `POST /api/tasks/{id}/hardware/execution` |
 | 停止 | `POST /api/tasks/{id}/hardware/execution/stop` |
 
-共用请求字段为 `base_ir_id`、`experiment_id`、`review_id`、`duration_seconds`（1–300）、`timeout_seconds`（不小于 duration+3，最大600）。批准请求另含 `preflight_id`、`confirmed:true`，TX 另需 `transmit_confirmed:true`；启动请求另含 `preflight_id`、`approval_id`。后台重复验证全部门禁，不能绕过前端按钮检查。原来的 `/execution` 与 `gra-execute` 始终拒绝硬件。
+共用请求字段仅为 `base_ir_id`、`experiment_id`、`review_id`，时长和超时参数已移除。预检绑定 `termination=completion_or_user_stop`；流图自然结束、用户关闭窗口或 Stop 时停止，不自动截图。批准请求另含 `preflight_id`、`confirmed:true`，TX 另需 `transmit_confirmed:true`；启动请求另含 `preflight_id`、`approval_id`。后台重复验证全部门禁，不能绕过前端按钮检查。原来的 `/execution` 与 `gra-execute` 始终拒绝硬件。
 
 CLI 安装在 uv 管理的 `.venv`，运行 `uv run --locked gra-hardware --help` 查看通用参数。先提供 `--state-dir`、`--task-id`、`--expected-ir-id`、`--expected-experiment-id`、`--expected-review-id` 等通用参数，再选择独立子命令：
 
@@ -70,7 +74,7 @@ hardware-approval.json                      最近批准
 hardware-approvals/<ID>.json                不可变批准
 hardware-approvals/<ID>.consumed.json        消费记录
 hardware-runtime.json                       最近运行报告
-hardware-runs/<ID>/                         代码快照、日志、生命周期、报告、可选 Qt 截图
+hardware-runs/<ID>/                         代码快照、日志、生命周期、报告
 ```
 
 报告包括各通道实际频率与采样率、退出码、停止/超时、设备驱动诊断行、输出文件字节数/哈希及 stop/wait 状态。全部探针和运行证据带哈希；读取时验证历史报告及证据一致性。`executed` 表示进程及生命周期正常完成，不代表射频指标通过。短字符式 UHD U/O 提示保留在原日志中；诊断行提取仅识别明确的 underflow/overflow 等文本，不是完整丢样计数器。

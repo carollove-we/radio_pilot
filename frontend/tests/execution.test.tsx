@@ -42,14 +42,13 @@ function show(value: State) {
 it("executes only the current delivered identities", async () => {
   vi.mocked(api).mockResolvedValue({ running: false, report: null });
   show(state);
+  expect(screen.queryByRole("spinbutton")).toBeNull();
   fireEvent.click(screen.getByText("Run final flowgraph"));
   await waitFor(() =>
     expect(api).toHaveBeenCalledWith("/tasks/task-test/execution", "POST", {
       base_ir_id: "ir-current",
       experiment_id: "experiment-current",
       review_id: "review-current",
-      timeout_seconds: 30,
-      gui_duration_seconds: 10,
     }),
   );
 });
@@ -60,7 +59,7 @@ it("requires a persisted Analyst release after delivery", () => {
     (screen.getByText("Run final flowgraph") as HTMLButtonElement).disabled,
   ).toBe(true);
 });
-it("loads the verified QtGUI screenshot through the API route", async () => {
+it("does not display or request screenshots from historical reports", async () => {
   vi.mocked(api).mockResolvedValue({
     running: false,
     report: {
@@ -77,10 +76,9 @@ it("loads the verified QtGUI screenshot through the API route", async () => {
     },
   });
   show(state);
-  const image = await screen.findByAltText("Rendered QtGUI frequency spectrum");
-  expect(image.getAttribute("src")).toBe(
-    "/api/tasks/task-test/execution/execution-current/screenshot",
-  );
+  await screen.findByText(/Exit 0/);
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(api).toHaveBeenCalledTimes(1);
 });
 it("does not offer final Stop while only a DSP simulation is running", async () => {
   vi.mocked(api).mockResolvedValue({ running: false, report: null });

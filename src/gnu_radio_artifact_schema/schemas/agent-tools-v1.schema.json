@@ -1,0 +1,410 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "task_id": {
+      "type": "string",
+      "pattern": "^task-[a-f0-9]{16}$"
+    },
+    "receipt": {
+      "type": "string",
+      "description": "Final read receipt from this independent Reviewer session"
+    },
+    "empty": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "task": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-compile_run": {
+      "$ref": "#/$defs/task"
+    },
+    "gnu-radio-compile_get": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-simulation_run": {
+      "$ref": "#/$defs/task"
+    },
+    "gnu-radio-simulation_get": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-grc_generate": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-environment_scan": {
+      "type": "object",
+      "properties": {
+        "timeout_seconds": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 30
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "gnu-radio-blocks_search": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "module": {
+          "type": "string"
+        },
+        "input_type": {
+          "type": "string"
+        },
+        "output_type": {
+          "type": "string"
+        },
+        "concept": {
+          "type": "string"
+        },
+        "domain": {
+          "enum": [
+            "stream",
+            "message"
+          ]
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-blocks_describe": {
+      "type": "object",
+      "properties": {
+        "block_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "block_id"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-context_read": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "scope": {
+          "enum": [
+            "task",
+            "original",
+            "core",
+            "experiment"
+          ],
+          "description": "For an initial lookup without context_id. With a host context_id omit scope; its bound scope is selected deterministically."
+        },
+        "context_id": {
+          "type": "string",
+          "description": "Immutable stage evidence version; required when reading an artifact or resuming a chunk."
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "artifact_id": {
+          "type": "string",
+          "pattern": "^evidence-[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "context_id"
+          ]
+        },
+        {
+          "required": [
+            "scope"
+          ]
+        }
+      ]
+    },
+    "gnu-radio-flowgraph-ir_emit": {
+      "type": "object",
+      "properties": {
+        "document": {
+          "$ref": "flowgraph-ir-v1.schema.json"
+        }
+      },
+      "required": [
+        "document"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-dsp-review_submit": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "document": {
+          "$ref": "dsp-review-v1.schema.json"
+        },
+        "evidence_receipt": {
+          "$ref": "#/$defs/receipt"
+        }
+      },
+      "required": [
+        "task_id",
+        "document"
+      ],
+      "additionalProperties": false,
+      "x-agent": "dsp-reviewer"
+    },
+    "gnu-radio-dsp-experiment_core_submit": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "document": {
+          "$ref": "dsp-core-selection-v1.schema.json"
+        }
+      },
+      "required": [
+        "task_id",
+        "document"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-dsp-experiment_core_review": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "document": {
+          "$ref": "dsp-core-review-v1.schema.json"
+        },
+        "evidence_receipt": {
+          "$ref": "#/$defs/receipt"
+        }
+      },
+      "required": [
+        "task_id",
+        "document"
+      ],
+      "additionalProperties": false,
+      "x-agent": "dsp-reviewer"
+    },
+    "gnu-radio-dsp-experiment_submit": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "document": {
+          "$ref": "dsp-experiment-submission-v1.schema.json"
+        }
+      },
+      "required": [
+        "task_id",
+        "document"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-dsp-experiment_review": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "document": {
+          "$ref": "dsp-experiment-review-v1.schema.json"
+        },
+        "evidence_receipt": {
+          "$ref": "#/$defs/receipt"
+        }
+      },
+      "required": [
+        "task_id",
+        "document"
+      ],
+      "additionalProperties": false,
+      "x-agent": "dsp-reviewer"
+    },
+    "gnu-radio-dsp-experiment_report": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "document": {
+          "$ref": "dsp-analysis-v1.schema.json"
+        }
+      },
+      "required": [
+        "task_id",
+        "document"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-dsp-review_context": {
+      "$ref": "#/$defs/task"
+    },
+    "gnu-radio-dsp-review_status": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-dsp-review_get": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-dsp-review_resolve": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-dsp-experiment_context": {
+      "$ref": "#/$defs/task"
+    },
+    "gnu-radio-dsp-experiment_core_context": {
+      "$ref": "#/$defs/task"
+    },
+    "gnu-radio-dsp-experiment_status": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-dsp-experiment_core_status": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-dsp-experiment_compile_get": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-dsp-experiment_run_get": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-dsp-experiment_analysis_get": {
+      "$ref": "#/$defs/empty"
+    },
+    "gnu-radio-dsp-experiment_generate": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "expected_ir_id": {
+          "type": "string",
+          "pattern": "^flowgraph-ir-[a-f0-9]{16}$"
+        },
+        "expected_experiment_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-[a-f0-9]{16}$"
+        },
+        "expected_review_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-review-[a-f0-9]{16}$"
+        }
+      },
+      "required": [
+        "task_id",
+        "expected_ir_id",
+        "expected_experiment_id",
+        "expected_review_id"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-dsp-experiment_compile": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "expected_ir_id": {
+          "type": "string",
+          "pattern": "^flowgraph-ir-[a-f0-9]{16}$"
+        },
+        "expected_experiment_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-[a-f0-9]{16}$"
+        },
+        "expected_review_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-review-[a-f0-9]{16}$"
+        }
+      },
+      "required": [
+        "task_id",
+        "expected_ir_id",
+        "expected_experiment_id",
+        "expected_review_id"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-dsp-experiment_run": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "expected_ir_id": {
+          "type": "string",
+          "pattern": "^flowgraph-ir-[a-f0-9]{16}$"
+        },
+        "expected_experiment_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-[a-f0-9]{16}$"
+        },
+        "expected_review_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-review-[a-f0-9]{16}$"
+        }
+      },
+      "required": [
+        "task_id",
+        "expected_ir_id",
+        "expected_experiment_id",
+        "expected_review_id"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-dsp-experiment_finalize": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "expected_ir_id": {
+          "type": "string",
+          "pattern": "^flowgraph-ir-[a-f0-9]{16}$"
+        },
+        "expected_experiment_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-[a-f0-9]{16}$"
+        },
+        "expected_review_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-review-[a-f0-9]{16}$"
+        }
+      },
+      "required": [
+        "task_id",
+        "expected_ir_id",
+        "expected_experiment_id",
+        "expected_review_id"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from gnu_radio_flowgraph_ir.current import CURRENT_POINTERS, task_state_lock
-
+from gnu_radio_validation import file_digest, read_json
 
 TASK_SPEC_VERSION = "task-spec/v2"
 LEGACY_TASK_SPEC_VERSION = "task-spec/v1"
@@ -141,7 +141,7 @@ class TaskSpecStore:
         current = state_dir / "task-spec.json"
         if current.is_symlink():
             raise ValueError("current TaskSpec pointer must not be a symlink")
-        spec = json.loads(current.read_text(encoding="utf-8"))
+        spec = read_json(current)
         if not isinstance(spec, dict) or spec.get("schema_version") not in {
             TASK_SPEC_VERSION, LEGACY_TASK_SPEC_VERSION,
         }:
@@ -177,7 +177,7 @@ class TaskSpecStore:
         history = state_dir / "task-specs" / f"{spec['task_spec_id']}.json"
         if history.is_symlink():
             raise ValueError("TaskSpec history must not be a symlink")
-        if not history.exists() or history.read_bytes() != current.read_bytes():
+        if not history.exists() or file_digest(history) != file_digest(current):
             raise ValueError("current TaskSpec does not match immutable history")
         return spec
 

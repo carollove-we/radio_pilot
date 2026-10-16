@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import copy
+import math
 import re
 from typing import Any
 
@@ -18,12 +20,15 @@ class FlowgraphReferenceValidator:
         document: dict[str, Any],
         block_index: dict[str, Any],
         environment: dict[str, Any],
+        *, resolved_ports: dict | None = None,
     ) -> list[str]:
         validate_flowgraph_draft(document)
         self._check_snapshot_identity(document, block_index, environment)
 
         assets = self._unique_by_id(document["assets"], "asset")
         variables = self._unique_by_id(document["variables"], "variable")
+        for variable in variables.values():
+            self._check_array_values(variable)
         nodes = self._unique_by_id(document["nodes"], "node")
         blocks = {
             item.get("id"): item
@@ -47,8 +52,11 @@ class FlowgraphReferenceValidator:
                     "but hardware_binding.required is false"
                 )
 
-        self._check_connections(document["connections"], nodes, selected_blocks, variables)
+        ports = self.resolve_ports(document, block_index)
+        self._check_connections(document["connections"], nodes, ports)
         self._check_graph_coverage(document["connections"], nodes)
+        if resolved_ports is not None:
+            resolved_ports.update(ports)
         return [
             "flowgraph_schema",
             "block_snapshot_identity",
@@ -64,9 +72,50 @@ class FlowgraphReferenceValidator:
             "port_reference_existence",
             "port_domain_compatibility",
             "port_dtype_compatibility",
+            "port_vector_length_compatibility",
             "graph_node_coverage",
             "hardware_binding_declaration",
         ]
+
+    def resolve_ports(self, document: dict[str, Any], block_index: dict[str, Any]):
+        """Resolve instance ports; only cases beyond static catalog checks need GRC."""
+        blocks = {b["id"]: b for b in block_index["blocks"]}
+        variables = {v["id"]: v for v in document["variables"]}
+        result, dynamic = {}, []
+        for node in document["nodes"]:
+            block = blocks[node["block_id"]]
+            result[node["id"]] = {"inputs": [], "outputs": []}
+            needs_grc = bool(block.get("source"))
+            for direction in ("inputs", "outputs"):
+                for port in block.get(direction, []):
+                    dtype = self._resolved_dtype(port, node, block)
+                    vlen = self._resolved_vlen(port, node, block, variables)
+                    if (port.get("multiplicity", 1) != 1 or port.get("hide", False)
+                        or not isinstance(port.get("optional", False), bool)
+                        or vlen is None or dtype is None or "${" in dtype
+                        or (port.get("domain") == "message" and block.get("source"))):
+                        needs_grc = True
+                    result[node["id"]][direction].append({
+                        **copy.deepcopy(port), "dtype": dtype or port["dtype"], "vlen": vlen,
+                        "dtype_options": [dtype] if dtype else [],
+                    })
+            if needs_grc:
+                dynamic.append(node)
+        if dynamic:
+            from gnu_radio_grc.emitter import GrcEmitter
+
+            selected = {n["block_id"] for n in dynamic}
+            if any(not blocks[b].get("source") for b in selected):
+                raise ValueError("dynamic port resolution requires installed catalog source paths")
+            try:
+                resolved = GrcEmitter.resolve_ports(
+                    {**document, "nodes": dynamic},
+                    {"blocks": [blocks[b] for b in selected]},
+                )
+            except (ImportError, RuntimeError, OSError) as error:
+                raise ValueError(f"dynamic port resolution unavailable: {error}") from error
+            result.update(resolved)
+        return result
 
     @staticmethod
     def _check_snapshot_identity(
@@ -128,7 +177,9 @@ class FlowgraphReferenceValidator:
         for parameter_id, binding in bindings.items():
             definition = definitions[parameter_id]
             kind = binding["kind"]
-            dtype = str(definition.get("dtype", ""))
+            dtype = self._resolved_dtype(definition, node, block) or str(definition.get("dtype", ""))
+            if kind == "literal":
+                self._check_array_values(binding)
             if kind == "variable_ref" and binding["variable_id"] not in variables:
                 raise ValueError(
                     f"node {node['id']} parameter {parameter_id} references unknown "
@@ -169,17 +220,27 @@ class FlowgraphReferenceValidator:
                 "string": "string",
                 "float": "number",
                 "real": "number",
+                "int_vector": "integer_array",
+                "real_vector": "number_array",
+                "float_vector": "number_array",
+                "complex_vector": "complex_array",
             }.get(dtype)
-            if expected_type is not None and kind in {"literal", "variable_ref"}:
+            if kind in {"literal", "variable_ref"}:
                 actual_type = (
                     binding["value_type"]
                     if kind == "literal"
                     else variables[binding["variable_id"]]["value_type"]
                 )
-                compatible = actual_type == expected_type or (
-                    expected_type == "number" and actual_type == "integer"
-                )
-                if not compatible:
+                compatible = actual_type == expected_type or actual_type in {
+                    "number": {"integer"},
+                    "number_array": {"integer_array"},
+                    "complex_array": {"integer_array", "number_array"},
+                }.get(expected_type, set())
+                if actual_type.endswith("_array") and expected_type is None and dtype != "raw":
+                    raise ValueError(
+                        f"node {node['id']} parameter {parameter_id} does not accept arrays (dtype {dtype})"
+                    )
+                if expected_type is not None and not compatible:
                     raise ValueError(
                         f"node {node['id']} parameter {parameter_id} expects {expected_type}, "
                         f"got {actual_type}"
@@ -205,13 +266,21 @@ class FlowgraphReferenceValidator:
                     "that is not recorded by the block catalog"
                 )
 
+    @staticmethod
+    def _check_array_values(binding: dict[str, Any]) -> None:
+        if binding["value_type"].endswith("_array"):
+            for item in binding["value"]:
+                numbers = item.values() if isinstance(item, dict) else (item,)
+                if any(isinstance(n, float) and not math.isfinite(n) for n in numbers):
+                    raise ValueError("array elements must be finite numbers")
+
     def _check_connections(
         self,
         connections: list[dict[str, Any]],
         nodes: dict[str, dict[str, Any]],
         selected_blocks: dict[str, dict[str, Any]],
-        variables: dict[str, dict[str, Any]] | None = None,
     ) -> None:
+        incoming, edges = set(), set()
         for connection in connections:
             source = connection["from"]
             target = connection["to"]
@@ -221,6 +290,10 @@ class FlowgraphReferenceValidator:
                 raise ValueError(f"connection references unknown target node: {target['node']}")
             if source == target:
                 raise ValueError("a connection cannot directly connect a port to itself")
+            identity = (source["node"], source["port"], target["node"], target["port"])
+            if identity in edges:
+                raise ValueError(f"duplicate connection: {identity}")
+            edges.add(identity)
 
             source_port = self._port(
                 selected_blocks[source["node"]], "outputs", source["port"], source["node"]
@@ -233,20 +306,19 @@ class FlowgraphReferenceValidator:
                     f"connection domain mismatch: {source['node']}:{source['port']} -> "
                     f"{target['node']}:{target['port']}"
                 )
+            if target_port.get("domain") == "stream":
+                sink = (target["node"], target["port"])
+                if sink in incoming:
+                    raise ValueError(f"node {target['node']} input port {target['port']} is already connected")
+                incoming.add(sink)
 
-            source_dtype = self._resolved_dtype(
-                source_port, nodes[source["node"]], selected_blocks[source["node"]]
-            )
-            target_dtype = self._resolved_dtype(
-                target_port, nodes[target["node"]], selected_blocks[target["node"]]
-            )
+            source_dtype, target_dtype = source_port.get("dtype"), target_port.get("dtype")
             if source_dtype and target_dtype and not self._compatible_dtype(source_dtype, target_dtype):
                 raise ValueError(
                     f"connection dtype mismatch ({source_dtype} -> {target_dtype}): "
                     f"{source['node']}:{source['port']} -> {target['node']}:{target['port']}"
                 )
-            source_vlen = self._resolved_vlen(source_port, nodes[source["node"]], selected_blocks[source["node"]], variables or {})
-            target_vlen = self._resolved_vlen(target_port, nodes[target["node"]], selected_blocks[target["node"]], variables or {})
+            source_vlen, target_vlen = source_port.get("vlen"), target_port.get("vlen")
             if source_vlen is not None and target_vlen is not None and source_vlen != target_vlen:
                 raise ValueError(f"connection vector length mismatch ({source_vlen} -> {target_vlen}): {source['node']}:{source['port']} -> {target['node']}:{target['port']}")
 
@@ -288,7 +360,8 @@ class FlowgraphReferenceValidator:
             if isinstance(port, dict) and port.get("id") == port_id:
                 return port
         singular = "output" if direction == "outputs" else "input"
-        raise ValueError(f"node {node_id} has no {singular} port: {port_id}")
+        available = [p["id"] for p in block.get(direction, [])]
+        raise ValueError(f"node {node_id} has no {singular} port: {port_id}; available: {available}")
 
     @staticmethod
     def _selected_parameter_value(

@@ -2,6 +2,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from uuid import uuid4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
@@ -16,17 +17,35 @@ CREATE TABLE IF NOT EXISTS workspace_state (
 CREATE TABLE IF NOT EXISTS run_history (
  id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, action TEXT NOT NULL,
  status TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_activity (
+ task_id TEXT NOT NULL, event_key TEXT NOT NULL, occurred_at TEXT NOT NULL,
+ PRIMARY KEY(task_id, event_key));
+CREATE TABLE IF NOT EXISTS activity_baselines (task_id TEXT PRIMARY KEY);
 """
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def activity_time(value):
+    """Normalize actual source times for SQLite ordering; never use filesystem mtime."""
+    if not isinstance(value, str):
+        return None
+    try:
+        date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if date.tzinfo is None or date > datetime.now(timezone.utc):
+            return None
+        return date.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    except ValueError:
+        return None
 
 
 class Repository:
     def __init__(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
+        self.on_activity = None
         with self.connect() as db:
             db.executescript(SCHEMA)
 
@@ -40,12 +59,61 @@ class Repository:
         finally:
             db.close()
 
-    def register(self, task_id, session_id, title):
+    def register(self, task_id, session_id, title, *, historical=False):
         with self.connect() as db:
-            db.execute(
+            inserted = db.execute(
                 "INSERT OR IGNORE INTO projects VALUES(?,?,?,0,?)",
-                (task_id, session_id, title, now()),
+                (task_id, session_id, title, ""),
+            ).rowcount
+            if inserted and not historical:
+                self._record(db, task_id, [("project-created", now())])
+
+    @staticmethod
+    def _record(db, task_id, records):
+        before = db.execute(
+            "SELECT updated_at FROM projects WHERE task_id=?", (task_id,)
+        ).fetchone()
+        if before is None:
+            return False
+        # Previous versions touched every task on startup. Reset that untrustworthy
+        # value exactly once; explicit edits and deduplicated source records survive.
+        if db.execute(
+            "INSERT OR IGNORE INTO activity_baselines VALUES(?)", (task_id,)
+        ).rowcount:
+            records = list(records) + [
+                (f"run-history:{row['id']}", row["created_at"])
+                for row in db.execute(
+                    "SELECT id,created_at FROM run_history WHERE task_id=?", (task_id,)
+                )
+            ]
+        for key, source_time in records:
+            timestamp = activity_time(source_time)
+            if timestamp and isinstance(key, str) and key:
+                db.execute(
+                    "INSERT OR IGNORE INTO project_activity VALUES(?,?,?)",
+                    (task_id, key, timestamp),
+                )
+        timestamp = db.execute(
+            "SELECT COALESCE(MAX(occurred_at),'') FROM project_activity WHERE task_id=?",
+            (task_id,),
+        ).fetchone()[0]
+        if timestamp != before[0]:
+            db.execute(
+                "UPDATE projects SET updated_at=? WHERE task_id=?", (timestamp, task_id)
             )
+        return timestamp != before[0]
+
+    def reconcile_activity(self, task_id, records):
+        with self.connect() as db:
+            changed = self._record(db, task_id, records)
+        if changed and self.on_activity:
+            self.on_activity(task_id, self.get(task_id))
+        return changed
+
+    def activity(self, task_id, kind, *, event_key=None, occurred_at=None):
+        return self.reconcile_activity(
+            task_id, [(event_key or f"{kind}:{uuid4().hex}", occurred_at or now())]
+        )
 
     def get(self, task_id):
         with self.connect() as db:
@@ -63,14 +131,26 @@ class Repository:
 
     def update(self, task_id, **fields):
         with self.connect() as db:
+            row = db.execute(
+                "SELECT * FROM projects WHERE task_id=?", (task_id,)
+            ).fetchone()
+            changed = False
             for key, value in fields.items():
-                if key in {"title", "archived"} and value is not None:
+                if (
+                    key in {"title", "archived"}
+                    and value is not None
+                    and row is not None
+                    and row[key] != value
+                ):
                     db.execute(
                         f"UPDATE projects SET {key}=? WHERE task_id=?", (value, task_id)
                     )
-            db.execute(
-                "UPDATE projects SET updated_at=? WHERE task_id=?", (now(), task_id)
-            )
+                    changed = True
+            if changed:
+                self._record(db, task_id, [(f"project-edited:{uuid4().hex}", now())])
+        if changed and self.on_activity:
+            self.on_activity(task_id, self.get(task_id))
+        return changed
 
     def hidden(self, task_id):
         with self.connect() as db:
@@ -89,6 +169,8 @@ class Repository:
                 "flowgraph_layout",
                 "workspace_state",
                 "run_history",
+                "project_activity",
+                "activity_baselines",
             ):
                 db.execute(f"DELETE FROM {table} WHERE task_id=?", (task_id,))
 
@@ -134,10 +216,16 @@ class Repository:
 
     def run(self, task_id, action, status, detail):
         with self.connect() as db:
-            db.execute(
+            timestamp = now()
+            cursor = db.execute(
                 "INSERT INTO run_history(task_id,action,status,detail,created_at) VALUES(?,?,?,?,?)",
-                (task_id, action, status, json.dumps(detail), now()),
+                (task_id, action, status, json.dumps(detail), timestamp),
             )
+            changed = self._record(
+                db, task_id, [(f"run-history:{cursor.lastrowid}", timestamp)]
+            )
+        if changed and self.on_activity:
+            self.on_activity(task_id, self.get(task_id))
 
     def history(self, task_id):
         with self.connect() as db:

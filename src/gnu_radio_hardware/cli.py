@@ -7,7 +7,7 @@ from .service import HardwareExecution
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Hardware Preflight → explicit operator approval → bounded Hardware Runner"
+        description="Hardware Preflight → explicit operator approval → Hardware Runner until completion or user stop"
     )
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--task-id", required=True)
@@ -22,8 +22,6 @@ def main():
     parser.add_argument("--expected-ir-id", required=True)
     parser.add_argument("--expected-experiment-id", required=True)
     parser.add_argument("--expected-review-id", required=True)
-    parser.add_argument("--duration-seconds", type=int, default=10)
-    parser.add_argument("--timeout-seconds", type=int, default=30)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("preflight")
     approve = commands.add_parser("approve")

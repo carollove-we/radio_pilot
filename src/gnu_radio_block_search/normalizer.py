@@ -99,7 +99,8 @@ class BlockNormalizer:
             "domain": _text(item.get("domain")) or "stream",
             "dtype": dtype,
             "dtype_options": dtype_options,
-            "optional": bool(item.get("optional", False)),
+            "optional": item.get("optional", False),
+            "hide": item.get("hide", False),
             "multiplicity": item.get("multiplicity", 1),
             "vlen": item.get("vlen", 1),
         }

@@ -1,15 +1,23 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { Plugin } from "@opencode-ai/plugin";
 import {
   taskIDForSession,
   stateForSession,
   type TaskState,
 } from "../lib/task-state";
-import { claimedArtifactTask, interruptedDelegate } from "../lib/delegation";
+import {
+  claimedArtifactTask,
+  checkResume,
+  goalSentence,
+  type Assignment,
+} from "../lib/delegation";
+import { publishContract } from "../lib/json-schema";
 
 const guardedTools = new Set([
   "gnu-radio-flowgraph-ir_emit",
+  "gnu-radio-context_read",
   "gnu-radio-dsp-review_context",
   "gnu-radio-dsp-review_status",
   "gnu-radio-dsp-review_get",
@@ -18,10 +26,36 @@ const guardedTools = new Set([
 ]);
 
 export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
+  // Tool traffic does not change user requirements. Refresh only on user
+  // messages / completed clarification answers, plus the first use after restart.
+  const captured = new Map<string, TaskState>();
+  const roots = new Map<string, any>();
+  const pending = new Map<
+    string,
+    { state: TaskState; role: string; assignment: Assignment; before: any }
+  >();
+  const analysts = new Map<string, string>();
+  const bindingPath = (state: TaskState, session: string) =>
+    path.join(
+      state.stateDir,
+      "review-evidence",
+      "delegations",
+      createHash("sha256").update(session).digest("hex") + ".json",
+    );
+  async function binding(state: TaskState, session: string) {
+    try {
+      return JSON.parse(await readFile(bindingPath(state, session), "utf8"));
+    } catch {
+      throw new Error(
+        "Cannot verify this child session's role and task binding",
+      );
+    }
+  }
   async function plannerStage(
     state: TaskState,
     tool?: string,
     subagent?: string,
+    extra: string[] = [],
   ) {
     const args = [
       path.join(worktree, ".venv/bin/python"),
@@ -32,6 +66,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     ];
     if (tool) args.push("--tool", tool);
     if (subagent) args.push("--subagent", subagent);
+    args.push(...extra);
     const child = Bun.spawn(args, {
       cwd: worktree,
       env: { ...process.env, PYTHONPATH: path.join(worktree, "src") },
@@ -48,7 +83,12 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         stderr.trim() || `Planner stage check exited with ${exitCode}`,
       );
     }
-    return JSON.parse(stdout) as { instruction: string };
+    return JSON.parse(stdout) as {
+      instruction: string;
+      phase?: string;
+      handoff?: Assignment;
+      assignment?: { role: string; reader_scope: string; submit_tool: string };
+    };
   }
 
   function semanticPart(part: any): unknown {
@@ -76,6 +116,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
   }
 
   async function rootSession(sessionID: string) {
+    if (roots.has(sessionID)) return roots.get(sessionID);
     let currentID = sessionID;
     for (let depth = 0; depth < 16; depth += 1) {
       const response = await client.session.get({ path: { id: currentID } });
@@ -87,6 +128,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         if (path.resolve(session.directory) !== path.resolve(worktree)) {
           throw new Error("OpenCode root session is not in this worktree");
         }
+        roots.set(sessionID, session);
         return session;
       }
       currentID = session.parentID;
@@ -191,6 +233,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     if (claimedTaskID && claimedTaskID !== taskID) {
       throw new Error("tool task_id is not the verified root session's task");
     }
+    if (!current && captured.has(root.id)) return captured.get(root.id)!;
     const response = await client.session.messages({
       path: { id: root.id },
       query: { limit: 10000 },
@@ -266,13 +309,18 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         stderr.trim() || `trusted TaskSpec capture exited with ${exitCode}`,
       );
     }
+    captured.set(root.id, state);
     return state;
   }
 
   return {
+    "tool.definition": async (input, output) => {
+      publishContract(input.toolID, output);
+    },
     "experimental.chat.system.transform": async (input, output) => {
       if (!input.sessionID) return;
       const root = await rootSession(input.sessionID);
+      if (root.id !== input.sessionID) return;
       const state = stateForSession(worktree, root.id);
       if (
         !(await Bun.file(path.join(state.stateDir, "task-spec.json")).exists())
@@ -306,36 +354,120 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         !delegation
       )
         return;
-      if (delegation && output.args?.task_id) {
-        const [sourceRoot, resumedRoot] = await Promise.all([
-          rootSession(input.sessionID),
-          rootSession(output.args.task_id),
-        ]);
-        if (sourceRoot.id !== resumedRoot.id) {
-          throw new Error(
-            "cannot resume a subagent from another GNU Radio task",
-          );
-        }
-      }
       const state = await capture(
         input.sessionID,
         undefined,
         claimedArtifactTask(input.tool, output.args),
       );
-      await plannerStage(state, input.tool, subagent);
+      if (input.tool === "gnu-radio-context_read") return;
+      const stage = await plannerStage(
+        state,
+        input.tool,
+        subagent,
+        delegation
+          ? [
+              "--goal",
+              goalSentence(output.args.description ?? output.args.prompt ?? ""),
+            ]
+          : [],
+      );
+      if (delegation) {
+        if (!stage.handoff || stage.assignment?.role !== subagent) {
+          throw new Error(
+            `Current phase ${stage.phase} requires ${stage.assignment?.role ?? "Planner action"}; it does not delegate to ${subagent}`,
+          );
+        }
+        const resume =
+          output.args.task_id ??
+          (subagent === "simulation-analyst"
+            ? analysts.get(state.taskID)
+            : undefined);
+        let refs = stage.handoff.artifact_refs;
+        if (resume) {
+          const resumedRoot = await rootSession(resume);
+          if (taskIDForSession(resumedRoot.id) !== state.taskID)
+            throw new Error(
+              "Cannot resume a subagent from another GNU Radio task",
+            );
+          const prior = await binding(state, resume);
+          checkResume(prior, subagent, stage.handoff);
+          refs = Object.fromEntries(
+            Object.entries(refs).filter(
+              ([k, v]) => prior.assignment.artifact_refs[k] !== v,
+            ),
+          );
+          output.args.task_id = resume; // OpenCode resume SID, never the artifact task ID.
+        }
+        pending.set(input.callID, {
+          state,
+          role: subagent,
+          assignment: stage.handoff,
+          before: stage.handoff.artifact_refs,
+        });
+        output.args.prompt = JSON.stringify({
+          ...stage.handoff,
+          artifact_refs: refs,
+        });
+      }
     },
     "tool.execute.after": async (input, output) => {
-      if (input.tool !== "task" || !output.metadata?.sessionId) return;
-      const response = await client.session.messages({
-        path: { id: output.metadata.sessionId },
-        query: { limit: 5 },
-      });
-      if (response.error || !response.data) return;
-      const last = response.data
-        .filter((item) => item.info.role === "assistant")
-        .at(-1);
-      const interruption = interruptedDelegate(last);
-      if (interruption) output.output += `\n${interruption}`;
+      if (input.tool === "question")
+        captured.delete((await rootSession(input.sessionID)).id);
+      const delegated = pending.get(input.callID);
+      if (input.tool !== "task" || !delegated) return;
+      pending.delete(input.callID);
+      const session = output.metadata?.sessionId;
+      if (!session) {
+        output.output = JSON.stringify({
+          stage: delegated.assignment.stage,
+          status: "incomplete",
+          artifact_refs: {},
+          route: "blocked",
+          error: "Child session did not start",
+        });
+        return;
+      }
+      const file = bindingPath(delegated.state, session);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(
+        file,
+        JSON.stringify({
+          role: delegated.role,
+          assignment: delegated.assignment,
+        }),
+      );
+      if (delegated.role === "simulation-analyst")
+        analysts.set(delegated.state.taskID, session);
+      const result: any = await plannerStage(
+        delegated.state,
+        undefined,
+        undefined,
+        [
+          "--result-stage",
+          delegated.assignment.stage,
+          "--reviewer-session",
+          session,
+        ],
+      );
+      // Only the stage's primary artifact establishes a new Analyst result.
+      const primary = (
+        {
+          core_selection: "core_id",
+          experiment_design: "experiment_id",
+          experiment_execution: "analysis_id",
+        } as Record<string, string>
+      )[delegated.assignment.stage];
+      if (
+        primary &&
+        result.status === "recorded" &&
+        result.artifact_refs[primary] &&
+        delegated.before[primary] === result.artifact_refs[primary]
+      ) {
+        result.status = "incomplete";
+        result.route = "blocked";
+        result.error = "No new persisted stage result";
+      }
+      output.output = JSON.stringify(result);
     },
   };
 };

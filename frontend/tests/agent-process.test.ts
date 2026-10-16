@@ -11,7 +11,7 @@ it("connects the host abort signal to the Python supervisor", async () => {
       exit = resolve;
     }),
   };
-  const spawn = vi.fn(() => child);
+  const spawn = vi.fn((_command: string[], _options: unknown) => child);
   vi.stubGlobal("Bun", { spawn });
   const controller = new AbortController();
   const command = [

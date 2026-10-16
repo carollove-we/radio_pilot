@@ -1,5 +1,12 @@
 import { useState } from "react";
-import type { IR, IRNode, Block, Binding, Operation } from "./types";
+import type {
+  IR,
+  IRNode,
+  Block,
+  Binding,
+  Operation,
+  InstancePorts,
+} from "./types";
 import { BindingInput, defaultBinding } from "./Bindings";
 export function Properties({
   node,
@@ -7,12 +14,14 @@ export function Properties({
   ir,
   mutate,
   busy,
+  ports,
 }: {
   node: IRNode | undefined;
   registry: Block | undefined;
   ir: IR;
   mutate: (ops: Operation[]) => void;
   busy: boolean;
+  ports?: InstancePorts[string];
 }) {
   const [draft, setDraft] = useState<Record<string, Binding>>({});
   if (!node || !registry)
@@ -64,8 +73,8 @@ export function Properties({
       ))}
       <h4>Ports</h4>
       {[
-        ["Input", registry.inputs],
-        ["Output", registry.outputs],
+        ["Input", ports?.inputs ?? registry.inputs],
+        ["Output", ports?.outputs ?? registry.outputs],
       ].map(([label, ports]) => (
         <div key={String(label)}>
           <strong>{String(label)}</strong>

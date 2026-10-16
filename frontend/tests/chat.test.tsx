@@ -114,3 +114,79 @@ it("presents an aborted historical turn as stopped without a failure alert", asy
   expect(await screen.findByText("Turn stopped.")).toBeTruthy();
   expect(screen.queryByText(/MessageAbortedError/)).toBeNull();
 });
+
+it("keeps child dynamics at the exact point where Planner delegated in conversation order", async () => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.endsWith("/messages"))
+      return [
+        {
+          info: {
+            id: "planner-message",
+            role: "assistant",
+            agent: "gnu-radio-block-planner",
+          },
+          parts: [
+            {
+              id: "before",
+              type: "text",
+              text: "Delegating the experiment review now",
+            },
+            {
+              id: "task-call",
+              type: "tool",
+              tool: "task",
+              state: {
+                status: "running",
+                metadata: { sessionId: "child" },
+                input: {
+                  subagent_type: "dsp-reviewer",
+                  description: "Check experiment",
+                },
+                time: { start: 1000 },
+              },
+            },
+            {
+              id: "after",
+              type: "text",
+              text: "Planner will continue after the handoff",
+            },
+          ],
+        },
+      ];
+    if (path.endsWith("/agents"))
+      return [
+        {
+          session_id: "child",
+          agent: "dsp-reviewer",
+          status: "running",
+          tool: { name: "gnu-radio-context_read", status: "running" },
+        },
+      ];
+    if (path.includes("/agents/child"))
+      return {
+        events: [
+          {
+            id: "child-text",
+            type: "text",
+            text: "Inspecting frozen predictions",
+          },
+        ],
+        next_before: null,
+      };
+    return [];
+  });
+  show(true, "running");
+  const toggle = await screen.findByRole("button", {
+    name: /Reviewer.*Check experiment/,
+  });
+  const content = document.querySelector(".messages")!.textContent!;
+  expect(content.indexOf("Delegating the experiment")).toBeLessThan(
+    content.indexOf("Check experiment"),
+  );
+  expect(content.indexOf("Check experiment")).toBeLessThan(
+    content.indexOf("Planner will continue"),
+  );
+  fireEvent.click(toggle);
+  expect(await screen.findByText("Inspecting frozen predictions")).toBeTruthy();
+  expect(screen.queryByText("Subagent progress")).toBeNull();
+});

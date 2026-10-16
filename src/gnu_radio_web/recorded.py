@@ -1,0 +1,82 @@
+"""Display recorded outcomes and identity links without executing file validation."""
+
+from gnu_radio_artifact_schema import (
+    validate_compile_report,
+    validate_dsp_analysis,
+    validate_dsp_compile_report,
+    validate_dsp_simulation_report,
+)
+from gnu_radio_compile.compiler import _json, _report_id
+from gnu_radio_dsp_experiment.workflow import _id
+
+
+def _matches(document, expected):
+    if any(document.get(key) != value for key, value in expected.items()):
+        raise ValueError("recorded report does not match current task evidence")
+
+
+def results(workflow):
+    context = workflow.recorded_context()
+    experiment, review = context["experiment"], context["review"]
+    simulation = delivery = analysis = None
+    if experiment:
+        identity = experiment["artifact"]["experiment_id"]
+        base = workflow._stage_dir(experiment)
+        binding = {"task_id": workflow.task_id, "experiment_id": identity,
+                   "experiment_review_id": review["review_id"] if review else None}
+
+        def report(relative, prefix, validate):
+            path = base / relative / "report.json"
+            if not path.is_file():
+                return None
+            document = _json(path)
+            validate(document)
+            if document["report_id"] != _id(prefix, {k: v for k, v in document.items() if k != "report_id"}):
+                raise ValueError("recorded report content was modified")
+            _matches(document, binding)
+            return document
+
+        dsp_compile = report("compilation", "dsp-compile-report", validate_dsp_compile_report)
+        simulation = report("simulation", "dsp-simulation-report", validate_dsp_simulation_report)
+        if simulation:
+            _matches(simulation, {"compile_report_id": dsp_compile["report_id"] if dsp_compile else None})
+        if (base / "delivery.json").is_file():
+            delivery = _json(base / "delivery.json")
+            if not simulation or simulation["outcome"] != "passed" or not review or review["document"]["verdict"] != "approved":
+                raise ValueError("recorded delivery lacks an approved passing experiment")
+            original, clearance, index, environment = workflow._original()
+            ir_id = original["artifact"]["ir_id"]
+            compiled = None
+            for path in (workflow.state_dir / "compilations" / ir_id).glob("*/report.json"):
+                candidate = _json(path)
+                if candidate.get("report_id") == delivery["compile_report_id"]:
+                    compiled = candidate
+                    break
+            if compiled is None:
+                raise ValueError("recorded delivery has no matching compilation")
+            validate_compile_report(compiled)
+            if compiled["report_id"] != _report_id(compiled):
+                raise ValueError("recorded compilation content was modified")
+            _matches(compiled, {"task_id": workflow.task_id, "flowgraph_ir_id": ir_id,
+                                "clearance_id": clearance["artifact"]["clearance_id"],
+                                "block_snapshot_id": index["snapshot_id"],
+                                "environment_snapshot_id": environment["snapshot_id"], "outcome": "compiled"})
+            _matches(delivery, {**binding, "flowgraph_ir_id": ir_id,
+                               "simulation_report_id": simulation["report_id"],
+                               "compile_report_id": compiled["report_id"],
+                               "compile_outcome": "compiled", "route": "release",
+                               **{k: compiled[k] for k in ("grc_path", "grc_sha256", "python_path", "python_sha256")}})
+        path = workflow.state_dir / "dsp-analysis.json"
+        if path.is_file():
+            analysis = _json(path)
+            document = analysis["document"]
+            validate_dsp_analysis(document)
+            if (analysis["analysis_id"] != _id("dsp-analysis", document) or
+                    _json(base / "analyses" / f"{analysis['analysis_id']}.json") != analysis):
+                raise ValueError("recorded Analyst report differs from immutable history")
+            _matches(document, {"experiment_id": identity,
+                                "flowgraph_ir_id": context["original_ir"]["artifact"]["ir_id"],
+                                "experiment_review_id": binding["experiment_review_id"]})
+            if document["route"] == "release" and not delivery:
+                raise ValueError("recorded Analyst release lacks current delivery")
+    return {"context": context, "simulation": simulation, "delivery": delivery, "analysis": analysis}

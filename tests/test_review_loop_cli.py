@@ -8,12 +8,13 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_flowgraph_ir.current import write_pointer
 from gnu_radio_review import ReviewContextBuilder
 from gnu_radio_review.cli import main as review_main
-from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_review.resolver import ReviewerClearanceResolver
-from gnu_radio_flowgraph_ir.current import write_pointer
+from gnu_radio_review.task_spec import TaskSpecStore
 
+from .review_evidence import cli_evidence_args
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 from .test_review import hardware_flowgraph, review_document
 
@@ -112,8 +113,23 @@ class ReviewLoopCliTests(unittest.TestCase):
             ]
             stdout = io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
-                submit_code = review_main(["submit", *common, "--document", json.dumps(report)])
+                submit_code = review_main(["submit", *common, *cli_evidence_args(state_dir, index_path, environment_path), "--document", json.dumps(report)])
             submit_result = json.loads(stdout.getvalue())
+
+            history_path = Path(submit_result["versioned_output"])
+            historical_bytes = history_path.read_bytes()
+            (state_dir / "review-evidence" / "approvals" /
+             f"{submit_result['artifact']['review_id']}.json").unlink()
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                rereview_code = review_main([
+                    "submit", *common, *cli_evidence_args(state_dir, index_path, environment_path),
+                    "--document", json.dumps(report),
+                ])
+            rereview = json.loads(stdout.getvalue())
+            self.assertEqual(0, rereview_code)
+            self.assertEqual(submit_result["artifact"], rereview["artifact"])
+            self.assertEqual(historical_bytes, history_path.read_bytes())
 
             stdout = io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
@@ -245,7 +261,7 @@ class ReviewLoopCliTests(unittest.TestCase):
                 "--environment", str(environment_path),
             ]
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                self.assertEqual(0, review_main(["submit", *common, "--document", json.dumps(report)]))
+                self.assertEqual(0, review_main(["submit", *common, *cli_evidence_args(state_dir, index_path, environment_path), "--document", json.dumps(report)]))
             old_clearance = json.loads(
                 (state_dir / "reviewer-clearance.json").read_text(encoding="utf-8")
             )
@@ -318,7 +334,7 @@ class ReviewLoopCliTests(unittest.TestCase):
                 "--environment", str(environment_path),
             ]
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                self.assertEqual(0, review_main(["submit", *common, "--document", json.dumps(report)]))
+                self.assertEqual(0, review_main(["submit", *common, *cli_evidence_args(state_dir, index_path, environment_path), "--document", json.dumps(report)]))
             old_clearance = json.loads(
                 (state_dir / "reviewer-clearance.json").read_text(encoding="utf-8")
             )

@@ -7,6 +7,8 @@ from typing import Any
 
 from gnu_radio_artifact_schema import FLOWGRAPH_SCHEMA_VERSION
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
+from gnu_radio_hardware.capabilities import plan
 
 from .hardware import hardware_review_issues
 
@@ -124,7 +126,10 @@ class ReviewContextBuilder:
             "environment_snapshot_id": environment_snapshot_id,
             "flowgraph_ir": copy.deepcopy(flowgraph_ir),
             "selected_block_descriptions": selected_block_descriptions,
+            "resolved_ports": FlowgraphReferenceValidator().resolve_ports(flowgraph_ir, block_index),
             "environment": copy.deepcopy(environment),
+            "hardware_preflight": (plan(flowgraph_ir, block_index, environment)
+                                   if flowgraph_ir["hardware_binding"]["required"] else None),
             "hardware_review_issues": hardware_review_issues(
                 flowgraph_ir, block_index, environment,
             ),

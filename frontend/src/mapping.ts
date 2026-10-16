@@ -1,5 +1,5 @@
 import type { Node, Edge } from "@xyflow/react";
-import type { IR, Block, Layout, IRNode } from "./types";
+import type { IR, Block, Layout, IRNode, InstancePorts } from "./types";
 export type BlockData = {
   node: IRNode;
   registry?: Block;
@@ -11,6 +11,7 @@ export function mapIR(
   ir: IR,
   registry: Block[],
   layout: Layout | null,
+  ports?: InstancePorts,
 ): { nodes: FlowNode[]; edges: Edge[] } {
   const lookup = new Map(registry.map((b) => [b.id, b]));
   return {
@@ -21,7 +22,12 @@ export function mapIR(
         x: 80 + (index % 4) * 290,
         y: 80 + Math.floor(index / 4) * 210,
       },
-      data: { node, registry: lookup.get(node.block_id) },
+      data: {
+        node,
+        registry: lookup.has(node.block_id)
+          ? { ...lookup.get(node.block_id)!, ...ports?.[node.id] }
+          : undefined,
+      },
     })),
     edges: ir.connections.map((e, index) => ({
       id: `${e.from.node}:${e.from.port}>${e.to.node}:${e.to.port}:${index}`,

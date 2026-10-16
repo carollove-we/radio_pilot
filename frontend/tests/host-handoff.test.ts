@@ -1,0 +1,224 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { TrustedTaskSpec } from "../../.opencode/plugins/trusted-task-spec";
+import { taskIDForSession } from "../../.opencode/lib/task-state";
+
+afterEach(() => vi.unstubAllGlobals());
+it("sends only a host-authored assignment and refreshes user history only when facts change", async () => {
+  const root = { id: "ses_root", directory: "/project" };
+  const task_id = taskIDForSession(root.id);
+  const assignment = {
+    artifact_task_id: task_id,
+    stage: "original_review",
+    context_id: "a".repeat(64),
+    goal: "Review original",
+    artifact_refs: { flowgraph_ir_id: "flowgraph-ir-1234567890abcdef" },
+  };
+  const client = {
+    session: {
+      get: vi.fn(async () => ({ data: root })),
+      messages: vi.fn(async () => ({
+        data: [
+          {
+            info: { id: "msg_original", role: "user" },
+            parts: [{ type: "text", text: "Receive audio" }],
+          },
+        ],
+      })),
+    },
+  };
+  const spawn = vi.fn((args: string[]) => ({
+    stdout: new Response(
+      args.includes("gnu_radio_review.planner_stage")
+        ? JSON.stringify({
+            phase: assignment.stage,
+            handoff: assignment,
+            assignment: { role: "dsp-reviewer", reader_scope: "original" },
+          })
+        : "",
+    ).body,
+    stderr: new Response("").body,
+    exited: Promise.resolve(0),
+    stdin: { write: vi.fn(), end: vi.fn() },
+  }));
+  vi.stubGlobal("Bun", { spawn });
+  const hooks = await TrustedTaskSpec({ client, worktree: "/project" } as any);
+  const before = hooks["tool.execute.before"]!;
+  const output = {
+    args: {
+      subagent_type: "dsp-reviewer",
+      description: "Review original",
+      prompt: "REPEATED LONG MODEL PROSE",
+    },
+  };
+  await before({ tool: "task", sessionID: root.id, callID: "1" }, output);
+  expect(Object.keys(JSON.parse(output.args.prompt))).toEqual([
+    "artifact_task_id",
+    "stage",
+    "context_id",
+    "goal",
+    "artifact_refs",
+  ]);
+  expect(JSON.parse(output.args.prompt)).toEqual(assignment);
+  expect(output.args.prompt).not.toContain("following pages");
+  await before(
+    { tool: "gnu-radio-context_read", sessionID: root.id, callID: "2" },
+    { args: { task_id, scope: "original" } },
+  );
+  expect(client.session.messages).toHaveBeenCalledTimes(1);
+  await hooks["tool.execute.after"]!(
+    { tool: "question", sessionID: root.id, callID: "q", args: {} },
+    { title: "", output: "", metadata: {} },
+  );
+  await before(
+    { tool: "gnu-radio-context_read", sessionID: root.id, callID: "3" },
+    { args: { task_id, scope: "original" } },
+  );
+  expect(client.session.messages).toHaveBeenCalledTimes(2);
+  const definition: { description: string; parameters: any; jsonSchema?: any } =
+    { description: "test", parameters: {} };
+  await hooks["tool.definition"]!(
+    { toolID: "gnu-radio-context_read" },
+    definition,
+  );
+  expect(definition.jsonSchema).toHaveProperty("properties.task_id");
+});
+
+it("reuses an Analyst session, sends only changed refs and replaces child prose with verified results", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = await mkdtemp(join(tmpdir(), "gnu-handoff-"));
+  try {
+    const root = { id: "ses_root", directory };
+    const task_id = taskIDForSession(root.id);
+    let role = "simulation-analyst";
+    let assignment = {
+      artifact_task_id: task_id,
+      stage: "core_selection",
+      context_id: "a".repeat(64),
+      artifact_refs: { flowgraph_ir_id: "ir-current" } as Record<
+        string,
+        string
+      >,
+      goal: "Select core",
+    };
+    let result: any = {
+      stage: "core_selection",
+      status: "recorded",
+      artifact_refs: { core_id: "core-new" },
+      route: "awaiting_core_review",
+    };
+    const client = {
+      session: {
+        get: vi.fn(async ({ path }: any) => ({
+          data:
+            path.id === root.id
+              ? root
+              : { id: path.id, parentID: root.id, directory },
+        })),
+        messages: vi.fn(async () => ({
+          data: [
+            {
+              info: { id: "msg", role: "user" },
+              parts: [{ type: "text", text: "Receive audio" }],
+            },
+          ],
+        })),
+      },
+    };
+    vi.stubGlobal("Bun", {
+      spawn: vi.fn((args: string[]) => ({
+        stdout: new Response(
+          args.includes("--result-stage")
+            ? JSON.stringify(result)
+            : args.includes("gnu_radio_review.planner_stage")
+              ? JSON.stringify({
+                  phase: assignment.stage,
+                  handoff: assignment,
+                  assignment: { role },
+                })
+              : "",
+        ).body,
+        stderr: new Response("").body,
+        exited: Promise.resolve(0),
+        stdin: { write: vi.fn(), end: vi.fn() },
+      })),
+    });
+    const hooks = await TrustedTaskSpec({ client, worktree: directory } as any);
+    const first = { args: { subagent_type: role, prompt: "Select core" } };
+    await hooks["tool.execute.before"]!(
+      { tool: "task", sessionID: root.id, callID: "first" },
+      first,
+    );
+    const returned = {
+      output: "A huge copied report and reasoning",
+      title: "",
+      metadata: { sessionId: "ses_analyst" },
+    };
+    await hooks["tool.execute.after"]!(
+      { tool: "task", sessionID: root.id, callID: "first", args: first.args },
+      returned,
+    );
+    expect(JSON.parse(returned.output)).toEqual(result);
+    expect(client.session.messages).toHaveBeenCalledTimes(1);
+    assignment = {
+      ...assignment,
+      stage: "experiment_design",
+      context_id: "b".repeat(64),
+      artifact_refs: { ...assignment.artifact_refs, core_id: "core-new" },
+      goal: "Design experiment",
+    };
+    const second: any = {
+      args: { subagent_type: role, prompt: "Design experiment" },
+    };
+    await hooks["tool.execute.before"]!(
+      { tool: "task", sessionID: root.id, callID: "second" },
+      second,
+    );
+    expect(second.args.task_id).toBe("ses_analyst");
+    expect(JSON.parse(second.args.prompt).artifact_refs).toEqual({
+      core_id: "core-new",
+    });
+    // A reused old artifact cannot masquerade as a new revision.
+    result = {
+      stage: "experiment_design",
+      status: "recorded",
+      artifact_refs: { core_id: "core-new", experiment_id: "experiment-old" },
+      route: "awaiting_experiment_review",
+    };
+    assignment.artifact_refs.experiment_id = "experiment-old";
+    const revision: any = {
+      args: { subagent_type: role, prompt: "Fix experiment" },
+    };
+    await hooks["tool.execute.before"]!(
+      { tool: "task", sessionID: root.id, callID: "revision" },
+      revision,
+    );
+    await hooks["tool.execute.after"]!(
+      {
+        tool: "task",
+        sessionID: root.id,
+        callID: "revision",
+        args: revision.args,
+      },
+      returned,
+    );
+    expect(JSON.parse(returned.output).status).toBe("incomplete");
+    role = "dsp-reviewer";
+    assignment = { ...assignment, stage: "core_review" };
+    await expect(
+      hooks["tool.execute.before"]!(
+        { tool: "task", sessionID: root.id, callID: "wrong-role" },
+        {
+          args: {
+            subagent_type: role,
+            task_id: "ses_analyst",
+            prompt: "Review",
+          },
+        },
+      ),
+    ).rejects.toThrow("different role");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

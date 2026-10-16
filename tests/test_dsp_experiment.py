@@ -18,17 +18,21 @@ from unittest import mock
 from gnu_radio_compile import GrcCompiler
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_dsp_experiment.cli import main as dsp_main
-from gnu_radio_flowgraph_ir.cli import main as flowgraph_main
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_flowgraph_ir.cli import main as flowgraph_main
 from gnu_radio_flowgraph_ir.current import read_active_ir, write_pointer
-from gnu_radio_review import DspReviewRecorder, ReviewContextBuilder, ReviewerClearanceRecorder
+from gnu_radio_review import (
+    DspReviewRecorder,
+    ReviewContextBuilder,
+    ReviewerClearanceRecorder,
+)
 from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_simulation import SimulationRunner
 
-from .test_simulation import _fixture, _installed_grc
+from .review_evidence import evidence_args, read_all
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 from .test_review import review_document
-
+from .test_simulation import _fixture, _installed_grc
 
 _WAV_MEASUREMENT_SOURCE = """import wave
 import numpy as np
@@ -121,13 +125,30 @@ def _document(workflow: DspExperimentWorkflow, frequency: int = 1000) -> dict:
     }
 
 
+def _core_review_after_read(workflow, document):
+    kwargs = evidence_args(workflow, "core") if document["verdict"] == "approved" else {}
+    return workflow.core_review(document, **kwargs)
+
+
+def _review_after_read(workflow, document):
+    kwargs = evidence_args(workflow, "experiment") if document["verdict"] == "approved" else {}
+    return workflow.review(document, **kwargs)
+
+
 def _approve_core(workflow: DspExperimentWorkflow, node_ids: list[str] | None = None) -> tuple[dict, dict]:
+    from gnu_radio_review.evidence import load_reader
+
+    reader = load_reader(workflow.state_dir, "original", workflow.block_index, workflow.environment)
+    review_id = workflow._original()[1]["review_id"]
+    if not reader.covered(review_id):
+        proof, _ = read_all(reader)
+        reader.bind(review_id, reader.approve(proof["reviewer_session"], proof["evidence_receipt"]))
     original = workflow._original()[0]
     selection = {"schema_version": "dsp-core-selection/v1",
                  "flowgraph_ir_id": original["artifact"]["ir_id"],
                  "core_node_ids": node_ids or ["envelope"]}
     receipt = workflow.core_submit(selection)
-    review = workflow.core_review({
+    review = _core_review_after_read(workflow, {
         "schema_version": "dsp-core-review/v1",
         "flowgraph_ir_id": selection["flowgraph_ir_id"],
         "core_id": receipt["core_id"], "verdict": "approved",
@@ -187,7 +208,7 @@ class DspExperimentTests(unittest.TestCase):
                 workflow.submit(document)
             self.assertFalse((workflow.state_dir / "dsp-experiments").exists())
             selection = core["document"]
-            rejection = workflow.core_review({
+            rejection = _core_review_after_read(workflow, {
                 "schema_version": "dsp-core-review/v1",
                 "flowgraph_ir_id": selection["flowgraph_ir_id"],
                 "core_id": core["artifact"]["core_id"],
@@ -198,7 +219,7 @@ class DspExperimentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "core has not been approved"):
                 workflow.submit(document)
             self.assertFalse((workflow.state_dir / "dsp-experiments").exists())
-            approved = workflow.core_review({
+            approved = _core_review_after_read(workflow, {
                 "schema_version": "dsp-core-review/v1",
                 "flowgraph_ir_id": selection["flowgraph_ir_id"],
                 "core_id": core["artifact"]["core_id"],
@@ -215,9 +236,9 @@ class DspExperimentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
             first = workflow.submit(document)
-            workflow.review(_review(document, first["experiment_id"]))
+            _review_after_read(workflow, _review(document, first["experiment_id"]))
             core = workflow.core_context()["core"]
-            updated = workflow.core_review({
+            updated = _core_review_after_read(workflow, {
                 "schema_version": "dsp-core-review/v1",
                 "flowgraph_ir_id": document["flowgraph_ir_id"],
                 "core_id": core["artifact"]["core_id"],
@@ -295,6 +316,10 @@ class DspExperimentTests(unittest.TestCase):
                 args = [action, *common]
                 if payload is not None:
                     args.extend(["--document", json.dumps(payload)])
+                if action == "core-review" and payload["verdict"] == "approved":
+                    proof = evidence_args(workflow, "core")
+                    args.extend(["--reviewer-session", proof["reviewer_session"],
+                                 "--evidence-receipt", proof["evidence_receipt"]])
                 stdout, stderr = io.StringIO(), io.StringIO()
                 with redirect_stdout(stdout), redirect_stderr(stderr):
                     status = dsp_main(args)
@@ -322,7 +347,7 @@ class DspExperimentTests(unittest.TestCase):
             self.assertEqual(original["artifact"]["ir_id"],
                              workflow._original()[0]["artifact"]["ir_id"])
             experiment = workflow.submit(document)
-            workflow.review(_review(document, experiment["experiment_id"]))
+            _review_after_read(workflow, _review(document, experiment["experiment_id"]))
             replacement_draft = copy.deepcopy(original)
             replacement_draft.pop("artifact")
             replacement_draft["assumptions"].append("New active design for stale-clearance test")
@@ -348,7 +373,7 @@ class DspExperimentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
             receipt = workflow.submit(document)
-            review = workflow.review(_review(document, receipt["experiment_id"]))
+            review = _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             basic = (workflow.state_dir, workflow.task_id, workflow.block_index,
                      workflow.environment)
             with self.assertRaisesRegex(ValueError, "expected IR ID"):
@@ -382,7 +407,7 @@ class DspExperimentTests(unittest.TestCase):
             workflow, document = self._workflow(Path(directory))
             original, old_clearance, index, environment = workflow._original()
             old_receipt = workflow.submit(document)
-            workflow.review(_review(document, old_receipt["experiment_id"]))
+            _review_after_read(workflow, _review(document, old_receipt["experiment_id"]))
             original_draft = copy.deepcopy(original)
             original_draft.pop("artifact")
             common = ["--state-dir", str(workflow.state_dir),
@@ -444,10 +469,10 @@ class DspExperimentTests(unittest.TestCase):
             self.assertEqual(1, len(context["experiment"]["core"]["boundary_outputs"]))
             with self.assertRaisesRegex(ValueError, "not received an independent review"):
                 workflow.generate()
-            workflow.review(_review(document, receipt["experiment_id"], "revise_analyst"))
+            _review_after_read(workflow, _review(document, receipt["experiment_id"], "revise_analyst"))
             with self.assertRaisesRegex(ValueError, "not been approved"):
                 workflow.generate()
-            workflow.review(_review(document, receipt["experiment_id"]))
+            _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             self.assertFalse(workflow.context()["review_required"])
             self.assertEqual("dsp_simulation", workflow.generate()["stage"])
 
@@ -455,7 +480,7 @@ class DspExperimentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
             first = workflow.submit(document)
-            workflow.review(_review(document, first["experiment_id"]))
+            _review_after_read(workflow, _review(document, first["experiment_id"]))
             changed = copy.deepcopy(document)
             changed["simulation_plan"]["predictions"][0]["maximum"] = 1006
             second = workflow.submit(changed)
@@ -516,7 +541,7 @@ class DspExperimentTests(unittest.TestCase):
             self.assertAlmostEqual(0.8, values[0], places=6)
             self.assertAlmostEqual(0.25, values[1], places=6)
             self.assertEqual(receipt["experiment_id"], workflow.submit(document)["experiment_id"])
-            workflow.review(_review(document, receipt["experiment_id"]))
+            _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             self.assertEqual("dsp_simulation", workflow.generate()["stage"])
             Path(generated["path"]).write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "fixture missing or modified"):
@@ -584,7 +609,7 @@ class DspExperimentTests(unittest.TestCase):
             document = _document(workflow)
             document["simulation_plan"]["fixtures"][0]["sample_count"] = 9600
             receipt = workflow.submit(document)
-            workflow.review(_review(document, receipt["experiment_id"]))
+            _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             generated = workflow.generate()
             self.assertEqual("no_gui", generated["generate_options"])
             self.assertFalse((state / "generated" / ir["artifact"]["ir_id"] /
@@ -599,7 +624,7 @@ class DspExperimentTests(unittest.TestCase):
             (workflow.state_dir / "flowgraph-ir.json").write_text(json.dumps(original))
             (workflow.state_dir / "dsp-review.json").write_text(json.dumps(original_review))
             receipt = workflow.submit(document)
-            second = workflow.review(_review(document, receipt["experiment_id"], "revise_planner"))
+            second = _review_after_read(workflow, _review(document, receipt["experiment_id"], "revise_planner"))
             revised = copy.deepcopy(original)
             revised.pop("artifact")
             revised["assumptions"].append("Corrected after second review.")
@@ -625,7 +650,7 @@ class DspExperimentTests(unittest.TestCase):
                                           f"{clearance['review_id']}.json").read_text())
             (workflow.state_dir / "flowgraph-ir.json").write_text(json.dumps(original))
             (workflow.state_dir / "dsp-review.json").write_text(json.dumps(original_review))
-            core_review = workflow.core_review({
+            core_review = _core_review_after_read(workflow, {
                 "schema_version": "dsp-core-review/v1",
                 "flowgraph_ir_id": document["flowgraph_ir_id"],
                 "core_id": document["core_id"],
@@ -661,7 +686,7 @@ class DspExperimentTests(unittest.TestCase):
             root = Path(directory)
             workflow, document = self._workflow(root)
             receipt = workflow.submit(document)
-            workflow.review(_review(document, receipt["experiment_id"]))
+            _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             generated = workflow.generate()
             output = root / "grcc-output"
             output.mkdir()
@@ -693,7 +718,7 @@ class DspExperimentTests(unittest.TestCase):
             self.assertIn("/fixtures/", input_asset["path"])
             self.assertTrue(output_asset["path"].startswith("outputs/"))
             self.assertEqual(4800 * 8, Path(input_asset["path"]).stat().st_size)
-            workflow.review(_review(document, receipt["experiment_id"]))
+            _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
             compilation = workflow.compile()
             self.assertEqual("compiled", compilation["outcome"], compilation["diagnostic_excerpt"])
@@ -751,7 +776,7 @@ class DspExperimentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
             receipt = workflow.submit(document)
-            workflow.review(_review(document, receipt["experiment_id"]))
+            _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
             with self.assertRaisesRegex(FileNotFoundError, "report.json"):
                 workflow.finalize()
@@ -798,7 +823,7 @@ class DspExperimentTests(unittest.TestCase):
             document["simulation_plan"]["predictions"][0]["minimum"] = 1995
             document["simulation_plan"]["predictions"][0]["maximum"] = 2005
             receipt = workflow.submit(document)
-            workflow.review(_review(document, receipt["experiment_id"]))
+            _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
             with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
                     mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
@@ -830,7 +855,7 @@ class DspExperimentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
             receipt = workflow.submit(document)
-            workflow.review(_review(document, receipt["experiment_id"]))
+            _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
             with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
                     mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):

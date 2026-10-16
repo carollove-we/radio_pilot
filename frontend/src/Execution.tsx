@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import type { State } from "./types";
@@ -9,7 +8,6 @@ type ExecutionReport = {
   run_id: string;
   flowgraph_ir_id: string;
   outcome: string;
-  screenshot: string | null;
   runtime: {
     elapsed_seconds: number;
     exit_code: number;
@@ -31,7 +29,6 @@ export function Execution({ id, state }: { id: string; state: State }) {
 }
 
 function OfflineExecution({ id, state }: { id: string; state: State }) {
-  const [duration, setDuration] = useState(10);
   const path = taskPath(id) + "/execution";
   const current = useQuery({
     queryKey: ["task", id, "execution"],
@@ -44,8 +41,6 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
         base_ir_id: state.active_ir?.flowgraph_ir_id,
         experiment_id: state.context?.experiment?.artifact.experiment_id,
         review_id: state.context?.review?.review_id,
-        timeout_seconds: Math.max(30, duration + 10),
-        gui_duration_seconds: duration,
       }),
     onSuccess: () => {
       void current.refetch();
@@ -68,20 +63,9 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
       <h2>Execute the final graph</h2>
       <p>
         Runs the delivered Python with its original input files and outputs on
-        this computer. All reviews, passing DSP predictions and the release
-        report are required.
+        this computer until EOF, window close or Stop. All reviews, passing DSP
+        predictions and the release report are required.
       </p>
-      <label>
-        QtGUI observation duration (seconds)
-        <input
-          aria-label="QtGUI observation duration"
-          type="number"
-          min={1}
-          max={300}
-          value={duration}
-          onChange={(e) => setDuration(Number(e.target.value))}
-        />
-      </label>
       <div className="execution-actions">
         <button
           className="primary"
@@ -90,9 +74,7 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
             Boolean(running) ||
             state.runtime_running ||
             state.agent_running ||
-            start.isPending ||
-            duration < 1 ||
-            duration > 300
+            start.isPending
           }
           onClick={() => start.mutate()}
         >
@@ -123,13 +105,6 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
           </p>
           {report.flowgraph_ir_id !== state.active_ir?.flowgraph_ir_id && (
             <p className="warning">This report belongs to an earlier IR.</p>
-          )}
-          {report.screenshot && (
-            <img
-              className="execution-screenshot"
-              alt="Rendered QtGUI frequency spectrum"
-              src={"/api" + path + "/" + report.run_id + "/screenshot"}
-            />
           )}
           <details>
             <summary>Output measurements</summary>

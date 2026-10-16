@@ -20,3 +20,38 @@ export function interruptedDelegate(message: any): string | undefined {
     },
   });
 }
+
+export type Assignment = {
+  artifact_task_id: string;
+  stage: string;
+  context_id: string;
+  artifact_refs: Record<string, string>;
+  goal: string;
+};
+
+export function goalSentence(prompt: string): string {
+  return (
+    prompt.trim().split(/[\n。！？]|(?<=[.!?])\s/)[0] ||
+    "Complete the assigned stage."
+  ).slice(0, 240);
+}
+
+export function checkResume(
+  prior: { role: string; assignment: Assignment },
+  role: string,
+  current: Assignment,
+) {
+  if (
+    prior.role !== role ||
+    prior.assignment.artifact_task_id !== current.artifact_task_id
+  )
+    throw new Error("Cannot resume a different role or artifact task");
+  if (
+    role === "dsp-reviewer" &&
+    (prior.assignment.stage !== current.stage ||
+      prior.assignment.context_id !== current.context_id)
+  )
+    throw new Error(
+      "Independent Reviewer requires a new session for a different stage or evidence version",
+    );
+}

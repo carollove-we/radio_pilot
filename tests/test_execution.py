@@ -8,7 +8,12 @@ from pathlib import Path
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_execution import FinalFlowgraphExecutor
 from gnu_radio_execution.executor import host_process
-from tests.test_dsp_experiment import _approve_core, _document, _review
+from tests.test_dsp_experiment import (
+    _approve_core,
+    _document,
+    _review,
+    _review_after_read,
+)
 from tests.test_simulation import _fixture, _installed_grc
 
 
@@ -38,7 +43,7 @@ class HostProcessTests(unittest.TestCase):
                 result = host_process(
                     [sys.executable, "-c", "import time;time.sleep(30)"],
                     Path(directory),
-                    20,
+                    None,
                     stop,
                 )
             finally:
@@ -71,7 +76,9 @@ class FinalExecutionTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 executor.prepare()
-            review = workflow.review(_review(plan, receipt["experiment_id"]))
+            review = _review_after_read(
+                workflow, _review(plan, receipt["experiment_id"])
+            )
             executor.workflow.expected_review_id = review["review_id"]
             workflow.generate()
             compiled = workflow.compile()
@@ -88,7 +95,6 @@ class FinalExecutionTests(unittest.TestCase):
                     "experiment_review_id": review["review_id"],
                     "dsp_compile_report_id": compiled["report_id"],
                     "simulation_report_id": simulation["report_id"],
-                    "prediction_results": simulation["prediction_checks"],
                     "original_compile_report_id": delivery["compile_report_id"],
                     "route": "release",
                     "stage": "delivery",
@@ -98,6 +104,13 @@ class FinalExecutionTests(unittest.TestCase):
                     "remaining_uncertainty": [],
                 }
             )
+            stored = workflow.analysis_get()["document"]
+            self.assertEqual(
+                simulation["prediction_checks"], stored["prediction_results"]
+            )
+            invalid = dict(stored, prediction_results=[{"observed": "invented"}])
+            with self.assertRaisesRegex(ValueError, "prediction_results"):
+                workflow.report(invalid)
             result = executor.run()
             self.assertEqual("executed", result["outcome"])
             self.assertEqual(9600, result["outputs"][0]["metrics"]["frames"])

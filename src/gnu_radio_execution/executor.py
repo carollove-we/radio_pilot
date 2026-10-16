@@ -18,10 +18,11 @@ from gnu_radio_flowgraph_ir.current import (
     task_state_lock,
     write_pointer,
 )
+from gnu_radio_validation import validated
 
 
 def host_process(command, cwd, timeout, stop, callback=None):
-    """A bounded host process with a cancellable process group and bounded live logs."""
+    """A cancellable host process; only validation probes supply a deadline."""
     env = {
         name: os.environ[name]
         for name in (
@@ -64,7 +65,9 @@ def host_process(command, cwd, timeout, stop, callback=None):
         try:
             while process.poll() is None:
                 publish()
-                if stop.is_set() or time.monotonic() - started >= timeout:
+                if stop.is_set() or (
+                    timeout is not None and time.monotonic() - started >= timeout
+                ):
                     reason = "stopped" if stop.is_set() else "timed_out"
                     os.killpg(process.pid, signal.SIGTERM)
                     try:
@@ -104,14 +107,8 @@ class FinalFlowgraphExecutor:
         expected_ir_id,
         expected_experiment_id,
         expected_review_id,
-        timeout_seconds=30,
-        gui_duration_seconds=10,
         output_callback=None,
     ):
-        if not 1 <= timeout_seconds <= 600:
-            raise ValueError("execution timeout must be between 1 and 600 seconds")
-        if not 1 <= gui_duration_seconds <= 300:
-            raise ValueError("GUI duration must be between 1 and 300 seconds")
         self.workflow = DspExperimentWorkflow(
             state_dir,
             task_id,
@@ -123,8 +120,6 @@ class FinalFlowgraphExecutor:
         )
         self.state = self.workflow.state_dir
         self.task_id = task_id
-        self.timeout = timeout_seconds
-        self.gui_duration = gui_duration_seconds
         self.callback = output_callback
         self.stop_event = threading.Event()
 
@@ -139,6 +134,7 @@ class FinalFlowgraphExecutor:
             )
         return context
 
+    @validated
     def prepare_delivery(self):
         """Verify shared delivery gates without granting permission to execute hardware."""
         experiment, review = self.workflow._approved()
@@ -183,8 +179,6 @@ class FinalFlowgraphExecutor:
             for n in ir["nodes"]
         )
         gui = any(n["block_id"].startswith("qtgui_") for n in ir["nodes"])
-        if gui and self.gui_duration >= self.timeout:
-            raise ValueError("GUI duration must be shorter than execution timeout")
         if (
             gui
             and not hardware
@@ -242,23 +236,30 @@ class FinalFlowgraphExecutor:
         directory.mkdir(parents=True, exist_ok=False)
         compiled = context["compiled"]
         source = Path(compiled["python_path"])
-        command = [sys.executable, str(source)]
-        if context["gui"]:
-            command = [
+        write_pointer(
+            directory / "request.json",
+            {
+                "python_path": str(source),
+                "python_sha256": compiled["python_sha256"],
+                "task_id": self.task_id,
+                "output": str(directory),
+                "gui": context["gui"],
+                "inputs": context["inputs"],
+                "devices": [],
+            },
+        )
+        runtime = host_process(
+            [
                 sys.executable,
                 "-m",
-                "gnu_radio_execution.qt_worker",
-                "--python",
-                str(source),
-                "--task-id",
-                self.task_id,
-                "--duration",
-                str(self.gui_duration),
-                "--output",
-                str(directory),
-            ]
-        runtime = host_process(
-            command, directory, self.timeout, self.stop_event, self.callback
+                "gnu_radio_execution.worker",
+                "--request",
+                str(directory / "request.json"),
+            ],
+            directory,
+            None,
+            self.stop_event,
+            self.callback,
         )
         outcome = (
             "stopped"
@@ -283,23 +284,15 @@ class FinalFlowgraphExecutor:
             elif outcome == "executed":
                 outcome = "output_missing"
             outputs.append(observation)
-        window = (
-            _json(directory / "window.json")
-            if (directory / "window.json").is_file()
+        lifecycle = (
+            _json(directory / "lifecycle.json")
+            if (directory / "lifecycle.json").is_file()
             else None
         )
-        screenshot = directory / "screenshot.png"
-        if (
-            context["gui"]
-            and outcome == "executed"
-            and not (
-                window
-                and window.get("window_opened")
-                and window.get("screenshot_saved")
-                and screenshot.is_file()
-            )
+        if outcome == "executed" and not (
+            lifecycle and lifecycle["started"] and lifecycle["wait_completed"]
         ):
-            outcome = "display_failed"
+            outcome = "runtime_failed"
         for item in context["inputs"]:
             path = Path(item["path"])
             if not path.is_file() or _sha256(path) != item["sha256"]:
@@ -324,11 +317,7 @@ class FinalFlowgraphExecutor:
                 "inputs": context["inputs"],
                 "outputs": outputs,
                 "runtime": runtime,
-                "gui": window,
-                "screenshot": str(screenshot) if screenshot.is_file() else None,
-                "screenshot_sha256": _sha256(screenshot)
-                if screenshot.is_file()
-                else None,
+                "lifecycle": lifecycle,
                 "outcome": outcome,
                 "recorded_at": _now(),
             }

@@ -1,4 +1,3 @@
-import copy
 import json
 import math
 import tempfile
@@ -6,7 +5,12 @@ import unittest
 from pathlib import Path
 
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
-from tests.test_dsp_experiment import _approve_core, _document, _review
+from tests.test_dsp_experiment import (
+    _approve_core,
+    _document,
+    _review,
+    _review_after_read,
+)
 from tests.test_simulation import _fixture, _installed_grc
 
 
@@ -90,7 +94,7 @@ def measure(captures):
             receipt = workflow.submit(document)
             with self.assertRaises(ValueError):
                 workflow.generate()
-            review = workflow.review(_review(document, receipt["experiment_id"]))
+            review = _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
             compiled = workflow.compile()
             result = workflow.run()
@@ -117,10 +121,10 @@ def measure(captures):
                 "self_check": ["Actual PCM samples were read"],
                 "remaining_uncertainty": [],
             }
-            with self.assertRaisesRegex(ValueError, "predicted types/values"):
-                workflow.report(analysis)
-            analysis["prediction_results"] = copy.deepcopy(result["prediction_checks"])
             workflow.report(analysis)
+            self.assertNotIn("prediction_results", analysis)
+            with self.assertRaisesRegex(ValueError, "predicted types/values"):
+                workflow.report({**analysis, "prediction_results": []})
             self.assertEqual(
                 result["prediction_checks"],
                 workflow.analysis_get()["document"]["prediction_results"],
@@ -169,7 +173,7 @@ def measure(captures):
                 }
             ]
             receipt = workflow.submit(document)
-            workflow.review(_review(document, receipt["experiment_id"]))
+            _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             plan["measurement_program"]["source"] += "# revised measurement source\n"
             revised = workflow.submit(document)
             self.assertNotEqual(receipt["experiment_id"], revised["experiment_id"])

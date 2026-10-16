@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import { Badge } from "./Status";
+import { AgentActivity, CurrentAgent, type Activity } from "./AgentActivity";
 import type { AgentMessage, Question, State } from "./types";
 function aborted(error: unknown) {
   return (
@@ -28,6 +29,32 @@ export function Chat({
     queryKey: ["messages", id],
     queryFn: () => api<AgentMessage[]>(taskPath(id) + "/messages"),
   });
+  const agents = useQuery({
+    queryKey: ["agents", id],
+    queryFn: () => api<Activity[]>(taskPath(id) + "/agents"),
+    refetchInterval: busy ? 2000 : false,
+  });
+  const latest = messages.data
+    ?.filter((m) => m.info.role === "assistant")
+    .at(-1);
+  const delegation = latest?.parts
+    .slice()
+    .reverse()
+    .find(
+      (p) =>
+        p.tool === "task" &&
+        ["running", "pending"].includes(p.state?.status || ""),
+    );
+  const current = agents.data?.find((a) => a.status === "running");
+  const plannerTool = latest?.parts
+    .slice()
+    .reverse()
+    .find(
+      (p) =>
+        p.type === "tool" &&
+        p.tool !== "task" &&
+        ["running", "pending"].includes(p.state?.status || ""),
+    );
   const questions = useQuery({
     queryKey: ["questions", id],
     queryFn: () => api<Question[]>(taskPath(id) + "/questions"),
@@ -84,6 +111,16 @@ export function Chat({
           conversation history.
         </p>
       )}
+      {busy && (
+        <CurrentAgent
+          activity={current}
+          delegation={delegation}
+          plannerTool={plannerTool}
+        />
+      )}
+      {agents.error && (
+        <p className="error">子 Agent 动态：{agents.error.message}</p>
+      )}
       <div className="messages">
         {messages.data?.map((m) => (
           <article className={"message " + m.info.role} key={m.info.id}>
@@ -92,20 +129,26 @@ export function Chat({
                 {m.info.role === "user" ? "You" : (m.info.agent ?? "Agent")}
               </small>
             )}
-            {m.parts
-              .filter((p) => p.type === "text" && !p.synthetic)
-              .map((p) => (
+            {m.parts.map((p) =>
+              p.type === "text" && !p.synthetic ? (
                 <p key={p.id}>{p.text}</p>
-              ))}
-            {m.parts
-              .filter((p) => p.type === "tool")
-              .map((p) => (
+              ) : p.type !== "tool" ? null : p.tool === "task" ? (
+                <AgentActivity
+                  key={p.id}
+                  id={id}
+                  part={p}
+                  activity={agents.data?.find(
+                    (a) => a.session_id === p.state?.metadata?.sessionId,
+                  )}
+                />
+              ) : (
                 <div className="tool-message" key={p.id}>
                   <code>{p.tool}</code>
                   <Badge status={p.state?.status ?? "pending"} />
                   {p.state?.error && <p>{p.state.error}</p>}
                 </div>
-              ))}
+              ),
+            )}
             {aborted(m.info.error) && <small>Turn stopped.</small>}
             {Boolean(m.info.error) && !aborted(m.info.error) && (
               <pre className="error">

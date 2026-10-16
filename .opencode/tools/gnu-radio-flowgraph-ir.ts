@@ -1,19 +1,13 @@
+import { jsonTool } from "../lib/json-schema";
 import path from "node:path";
-import { tool } from "@opencode-ai/plugin";
 import { spawnPython } from "../lib/agent-process";
-import flowgraphSchema from "../../src/gnu_radio_artifact_schema/schemas/flowgraph-ir-v1.schema.json";
 
-import { zodFromJsonSchema } from "../lib/json-schema";
 import { stateForSession } from "../lib/task-state";
 
-export const emit = tool({
+export const emit = jsonTool("gnu-radio-flowgraph-ir_emit", {
   description:
     "Record the Planner's complete formal GNU Radio flowgraph IR. Deterministic checks cover schema, catalog references, typed bindings, ports, and obvious type compatibility; DSP correctness and simulation remain unverified.",
-  args: {
-    document: zodFromJsonSchema(flowgraphSchema).describe(
-      "Complete formal flowgraph object using schema_version flowgraph-ir/v1",
-    ),
-  },
+
   async execute(args, context) {
     const state = stateForSession(context.worktree, context.sessionID);
     const child = spawnPython(
@@ -48,6 +42,6 @@ export const emit = tool({
       );
     }
     const receipt = JSON.parse(stdout);
-    return JSON.stringify({ ...receipt, task_id: state.taskID }, null, 2);
+    return JSON.stringify({ ...receipt, task_id: state.taskID });
   },
 });

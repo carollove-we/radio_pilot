@@ -12,6 +12,8 @@ export type Port = {
   dtype: string;
   dtype_options?: string[];
   vlen?: unknown;
+  optional?: boolean | string;
+  item_size?: number | null;
 };
 export type Parameter = {
   id: string;
@@ -32,6 +34,13 @@ export type Block = {
   documentation?: string;
   source?: string;
 };
+export type InstancePorts = Record<
+  string,
+  Pick<Block, "inputs" | "outputs"> & {
+    definition_source?: string;
+    definition_sha256?: string;
+  }
+>;
 export type IRNode = {
   id: string;
   block_id: string;
@@ -81,6 +90,7 @@ export type State = {
     schema: string;
     semantic: string;
     errors: ApiError[];
+    ports?: InstancePorts;
     scope?: string;
   };
   hardware: { status: string; issues: unknown[] };
@@ -114,7 +124,13 @@ export type AgentMessage = {
     text?: string;
     synthetic?: boolean;
     tool?: string;
-    state?: { status: string; error?: string };
+    state?: {
+      status: string;
+      error?: string;
+      input?: { subagent_type?: string; description?: string };
+      metadata?: { sessionId?: string };
+      time?: { start?: number; end?: number };
+    };
   }[];
 };
 export type Question = {

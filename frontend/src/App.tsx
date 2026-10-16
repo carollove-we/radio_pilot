@@ -203,7 +203,11 @@ function Dashboard() {
                   <td>
                     <Badge status={p.status} />
                   </td>
-                  <td>{new Date(p.updated_at).toLocaleString()}</td>
+                  <td>
+                    {p.updated_at
+                      ? new Date(p.updated_at).toLocaleString()
+                      : "Unknown"}
+                  </td>
                   <td>
                     <Badge status={p.simulation} />
                   </td>
@@ -400,6 +404,7 @@ function Workspace({ id }: { id: string }) {
             ir ? (
               <Canvas
                 ir={ir}
+                ports={data.validation.ports}
                 registry={blocks}
                 layout={data.layout}
                 mutate={(o) => mutation.mutate(o)}
@@ -477,6 +482,9 @@ function Workspace({ id }: { id: string }) {
             <>
               {ir && (
                 <Properties
+                  ports={
+                    selected ? data.validation.ports?.[selected] : undefined
+                  }
                   key={selected ?? "empty"}
                   node={ir.nodes.find((n) => n.id === selected)}
                   registry={blocks.find(

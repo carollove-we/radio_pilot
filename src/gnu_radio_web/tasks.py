@@ -8,8 +8,11 @@ from gnu_radio_review.context import ReviewContextBuilder
 from gnu_radio_review.hardware import hardware_review_issues
 from gnu_radio_review.store import ReviewArtifactStore
 from gnu_radio_review.task_spec import TaskSpecStore
+from gnu_radio_validation import validated
 
+from .activity import ActivityEvidence, message_activity
 from .errors import WebError
+from .recorded import results as recorded_results
 
 TEMPLATES = [
     {
@@ -64,6 +67,15 @@ class Tasks:
         self.runtime_running = set()
         self.final_running = set()
         self.locks = {}
+        self.activity_evidence = ActivityEvidence(artifacts)
+        self.repository.on_activity = lambda task, project: self.events.publish(
+            task, "project_updated", project=project
+        )
+
+    def reconcile_artifacts(self, task_id):
+        self.repository.reconcile_activity(
+            task_id, self.activity_evidence.collect(task_id)
+        )
 
     def project(self, task_id):
         self.artifacts.state(task_id)
@@ -88,7 +100,9 @@ class Tasks:
                     state.name,
                     spec["source_session_id"],
                     spec["messages"][0]["text"][:80],
+                    historical=True,
                 )
+                self.reconcile_artifacts(state.name)
             except (OSError, ValueError, WebError):
                 continue
 
@@ -116,8 +130,17 @@ class Tasks:
                 raise WebError(
                     "TASK_BUSY", "Wait for this task's current execution to finish", 409
                 )
-            await self.bridge.capture(project["session_id"], text)
-            TaskSpecStore().load(self.artifacts.state(task_id))
+            captured = await self.bridge.capture(project["session_id"], text)
+            spec = TaskSpecStore().load(self.artifacts.state(task_id))
+            records = message_activity((captured or {}).get("info", {}))
+            if records:
+                self.repository.reconcile_activity(task_id, records)
+            else:
+                self.repository.activity(
+                    task_id,
+                    "user-message",
+                    event_key=f"user-message:{spec['messages'][-1]['message_id']}",
+                )
             self.events.publish(task_id, "task_spec_updated", invalidated=True)
             await self.bridge.continue_task(task_id, project["session_id"])
 
@@ -129,11 +152,14 @@ class Tasks:
             await self.bridge.continue_task(
                 task_id, project["session_id"], review_only=review_only
             )
+            self.repository.activity(task_id, "agent-continued")
 
     async def stop_agent(self, task_id):
         async with self.locks.setdefault(task_id, asyncio.Lock()):
             project = self.project(task_id)
-            return await self.bridge.stop(task_id, project["session_id"])
+            result = await self.bridge.stop(task_id, project["session_id"])
+            self.repository.activity(task_id, "agent-stopped")
+            return result
 
     def workflow(self, task_id, **kwargs):
         return DspExperimentWorkflow(
@@ -144,6 +170,7 @@ class Tasks:
             **kwargs,
         )
 
+    @validated
     def snapshot(self, task_id):
         project = self.project(task_id)
         state = self.artifacts.state(task_id)
@@ -260,75 +287,16 @@ class Tasks:
                         stages["original_review"]["status"] = "blocked"
                 if (state / "reviewer-clearance.json").exists():
                     try:
-                        workflow = self.workflow(task_id)
-                        context = workflow.context()
-                        experiment = context.get("experiment")
-                        if experiment:
-                            base = experiment_path(
-                                experiment["artifact"]["experiment_id"]
-                            )
-                            if (state / base / "simulation/report.json").exists():
-                                simulation = workflow.run_get()
-                                simulation_log = self.artifacts.read(
-                                    task_id, str(base / "simulation/runtime.log")
-                                )["content"]
-                                stages["simulation"] = {
-                                    "status": "passed"
-                                    if simulation["outcome"] == "passed"
-                                    else "failed",
-                                    "artifact_id": simulation["report_id"],
-                                }
-                            if (state / base / "delivery.json").exists():
-                                if simulation is None:
-                                    raise ValueError(
-                                        "Delivery has no current simulation report"
-                                    )
-                                # Read and verify existing evidence without writing artifacts.
-                                workflow.run_get()
-                                from gnu_radio_compile import GrcCompiler
-
-                                compiled = GrcCompiler(
-                                    state,
-                                    task_id,
-                                    self.settings.index,
-                                    self.settings.environment,
-                                ).get()
-                                delivery = self.artifacts.object(
-                                    task_id, str(base / "delivery.json")
-                                )
-                                if (
-                                    delivery["flowgraph_ir_id"]
-                                    != active["flowgraph_ir_id"]
-                                    or delivery["compile_report_id"]
-                                    != compiled["report_id"]
-                                    or delivery["simulation_report_id"]
-                                    != simulation["report_id"]
-                                    or any(
-                                        delivery.get(key) != compiled.get(key)
-                                        for key in (
-                                            "grc_path",
-                                            "grc_sha256",
-                                            "python_path",
-                                            "python_sha256",
-                                        )
-                                    )
-                                    or delivery.get("compile_outcome") != "compiled"
-                                    or delivery.get("route") != "release"
-                                    or delivery.get("task_id") != task_id
-                                    or delivery.get("experiment_id")
-                                    != experiment["artifact"]["experiment_id"]
-                                    or delivery.get("experiment_review_id")
-                                    != context["review"]["review_id"]
-                                ):
-                                    raise ValueError(
-                                        "Delivery does not match verified current evidence"
-                                    )
-                                stages["delivery"] = {
-                                    "status": "passed",
-                                    "artifact_id": compiled["report_id"],
-                                }
-                        if (state / "dsp-analysis.json").exists():
-                            analysis = workflow.analysis_get()
+                        recorded = recorded_results(self.workflow(task_id))
+                        context = recorded["context"]
+                        simulation, delivery, analysis = (recorded[k] for k in ("simulation", "delivery", "analysis"))
+                        if simulation:
+                            base = experiment_path(simulation["experiment_id"])
+                            simulation_log = self.artifacts.read(task_id, str(base / "simulation/runtime.log"))["content"]
+                            stages["simulation"] = {"status": "passed" if simulation["outcome"] == "passed" else "failed",
+                                                    "artifact_id": simulation["report_id"]}
+                        if delivery:
+                            stages["delivery"] = {"status": "passed", "artifact_id": delivery["compile_report_id"]}
                     except (ValueError, OSError, KeyError) as error:
                         integrity = str(error)
                 if issues:
@@ -400,6 +368,7 @@ class Tasks:
                 {
                     k: snapshot[k]
                     for k in (
+                        "project",
                         "active_ir",
                         "stages",
                         "status",
@@ -413,7 +382,6 @@ class Tasks:
             )
             if self.signatures.get(task_id) != signature:
                 self.signatures[task_id] = signature
-                self.repository.update(task_id)
                 self.events.publish(task_id, "state_updated", state=snapshot)
                 if snapshot["active_ir"]:
                     self.events.publish(

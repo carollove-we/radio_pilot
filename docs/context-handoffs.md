@@ -1,0 +1,63 @@
+# 阶段交接与证据读取
+
+本次仅调整交接、阶段上下文、证据读取及测试。Planner、Analyst、Reviewer 的分工、阶段顺序、独立审查、失败归属及硬件执行审批沿用原机制。
+
+`planner_stage.STAGES` 集中定义阶段角色、reader scope、提交工具和结果指针。宿主根据当前持久化状态生成交接，只包含 `artifact_task_id`、`stage`、`context_id`、`artifact_refs`、一句话 `goal`。Planner 的 prompt 只提供目标。恢复 Analyst 时自动复用本任务中已知的同角色会话，只补变化的引用；显式恢复也会校验任务与角色。Reviewer 仅能续用同阶段、同证据版本的独立会话。GNU 工具的 `task_id` 仍指产物任务，OpenCode `task.task_id` 仍指恢复会话。
+
+子 Agent 的长返回文本不会再复制给 Planner。宿主校验持久化原始审查／core／实验／分析产物及相应阅读凭据，返回 `stage/status/artifact_refs/route/error?`。子 Agent 没有提交、提交已过期、Reviewer 会话不符，或 Analyst 仅返回旧产物，均不能作为完成依据。
+
+所有 Agent context/status 别名复用 `gnu-radio-context_read`；这些读取入口不再扫描环境。环境刷新仍通过显式 environment_scan 完成。原有 Python workflow 方法继续供内部校验及诊断使用，不构成另一套 Agent 读取协议。
+
+## 证据包
+
+每个阶段提供一份精简完整上下文，保留可信 TaskSpec、原始／最新用户消息 ID、澄清引用、当前审查对象、边界和相关块定义。core 阶段保留原图及边界端点的块定义对照；experiment 阶段使用已批准 core、必要原图边界对照和独立实验对象，不再嵌套整份上游上下文。前置审批使用产物 ID、SHA-256 和结论引用。重复节点及实现源码使用包内 JSON Pointer `$ref`，完整内容只出现一次。实验中的测量源码、类型契约和预测对象完整保留；仿真适配器的块证据同时补齐。
+
+默认一次返回完整的 `content`，`complete=true`。本项目 OpenCode 1.18.31 默认工具输出上限为 51,200 字节；也读取项目 `opencode.json` 中的 `tool_output.max_bytes`。输出使用一行紧凑 JSON，无额外行数分页。
+
+仅当完整响应超过字节预算时，才把大型证据移为 `$artifact` 引用并列入 `required_artifacts`。继续用同一个工具，携带原 `task_id/scope/context_id` 和 `artifact_id` 读取。对象能放入预算时一次完整返回；对象本身也超限时才返回 `encoding=json-text`、字节位置和 `next_cursor`。分块按实际转义后的响应字节计算，不设固定页长。重组后可用返回的 SHA-256 校验完整对象。
+
+携带宿主 context_id 时可以省略 scope，由程序按缓存快照确定阶段；显式错误 scope 返回原 ID 和精确 retry_with，过期版本先保存新快照再返回可读取的新 ID。任务上下文显示实际阶段，不再固定标记 planning。
+
+context_id 绑定完整证据内容及传输预算。上下文快照按内容哈希复用；不可变历史、文件状态、环境内容或源码变化会使缓存重新校验。目录中的阅读记录、缓存与审批证明是 reader 自己的账本，不修改环境快照、IR、实验或历史业务产物。目录扫描索引若只保存了截断源码，reader 仅从 SHA-256 与记录一致的安装文件恢复完整定义；无法恢复时保留缺失标记，拒绝批准。
+
+Analyst 最后只需引用 simulation_report_id，省略 prediction_results；宿主从经校验的报告关联完整预测、类型和实测值。显式提供的内容若不一致仍会拒绝，持久化分析产物继续包含全部检查对象。工具 JSON Schema 同时声明了仿真路径约束和 approved 时 findings 为空，减少运行后才暴露规则的重试。
+
+## 阅读凭据
+
+账本绑定产物任务、实际宿主会话、角色、阶段、context_id 和每个必需对象的覆盖进度。只有上下文及全部必需对象都取得且不存在已知缺失证据时，才向独立 Reviewer 返回 receipt。审批再次验证当前业务证据并核对账本。漏块、跳块、旧版本、不同预算、其他 Reviewer、Planner／Analyst 代读、已知截断或缺失审查对象均不能批准。
+
+同一会话已经完整读取相同版本时，携带 context_id 再读可返回 `unchanged=true`，复用本会话已有内容与凭据。其他 Reviewer 的首次读取始终返回实际证据。审批产物自身不会改变自己的证据版本；Analyst 修订反馈与 Reviewer 审查上下文分别绑定阶段，避免结论写入后使本次审批自我失效。
+
+## 离线对比：2026-10-15
+
+从已保存的 `task-545d00d60650495d` 和 `task-8c35a62fd4387ea4` 重建 core、experiment 的冻结输入，旧实现使用改动前保存的 reader 源码。旧上下文包含原有夹具和测量契约；新 experiment 上下文另外包含适配器块证据。没有启动模型、环境扫描或硬件，也没有改写这两个实验。
+
+| 保存任务 / scope | 读取次数 前→后 | 返回字节 前→后 | 估算 token 前→后 | 离线工具耗时 前→后 |
+|---|---:|---:|---:|---:|
+| 545d… / core | 8→1 | 43,124→28,494 | 10,781→7,124 | 2,028→206 ms |
+| 545d… / experiment | 12→1 | 70,361→48,943 | 17,590→12,236 | 2,424→207 ms |
+| 8c35… / core | 5→1 | 23,650→18,319 | 5,912→4,580 | 1,006→209 ms |
+| 8c35… / experiment | 8→1 | 45,334→39,128 | 11,334→9,782 | 1,726→216 ms |
+| 合计 | **33→4** | **182,469→134,884** | **45,617→33,722** | **7,183→839 ms** |
+
+读取次数减少 87.9%，字节与估算 token 减少约 26.1%，离线工具耗时减少约 88.3%。相同会话完整读过后再次读取，各阶段返回 279–291 字节。
+
+工具耗时是 5 次测量的中位数：每次读取启动独立 Python 子进程，计入启动、解析、传输和凭据落盘；冻结输入绕过业务验证，不含模型推理、网络、扫描、夹具校验或 GNU Radio 执行。纯进程内组装及读取合计约 39.8→28.2 ms。token 按 UTF-8 返回字节数 / 4 估算，不是模型供应商的实际计费值。这些数字不能外推为真实任务总耗时。
+
+复现材料位于 `.cache/context-benchmark/`（包含用户任务证据，未加入 Git）：
+
+```bash
+UV_CACHE_DIR=.cache/uv uv run --locked python scripts/benchmark_stage_context.py \
+  --inputs .cache/context-benchmark/inputs.json \
+  --before .cache/context-benchmark/before.json \
+  --baseline-implementation .cache/context-benchmark/evidence-before.py \
+  --repeats 5
+```
+
+冻结输入 SHA-256：`5c172e3e4e43d1f7966f2ebb037db09fa37f84c06f8ba11481ba0bcd0b8576c9`。
+旧 reader SHA-256：`878fa1fdff5dd1598dd81c2c60e270a780707244f426041548a14cfa54dd3f31`。
+详细原始结果：`.cache/context-benchmark/comparison.json`。
+
+验证：现有 uv 环境后端全量 261 项通过；前端及宿主工具测试 55 项通过，TypeScript 检查通过。覆盖消息／澄清引用、完整源码与预测、按字节分块、缺块／过期／改证据／错误会话／预算改变、只读副作用、阶段修订反馈、会话隔离与复用、短交接及持久化结果核验。Ruff 和 `git diff --check` 通过。
+
+后续真实模型 IQ→WAV 复跑见 [2026-10-16 工具调用审计](2026-10-16-iq-wav-tool-audit.md)；没有进行真实硬件复跑。旧版上下文与旧审批凭据不能跨协议继承，阶段检查会要求重新独立阅读和审查；原业务产物保留。OpenCode 重启后可以显式恢复已有 Analyst 会话，宿主的自动选用最近 Analyst 会话目前只在本次宿主进程内保留。

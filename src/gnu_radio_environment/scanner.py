@@ -8,10 +8,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Protocol
-
+from typing import Any, Protocol
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 ALSA_CARD = re.compile(r"^card\s+(\d+):\s+([^\[]+)\[([^\]]+)\],\s+device\s+(\d+):\s+([^\[]+)", re.IGNORECASE)
@@ -59,7 +59,7 @@ class SubprocessCommandRunner:
 
 
 class EnvironmentScanner:
-    """Create a privacy-preserving snapshot from bounded, read-only probes."""
+    """Create a snapshot with driver-ready serials from bounded, read-only probes."""
 
     def __init__(
         self,
@@ -82,6 +82,7 @@ class EnvironmentScanner:
             ("soapy", ["SoapySDRUtil", "--find"], self._parse_soapy),
             ("alsa_capture", ["arecord", "-l"], lambda output: self._parse_alsa(output, "input")),
             ("alsa_playback", ["aplay", "-l"], lambda output: self._parse_alsa(output, "output")),
+            ("alsa_playback_pcms", ["aplay", "-L"], self._parse_playback_pcms),
         )
         for name, command, parser in definitions:
             found, probe = self._probe_hardware(name, command, parser)
@@ -176,6 +177,13 @@ class EnvironmentScanner:
         return devices
 
     @staticmethod
+    def _parse_playback_pcms(output: str) -> list[dict[str, Any]]:
+        return [{"kind": "audio", "driver": "alsa", "model": f"Playback PCM {line}",
+                 "address": line, "capabilities": ["output"]}
+                for line in output.splitlines()
+                if line and not line[0].isspace() and line in {"default", "pipewire", "pulse"}]
+
+    @staticmethod
     def _parse_alsa(output: str, capability: str) -> list[dict[str, Any]]:
         devices: list[dict[str, Any]] = []
         for raw_line in output.splitlines():
@@ -205,19 +213,24 @@ class EnvironmentScanner:
             device["model"] = model
         serial = values.get("serial")
         if serial:
-            device["serial_fingerprint"] = hashlib.sha256(serial.encode("utf-8")).hexdigest()[:12]
+            device["serial"] = serial
         return device
 
     @staticmethod
     def _merge_devices(devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
         merged: dict[str, dict[str, Any]] = {}
+        counts: dict[str, int] = {}
         for device in devices:
             identity = json.dumps(
-                {key: device.get(key) for key in ("kind", "driver", "model", "address", "serial_fingerprint")},
+                {key: device.get(key) for key in ("kind", "driver", "model", "address", "serial")},
                 sort_keys=True,
                 separators=(",", ":"),
             )
             key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+            # Keep distinct SDR enumeration entries: duplicate serials are ambiguous.
+            counts[key] = counts.get(key, 0) + 1
+            if device["kind"] == "sdr" and counts[key] > 1:
+                key = f"{key}-{counts[key]}"
             if key not in merged:
                 merged[key] = {"device_id": f"device-{key}", **device}
             else:

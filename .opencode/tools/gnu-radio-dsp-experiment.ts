@@ -1,18 +1,10 @@
+import { jsonTool } from "../lib/json-schema";
 import path from "node:path";
-import { tool, type ToolContext } from "@opencode-ai/plugin";
+import type { ToolContext } from "@opencode-ai/plugin";
 import { spawnPython } from "../lib/agent-process";
-import coreSelectionSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-core-selection-v1.schema.json";
-import coreReviewSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-core-review-v1.schema.json";
-import experimentSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-experiment-v1.schema.json";
-import experimentReviewSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-experiment-review-v1.schema.json";
-import analysisSchema from "../../src/gnu_radio_artifact_schema/schemas/dsp-analysis-v1.schema.json";
+import { readContext } from "../lib/context-reader";
 
-import { zodFromJsonSchema } from "../lib/json-schema";
-import {
-  stateForSession,
-  stateForTaskID,
-  taskIDPattern,
-} from "../lib/task-state";
+import { stateForSession, stateForTaskID } from "../lib/task-state";
 
 async function invoke(
   action: string,
@@ -21,6 +13,7 @@ async function invoke(
   stateDir: string,
   document?: object,
   expected?: { irID: string; experimentID: string; reviewID: string },
+  evidenceReceipt?: string,
 ): Promise<string> {
   const worktree = context.worktree;
   const args = [
@@ -34,6 +27,12 @@ async function invoke(
     taskID,
   ];
   if (document !== undefined) args.push("--document", JSON.stringify(document));
+  if (["core-review", "review"].includes(action)) {
+    if (context.agent !== "dsp-reviewer")
+      throw new Error("Independent Reviewer required");
+    args.push("--reviewer-session", context.sessionID);
+    if (evidenceReceipt) args.push("--evidence-receipt", evidenceReceipt);
+  }
   if (expected !== undefined)
     args.push(
       "--expect-ir-id",
@@ -64,48 +63,13 @@ async function invoke(
   if (result.task_id !== undefined && result.task_id !== taskID) {
     throw new Error("DSP experiment result belongs to another task");
   }
-  return JSON.stringify(result, null, 2);
+  return JSON.stringify(result);
 }
 
-const parentTaskID = tool.schema
-  .string()
-  .regex(taskIDPattern)
-  .describe(
-    "Exact parent task ID supplied by Planner; do not use the child session ID",
-  );
-const expectedIDs = {
-  expected_ir_id: tool.schema.string().regex(/^flowgraph-ir-[a-f0-9]{16}$/),
-  expected_experiment_id: tool.schema
-    .string()
-    .regex(/^dsp-experiment-[a-f0-9]{16}$/),
-  expected_review_id: tool.schema
-    .string()
-    .regex(/^dsp-experiment-review-[a-f0-9]{16}$/),
-};
-
-// Historical artifacts retain the v1 read schema; every new tool submission
-// advertises the reviewed measurement program as required.
-const experimentSubmissionSchema = {
-  ...experimentSchema,
-  properties: {
-    ...experimentSchema.properties,
-    simulation_plan: {
-      ...experimentSchema.properties.simulation_plan,
-      required: [
-        ...experimentSchema.properties.simulation_plan.required,
-        "measurement_program",
-      ],
-    },
-  },
-};
-
-export const core_submit = tool({
+export const core_submit = jsonTool("gnu-radio-dsp-experiment_core_submit", {
   description:
     "Select DSP computation nodes from the cleared original IR. The tool projects the exact core and records it for independent core review; it does not create simulation input or GRC.",
-  args: {
-    task_id: parentTaskID,
-    document: zodFromJsonSchema(coreSelectionSchema),
-  },
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke(
@@ -118,23 +82,20 @@ export const core_submit = tool({
   },
 });
 
-export const core_context = tool({
+export const core_context = jsonTool("gnu-radio-dsp-experiment_core_context", {
   description:
-    "Load the cleared original IR, trusted user request and clarifications, exact DSP core projection, and current independent core review.",
-  args: { task_id: parentTaskID },
+    "Read complete compact core-stage evidence. Large immutable objects are referenced only if needed for the output budget.",
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
-    return invoke("core-context", context, state.taskID, state.stateDir);
+    return readContext(state.taskID, "core", context);
   },
 });
 
-export const core_review = tool({
+export const core_review = jsonTool("gnu-radio-dsp-experiment_core_review", {
   description:
     "Reviewer records an independent decision on DSP core selection and boundary coverage, before any simulation input is generated.",
-  args: {
-    task_id: parentTaskID,
-    document: zodFromJsonSchema(coreReviewSchema),
-  },
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke(
@@ -143,17 +104,19 @@ export const core_review = tool({
       state.taskID,
       state.stateDir,
       args.document,
+      undefined,
+      args.evidence_receipt,
     );
   },
 });
 
-export const core_status = tool({
+export const core_status = jsonTool("gnu-radio-dsp-experiment_core_status", {
   description:
     "Planner verifies the persisted DSP core selection and independent core-review decision.",
-  args: {},
+
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID);
-    return invoke("core-context", context, state.taskID, state.stateDir);
+    return readContext(state.taskID, "core", context);
   },
 });
 
@@ -169,13 +132,10 @@ function expectation(args: {
   };
 }
 
-export const submit = tool({
+export const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
   description:
     "Bind an independently approved DSP core to sourced facts, generated fixtures, simulation adapters, Analyst-defined measurement Python/output types, and frozen typed predictions. Reviewer must approve the entire method before execution. External IQ is not a simulation fixture; no GRC is generated.",
-  args: {
-    task_id: parentTaskID,
-    document: zodFromJsonSchema(experimentSubmissionSchema),
-  },
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke(
@@ -188,23 +148,20 @@ export const submit = tool({
   },
 });
 
-export const context = tool({
+export const context = jsonTool("gnu-radio-dsp-experiment_context", {
   description:
-    "Load exact original IR, DSP core projection, simulation graph, and current independent experiment review for the Planner-supplied task.",
-  args: { task_id: parentTaskID },
+    "Read compact experiment-stage evidence with the full method and predictions, or required immutable references when oversized.",
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
-    return invoke("context", context, state.taskID, state.stateDir);
+    return readContext(state.taskID, "experiment", context);
   },
 });
 
-export const review = tool({
+export const review = jsonTool("gnu-radio-dsp-experiment_review", {
   description:
     "Reviewer records the separate simulation-plan review of input provenance, fixture relevance, adapters, and pre-run predictions against an already approved DSP core. Only approved verdict opens simulation.",
-  args: {
-    task_id: parentTaskID,
-    document: zodFromJsonSchema(experimentReviewSchema),
-  },
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke(
@@ -213,24 +170,26 @@ export const review = tool({
       state.taskID,
       state.stateDir,
       args.document,
+      undefined,
+      args.evidence_receipt,
     );
   },
 });
 
-export const status = tool({
+export const status = jsonTool("gnu-radio-dsp-experiment_status", {
   description:
     "Planner reads the current DSP experiment and independent review from its own task state.",
-  args: {},
+
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID);
-    return invoke("context", context, state.taskID, state.stateDir);
+    return readContext(state.taskID, "experiment", context);
   },
 });
 
-export const generate = tool({
+export const generate = jsonTool("gnu-radio-dsp-experiment_generate", {
   description:
     "After independent approval, generate only the headless DSP simulation GRC, not the original full graph.",
-  args: { task_id: parentTaskID, ...expectedIDs },
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke(
@@ -244,10 +203,10 @@ export const generate = tool({
   },
 });
 
-export const compile = tool({
+export const compile = jsonTool("gnu-radio-dsp-experiment_compile", {
   description:
     "Compile approved DSP simulation GRC directly on the host with time and resource limits; retain Python and diagnostic evidence. This is not a network or filesystem sandbox.",
-  args: { task_id: parentTaskID, ...expectedIDs },
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke(
@@ -261,20 +220,20 @@ export const compile = tool({
   },
 });
 
-export const compile_get = tool({
+export const compile_get = jsonTool("gnu-radio-dsp-experiment_compile_get", {
   description:
     "Planner verifies persisted DSP compilation report and Python hash.",
-  args: {},
+
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID);
     return invoke("compile-get", context, state.taskID, state.stateDir);
   },
 });
 
-export const run = tool({
+export const run = jsonTool("gnu-radio-dsp-experiment_run", {
   description:
     "Run approved compiled DSP experiment directly on the host with deterministic inputs and compare outputs to frozen Analyst predictions. No network or filesystem sandbox is provided.",
-  args: { task_id: parentTaskID, ...expectedIDs },
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke(
@@ -288,20 +247,20 @@ export const run = tool({
   },
 });
 
-export const run_get = tool({
+export const run_get = jsonTool("gnu-radio-dsp-experiment_run_get", {
   description:
     "Planner verifies persisted DSP simulation report, prediction checks, input, output, and runtime log hashes.",
-  args: {},
+
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID);
     return invoke("run-get", context, state.taskID, state.stateDir);
   },
 });
 
-export const finalize = tool({
+export const finalize = jsonTool("gnu-radio-dsp-experiment_finalize", {
   description:
     "Only after DSP predictions pass, generate and compile original approved full IR; return GRC/Python delivery or compiler fault.",
-  args: { task_id: parentTaskID, ...expectedIDs },
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke(
@@ -315,10 +274,10 @@ export const finalize = tool({
   },
 });
 
-export const report = tool({
+export const report = jsonTool("gnu-radio-dsp-experiment_report", {
   description:
-    "Persist Analyst fault attribution or release report, with self-check and verified review/compile/simulation evidence IDs.",
-  args: { task_id: parentTaskID, document: zodFromJsonSchema(analysisSchema) },
+    "Persist Analyst attribution/release with verified evidence IDs. Omit prediction_results: the host attaches exact prediction_checks from simulation_report_id.",
+
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke(
@@ -331,10 +290,10 @@ export const report = tool({
   },
 });
 
-export const analysis_get = tool({
+export const analysis_get = jsonTool("gnu-radio-dsp-experiment_analysis_get", {
   description:
     "Planner verifies the current persisted Analyst attribution and its linked evidence before routing a fault or release.",
-  args: {},
+
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID);
     return invoke("analysis-get", context, state.taskID, state.stateDir);

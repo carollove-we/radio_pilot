@@ -22,8 +22,6 @@ def main():
     parser.add_argument("--expected-ir-id", required=True)
     parser.add_argument("--expected-experiment-id", required=True)
     parser.add_argument("--expected-review-id", required=True)
-    parser.add_argument("--timeout-seconds", type=int, default=30)
-    parser.add_argument("--gui-duration-seconds", type=int, default=10)
     args = vars(parser.parse_args())
     args["block_index"] = args.pop("index")
     try:

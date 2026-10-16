@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import resource
@@ -9,6 +10,7 @@ import signal
 import subprocess
 import tempfile
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -18,25 +20,29 @@ from gnu_radio_artifact_schema import validate_compile_report
 from gnu_radio_flowgraph_ir.current import require_current_ir
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_review import ReviewerClearanceResolver
+from gnu_radio_validation import (
+    depend,
+    file_digest,
+    read_json,
+    read_text,
+    temporary_evidence,
+    verified,
+)
 
 
 def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return file_digest(path)
 
 
 def _json(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = read_json(path)
     if not isinstance(value, dict):
         raise ValueError(f"expected JSON object: {path}")
     return value
 
 
 def _semantic_grc(path: Path) -> dict[str, Any]:
-    graph = yaml.safe_load(path.read_text(encoding="utf-8"))
+    graph = yaml.safe_load(read_text(path))
     if not isinstance(graph, dict):
         raise ValueError(f"invalid GRC document: {path}")
     for block in [graph.get("options"), *graph.get("blocks", [])]:
@@ -52,6 +58,32 @@ def _report_id(report: dict[str, Any]) -> str:
         json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()[:16]
     return f"compile-report-{digest}"
+
+
+def _template_fingerprint(index: dict[str, Any]) -> str:
+    """Bind cached lowering to the installed template bytes, including implicit blocks."""
+    sources = {Path(block["source"]) for block in index["blocks"] if block.get("source")}
+    for directory in {path.parent for path in sources}:
+        depend(directory)
+        sources.update(directory.glob("*.block.yml"))
+    digest = hashlib.sha256()
+    digest.update(_sha256(Path(inspect.getfile(GrcEmitter))).encode())
+    for path in sorted(sources):
+        digest.update(str(path).encode())
+        digest.update(_sha256(path).encode() if path.is_file() else b"missing")
+    return digest.hexdigest()
+
+
+@lru_cache(maxsize=32)
+def _verify_grc_semantics(ir_json: str, task_id: str, semantic_json: str, templates: str) -> None:
+    # Successful validations only are cached. Every caller still resolves current
+    # approvals and hashes GRC, compiled Python, logs, and installed templates.
+    with temporary_evidence(), tempfile.TemporaryDirectory(prefix="gra-grc-check-") as directory:
+        expected = Path(directory) / f"{task_id}.grc"
+        GrcEmitter().emit(json.loads(ir_json), task_id, expected)
+        semantic = json.dumps(_semantic_grc(expected), sort_keys=True, separators=(",", ":"))
+        if semantic != semantic_json:
+            raise ValueError("GRC executable content does not match the reviewer-cleared IR")
 
 
 class GrcCompiler:
@@ -79,13 +111,15 @@ class GrcCompiler:
             raise ValueError("timeout must be between 1 and 120 seconds")
         self.timeout_seconds = timeout_seconds
 
+    @verified
     def _prepare(self) -> dict[str, Any]:
         clearance = _json(self.state_dir / "reviewer-clearance.json")
+        index = _json(self.block_index)
         ir = ReviewerClearanceResolver().resolve_from_history(
             clearance,
             self.state_dir / "flowgraphs",
             self.state_dir / "reviews",
-            _json(self.block_index),
+            index,
             _json(self.environment),
         )
         ir_id = ir["artifact"]["ir_id"]
@@ -93,11 +127,12 @@ class GrcCompiler:
         grc = self.state_dir / "generated" / ir_id / f"{self.task_id}.grc"
         if not grc.is_file() or grc.is_symlink():
             raise ValueError(f"missing exact task GRC: {grc}")
-        with tempfile.TemporaryDirectory(prefix="gra-grc-check-") as directory:
-            expected = Path(directory) / f"{self.task_id}.grc"
-            GrcEmitter().emit(ir, self.task_id, expected)
-            if _semantic_grc(expected) != _semantic_grc(grc):
-                raise ValueError("GRC executable content does not match the reviewer-cleared IR")
+        _verify_grc_semantics(
+            json.dumps(ir, sort_keys=True, separators=(",", ":")),
+            self.task_id,
+            json.dumps(_semantic_grc(grc), sort_keys=True, separators=(",", ":")),
+            _template_fingerprint(index),
+        )
         grc_hash = _sha256(grc)
         fingerprint = {
             "version": self.VERSION,
@@ -222,6 +257,7 @@ class GrcCompiler:
             os.replace(staging, destination)
         return report
 
+    @verified
     def get(self) -> dict[str, Any]:
         context = self._prepare()
         destination = (self.state_dir / "compilations" / context["ir"]["artifact"]["ir_id"]

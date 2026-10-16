@@ -716,11 +716,6 @@ td small {
   align-items: center;
   margin: 20px 0;
 }
-.execution-screenshot {
-  max-width: 100%;
-  border: 1px solid #dbe4df;
-  border-radius: 8px;
-}
 .binding-input input,
 .binding-input select {
   font-size: 11px;
@@ -1067,4 +1062,109 @@ td small {
 .comparison-table td small {
   color: #708581;
   margin-bottom: 4px;
+}
+.current-agent {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 12px;
+  background: #eaf5f2;
+  border-radius: 8px;
+}
+.current-agent strong,
+.current-agent span:not(.working-dot),
+.current-agent small {
+  display: block;
+}
+.current-agent div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.current-agent span:not(.working-dot) {
+  margin-top: 4px;
+}
+.current-agent small {
+  color: #709384;
+  margin-top: 4px;
+}
+.working-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #328d7b;
+  margin-top: 5px;
+}
+.agent-delegation {
+  border: 1px solid #dce8e5;
+  border-radius: 9px;
+  margin: 9px 0;
+  overflow: hidden;
+}
+.agent-delegation.active {
+  border-color: #7dbcb0;
+}
+.delegation-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 12px;
+  border: 0;
+  border-radius: 0;
+  background: #f7fbf9;
+  text-align: left;
+  color: inherit;
+}
+.delegation-heading {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.delegation-heading small {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.delegation-events {
+  padding: 0 12px 12px;
+  border-top: 1px solid #e4ece7;
+}
+.delegation-events ol {
+  list-style: none;
+  padding: 0 0 0 12px;
+  margin: 8px 0;
+  max-height: 380px;
+  overflow-y: auto;
+  border-left: 2px solid #e4ece7;
+}
+.agent-event {
+  padding: 8px 0;
+  border-bottom: 1px solid #edf2f0;
+  overflow-wrap: anywhere;
+}
+.agent-event > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agent-event code {
+  color: #789184;
+  font-size: 10px;
+}
+.agent-event p {
+  margin: 4px 0;
+}
+.agent-live-hint {
+  color: #567c70;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
 }

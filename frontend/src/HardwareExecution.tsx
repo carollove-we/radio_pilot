@@ -12,7 +12,7 @@ type Preflight = {
   checks: { name: string; status: string; evidence: unknown }[];
   binding: {
     flowgraph_ir_id: string;
-    duration_seconds: number;
+    termination: string;
     devices: unknown[];
     hardware_configuration?: unknown;
   };
@@ -42,7 +42,6 @@ const labels: Record<string, string> = {
 };
 export function HardwareExecution({ id, state }: { id: string; state: State }) {
   const path = taskPath(id) + "/hardware";
-  const [duration, setDuration] = useState(10);
   const [confirmed, setConfirmed] = useState(false);
   const [transmit, setTransmit] = useState(false);
   const current = useQuery({
@@ -56,13 +55,11 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
   useEffect(() => {
     setConfirmed(false);
     setTransmit(false);
-  }, [id, state.active_ir?.flowgraph_ir_id, preflight?.preflight_id, duration]);
+  }, [id, state.active_ir?.flowgraph_ir_id, preflight?.preflight_id]);
   const request = {
     base_ir_id: state.active_ir?.flowgraph_ir_id,
     experiment_id: state.context?.experiment?.artifact.experiment_id,
     review_id: state.context?.review?.review_id,
-    duration_seconds: duration,
-    timeout_seconds: Math.max(30, duration + 10),
   };
   const check = useMutation({
     mutationFn: () => api(path + "/preflight", "POST", request),
@@ -112,7 +109,6 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
   const valid =
     preflight?.passed &&
     preflight.binding.flowgraph_ir_id === state.active_ir?.flowgraph_ir_id &&
-    preflight.binding.duration_seconds === duration &&
     preflight.expires_at * 1000 > Date.now();
   const error = check.error || start.error || stop.error || current.error;
   return (
@@ -124,28 +120,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
         channel. Preflight opens the device without starting a stream. All seven
         checks must pass before approval.
       </p>
-      <label>
-        Hardware run duration (seconds)
-        <input
-          aria-label="Hardware run duration"
-          type="number"
-          min={1}
-          max={300}
-          disabled={!!busy}
-          value={duration}
-          onChange={(e) => setDuration(Number(e.target.value))}
-        />
-      </label>
-      <button
-        disabled={
-          !ready ||
-          !!busy ||
-          !Number.isFinite(duration) ||
-          duration < 1 ||
-          duration > 300
-        }
-        onClick={() => check.mutate()}
-      >
+      <button disabled={!ready || !!busy} onClick={() => check.mutate()}>
         {check.isPending ? "Checking hardware…" : "Run Hardware Preflight"}
       </button>
       {!ready && (
@@ -196,15 +171,15 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
           )}
           {!valid && (
             <p className="warning">
-              Preflight is blocked, expired or differs from the current IR or
-              duration. Run preflight again.
+              Preflight is blocked, expired or differs from the current IR. Run
+              preflight again.
             </p>
           )}
           <h3>Explicit Hardware Execution Approval</h3>
           <p>
-            Approval is valid for one run of this configuration for {duration}{" "}
-            seconds. It expires with preflight after five minutes. The runner
-            rechecks device capabilities before starting.
+            Approval is valid for one run until completion, window close or
+            Stop. Permission to start expires with preflight after five minutes.
+            The runner rechecks device capabilities before starting.
           </p>
           <label>
             <input
@@ -213,7 +188,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
               disabled={!valid || !!busy}
               onChange={(e) => setConfirmed(e.target.checked)}
             />
-            I approve this hardware configuration and execution duration.
+            I approve this hardware configuration until completion or Stop.
           </label>
           {preflight.contains_tx && (
             <label>

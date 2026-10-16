@@ -46,7 +46,6 @@ const preflight = {
   ],
   binding: {
     flowgraph_ir_id: "ir-current",
-    duration_seconds: 10,
     devices: [{ frequency_hz: 100e6 }],
   },
 };
@@ -80,7 +79,7 @@ it("explicitly binds approval and execution to the displayed preflight", async (
   show();
   fireEvent.click(
     await screen.findByLabelText(
-      "I approve this hardware configuration and execution duration.",
+      "I approve this hardware configuration until completion or Stop.",
     ),
   );
   fireEvent.click(screen.getByText("Approve and run hardware"));
@@ -92,8 +91,6 @@ it("explicitly binds approval and execution to the displayed preflight", async (
         base_ir_id: "ir-current",
         experiment_id: "experiment-current",
         review_id: "review-current",
-        duration_seconds: 10,
-        timeout_seconds: 30,
         preflight_id: "preflight-current",
         approval_id: "approval-current",
       },
@@ -106,8 +103,6 @@ it("explicitly binds approval and execution to the displayed preflight", async (
       base_ir_id: "ir-current",
       experiment_id: "experiment-current",
       review_id: "review-current",
-      duration_seconds: 10,
-      timeout_seconds: 30,
       preflight_id: "preflight-current",
       confirmed: true,
       transmit_confirmed: false,
@@ -122,7 +117,7 @@ it("requires separate RF transmit confirmation for TX", async () => {
   show();
   fireEvent.click(
     await screen.findByLabelText(
-      "I approve this hardware configuration and execution duration.",
+      "I approve this hardware configuration until completion or Stop.",
     ),
   );
   expect(
@@ -152,7 +147,7 @@ it.each([
   expect(
     (
       (await screen.findByLabelText(
-        "I approve this hardware configuration and execution duration.",
+        "I approve this hardware configuration until completion or Stop.",
       )) as HTMLInputElement
     ).disabled,
   ).toBe(true);
@@ -161,28 +156,23 @@ it.each([
       .disabled,
   ).toBe(true);
 });
-it("changing duration invalidates preflight and resets confirmation", async () => {
+it("has no duration setting and never sends run deadlines", async () => {
   vi.mocked(api).mockResolvedValue(status);
   show();
-  fireEvent.click(
-    await screen.findByLabelText(
-      "I approve this hardware configuration and execution duration.",
+  await screen.findByText("Explicit Hardware Execution Approval");
+  expect(screen.queryByRole("spinbutton")).toBeNull();
+  fireEvent.click(screen.getByText("Run Hardware Preflight"));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(
+      "/tasks/task-test/hardware/preflight",
+      "POST",
+      {
+        base_ir_id: "ir-current",
+        experiment_id: "experiment-current",
+        review_id: "review-current",
+      },
     ),
   );
-  fireEvent.change(screen.getByLabelText("Hardware run duration"), {
-    target: { value: "20" },
-  });
-  expect(
-    (screen.getByText("Approve and run hardware") as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  expect(
-    (
-      screen.getByLabelText(
-        "I approve this hardware configuration and execution duration.",
-      ) as HTMLInputElement
-    ).checked,
-  ).toBe(false);
 });
 it("stops a running hardware process", async () => {
   vi.mocked(api).mockResolvedValue({ ...status, running: true });

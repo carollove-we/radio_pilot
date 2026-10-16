@@ -1,13 +1,13 @@
+import { jsonTool } from "../lib/json-schema";
 import path from "node:path";
-import { tool } from "@opencode-ai/plugin";
 import { spawnPython } from "../lib/agent-process";
 
 import { stateForSession } from "../lib/task-state";
 
-export const generate = tool({
+export const generate = jsonTool("gnu-radio-grc_generate", {
   description:
     "Resolve this task's Reviewer clearance through immutable IR and Review history, then generate and round-trip-check a .grc file. Select qt_gui when the IR has qtgui_* blocks, otherwise no_gui. Does not compile, render a GUI, run, or access hardware.",
-  args: {},
+
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID);
     const child = spawnPython(

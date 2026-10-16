@@ -5,8 +5,9 @@ import json
 import sys
 from pathlib import Path
 
-from .scanner import EnvironmentScanner
+from gnu_radio_hardware.capabilities import overview
 
+from .scanner import EnvironmentScanner
 
 DEFAULT_OUTPUT = Path(".cache/gnu-radio-environment/snapshot.json")
 
@@ -32,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-        json.dump({**snapshot, "output": str(args.output)}, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
+        json.dump({**snapshot, "output": str(args.output), "hardware_preflight": overview()}, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return 0
     except (OSError, ValueError) as error:

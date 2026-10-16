@@ -68,9 +68,14 @@ React WebUI 已提供项目 Dashboard、IR 图编辑、独立审批状态、Open
 支持 OpenAI-compatible Chat Completions 接口，并可清除已有连接。密钥进入 OpenCode
 本机凭据存储，不写入 IR 或任务报告；保存后的模型用于后续 Agent 消息与继续任务。
 交付通过后，`Execution` 页可运行完整流图、
-停止执行并查看 QtGUI 截图。执行器核对当前审批、仿真、Analyst 放行及编译哈希，
+停止执行。GUI 与非 GUI 共用生命周期，执行到 EOF、用户关闭窗口或点击停止；不设置默认执行期限，也不自动截图。执行器核对当前审批、仿真、Analyst 放行及编译哈希，
 通过 uv 环境在主机直接执行。两组真实 IQ → WAV / QtGUI 验收和结构优化建议见
 [`docs/2026-10-04-repair-executor-e2e.md`](docs/2026-10-04-repair-executor-e2e.md)。
+
+IR 参数和变量支持一维整数、实数及复数数组，例如 FIR taps；格式与校验规则见
+[数值参数数组](docs/array-parameters.md)。
+参数驱动的端口数量、类型、向量长度与可见性由安装版 GRC 统一解析，详见
+[动态端口](docs/dynamic-ports.md)。
 
 测试包括原 IR 与 Review 身份、DSP 核心原样投影及边界、核心与测试方案两道审批门禁、
 运行前预测匹配、原流图后置编译与产物防篡改。当前 DSP 主路径的真实编译及运行
@@ -106,7 +111,7 @@ dsp-experiments/<experiment-id>/
 generated/<original-ir-id>/<task-id>.grc  原 IR 的完整 GRC
 compilations/<original-ir-id>/<compile-id>/  原 IR 的 Python 与编译证据
 execution.json                        最近一次完整流图执行报告
-executions/<execution-id>/             独立执行报告、stdout/stderr 和 QtGUI 截图
+executions/<execution-id>/             独立执行报告、stdout/stderr 和生命周期
 ```
 
 `.cache/` 不进入 Git。Agent 提交的文档由 `src/gnu_radio_artifact_schema/schemas/`

@@ -18,23 +18,26 @@ class HardwareApiTests(unittest.TestCase):
             "base_ir_id": self.ir,
             "experiment_id": "exp-test",
             "review_id": "review-test",
-            "duration_seconds": 1,
-            "timeout_seconds": 4,
             **extra,
         }
 
-    def context(self):
+    def context(self, finite=False):
         source = self.root / "surrogate.py"
         source.write_text(
             SURROGATE.replace("task_1234567890abcdef", self.task.replace("-", "_"))
         )
+        if finite:
+            source.write_text(
+                source.read_text().replace(
+                    "self.connect(self.source, self.throttle, self.sink)",
+                    "self.head = blocks.head(gr.sizeof_float, 4800); self.connect(self.source, self.throttle, self.head, self.sink)",
+                )
+            )
         devices = [device_request()]
         return {
             "binding": {
                 "flowgraph_ir_id": self.ir,
                 "devices": devices,
-                "duration_seconds": 1,
-                "timeout_seconds": 4,
             },
             "devices": devices,
             "errors": [],
@@ -77,7 +80,7 @@ class HardwareApiTests(unittest.TestCase):
         )
 
     def test_end_to_end_approval_background_runner_report_and_one_use(self):
-        context = self.context()
+        context = self.context(finite=True)
         with (
             patch.object(
                 HardwareExecution, "context", side_effect=lambda: copy.deepcopy(context)
@@ -135,9 +138,7 @@ class HardwareApiTests(unittest.TestCase):
         self.assertEqual(409, response.status_code)
         self.app.state.tasks.bridge.statuses[self.task] = "idle"
         context = self.context()
-        context["binding"]["duration_seconds"] = 10
-        context["binding"]["timeout_seconds"] = 15
-        request = self.request(duration_seconds=10, timeout_seconds=15)
+        request = self.request()
         with (
             patch.object(
                 HardwareExecution, "context", side_effect=lambda: copy.deepcopy(context)

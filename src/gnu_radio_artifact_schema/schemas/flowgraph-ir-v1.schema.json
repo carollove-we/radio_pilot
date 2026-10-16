@@ -75,17 +75,11 @@
         "required": ["id", "value_type", "value"],
         "properties": {
           "id": {"type": "string", "minLength": 1},
-          "value_type": {"enum": ["string", "integer", "number", "boolean", "null"]},
-          "value": {"type": ["string", "integer", "number", "boolean", "null"]},
+          "value_type": {"$ref": "#/$defs/typed_value/properties/value_type"},
+          "value": {},
           "note": {"type": "string"}
         },
-        "allOf": [
-          {"if": {"properties": {"value_type": {"const": "string"}}}, "then": {"properties": {"value": {"type": "string"}}}},
-          {"if": {"properties": {"value_type": {"const": "integer"}}}, "then": {"properties": {"value": {"type": "integer"}}}},
-          {"if": {"properties": {"value_type": {"const": "number"}}}, "then": {"properties": {"value": {"type": "number"}}}},
-          {"if": {"properties": {"value_type": {"const": "boolean"}}}, "then": {"properties": {"value": {"type": "boolean"}}}},
-          {"if": {"properties": {"value_type": {"const": "null"}}}, "then": {"properties": {"value": {"type": "null"}}}}
-        ]
+        "allOf": [{"$ref": "#/$defs/typed_value"}]
       }
     },
     "nodes": {
@@ -157,6 +151,24 @@
     }
   },
   "$defs": {
+    "complex_value": {
+      "type": "object", "additionalProperties": false,
+      "required": ["real", "imag"],
+      "properties": {"real": {"type": "number"}, "imag": {"type": "number"}}
+    },
+    "typed_value": {
+      "properties": {"value_type": {"enum": ["string", "integer", "number", "boolean", "null", "integer_array", "number_array", "complex_array"]}},
+      "allOf": [
+        {"if": {"properties": {"value_type": {"const": "string"}}}, "then": {"properties": {"value": {"type": "string"}}}},
+        {"if": {"properties": {"value_type": {"const": "integer"}}}, "then": {"properties": {"value": {"type": "integer"}}}},
+        {"if": {"properties": {"value_type": {"const": "number"}}}, "then": {"properties": {"value": {"type": "number"}}}},
+        {"if": {"properties": {"value_type": {"const": "boolean"}}}, "then": {"properties": {"value": {"type": "boolean"}}}},
+        {"if": {"properties": {"value_type": {"const": "null"}}}, "then": {"properties": {"value": {"type": "null"}}}},
+        {"if": {"properties": {"value_type": {"const": "integer_array"}}}, "then": {"properties": {"value": {"type": "array", "items": {"type": "integer"}}}}},
+        {"if": {"properties": {"value_type": {"const": "number_array"}}}, "then": {"properties": {"value": {"type": "array", "items": {"type": "number"}}}}},
+        {"if": {"properties": {"value_type": {"const": "complex_array"}}}, "then": {"properties": {"value": {"type": "array", "items": {"oneOf": [{"type": "number"}, {"$ref": "#/$defs/complex_value"}]}}}}}
+      ]
+    },
     "endpoint": {
       "type": "object",
       "additionalProperties": false,
@@ -174,16 +186,10 @@
           "required": ["kind", "value_type", "value"],
           "properties": {
             "kind": {"const": "literal"},
-            "value_type": {"enum": ["string", "integer", "number", "boolean", "null"]},
-            "value": {"type": ["string", "integer", "number", "boolean", "null"]}
+            "value_type": {"$ref": "#/$defs/typed_value/properties/value_type"},
+            "value": {}
           },
-          "allOf": [
-            {"if": {"properties": {"value_type": {"const": "string"}}}, "then": {"properties": {"value": {"type": "string"}}}},
-            {"if": {"properties": {"value_type": {"const": "integer"}}}, "then": {"properties": {"value": {"type": "integer"}}}},
-            {"if": {"properties": {"value_type": {"const": "number"}}}, "then": {"properties": {"value": {"type": "number"}}}},
-            {"if": {"properties": {"value_type": {"const": "boolean"}}}, "then": {"properties": {"value": {"type": "boolean"}}}},
-            {"if": {"properties": {"value_type": {"const": "null"}}}, "then": {"properties": {"value": {"type": "null"}}}}
-          ]
+          "allOf": [{"$ref": "#/$defs/typed_value"}]
         },
         {
           "type": "object",

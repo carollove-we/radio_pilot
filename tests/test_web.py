@@ -122,6 +122,46 @@ class WebApiTests(unittest.TestCase):
         self.client.__exit__(None, None, None)
         self.tmp.cleanup()
 
+    def test_task_timestamp_survives_reads_and_web_service_restart(self):
+        # The fake Planner creates a real IR after project creation. Reconcile
+        # that genuine activity before measuring read/restart stability.
+        self.app.state.tasks.reconcile_artifacts(self.task)
+        before = self.app.state.tasks.repository.get(self.task)["updated_at"]
+        for _ in range(3):
+            self.assertEqual(200, self.client.get("/api/projects").status_code)
+            self.assertEqual(200, self.client.get(self.url).status_code)
+            self.client.portal.call(self.app.state.tasks.refresh, self.task)
+        self.assertEqual(
+            before, self.app.state.tasks.repository.get(self.task)["updated_at"]
+        )
+        restarted = create_app(self.settings, FakeOpenCode)
+        with TestClient(restarted) as client:
+            self.assertEqual(
+                before, client.get(self.url).json()["project"]["updated_at"]
+            )
+            self.assertEqual(
+                before, client.get("/api/projects").json()[0]["updated_at"]
+            )
+
+    def test_only_changed_metadata_and_accepted_messages_advance_timestamp(self):
+        repository = self.app.state.tasks.repository
+        before = repository.get(self.task)["updated_at"]
+        for body in ({}, {"title": "Web task"}, {"archived": False}):
+            response = self.client.patch("/api/projects/" + self.task, json=body)
+            self.assertEqual(200, response.status_code)
+            self.assertEqual(before, response.json()["updated_at"])
+        renamed = self.client.patch(
+            "/api/projects/" + self.task, json={"title": "Renamed"}
+        )
+        self.assertGreater(renamed.json()["updated_at"], before)
+        response = self.client.post(
+            self.url + "/messages", json={"text": "Change requirement"}
+        )
+        self.assertEqual(202, response.status_code, response.text)
+        self.assertGreater(
+            repository.get(self.task)["updated_at"], renamed.json()["updated_at"]
+        )
+
     def operation(self, ops, base=None):
         return self.client.post(
             self.url + "/operations",

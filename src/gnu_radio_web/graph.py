@@ -12,6 +12,7 @@ from gnu_radio_flowgraph_ir.current import (
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 
 from .errors import WebError
+from .repository import now
 
 
 class GraphService:
@@ -47,12 +48,14 @@ class GraphService:
                 "errors": [self.error(error).payload()],
             }
         try:
-            checked = FlowgraphReferenceValidator().validate(draft, *self.facts())
+            ports = {}
+            checked = FlowgraphReferenceValidator().validate(draft, *self.facts(), resolved_ports=ports)
             return {
                 "schema": "passed",
                 "semantic": "passed",
                 "checked": checked,
                 "errors": [],
+                "ports": ports,
                 "scope": "Catalog structure only; DSP correctness requires independent review and simulation.",
             }
         except ValueError as error:
@@ -75,6 +78,7 @@ class GraphService:
                     ("unknown variable", "UNKNOWN_VARIABLE"),
                     ("no output port", "MISSING_PORT"),
                     ("no input port", "MISSING_PORT"),
+                    ("no active port", "MISSING_PORT"),
                     ("dtype mismatch", "PORT_TYPE_MISMATCH"),
                     ("domain mismatch", "PORT_DOMAIN_MISMATCH"),
                     ("vector length", "VECTOR_LENGTH_MISMATCH"),
@@ -140,12 +144,13 @@ class GraphService:
                         "parent_ir_id": request.base_ir_id,
                         "ir_id": new_id,
                         "operations": [op.model_dump() for op in request.operations],
+                        "recorded_at": now(),
                     },
                 )
                 write_pointer(state / "flowgraph-ir.json", artifact)
                 active = advance_active_ir(state, new_id, changed=True, previous=active)
                 self.repository.copy_layout(task_id, request.base_ir_id, new_id)
-                self.repository.update(task_id)
+                self.repository.activity(task_id, "graph-edited")
             return {
                 "ir": artifact if changed else original,
                 "active_ir": active,

@@ -2,6 +2,43 @@ import { describe, it, expect } from "vitest";
 import { mapIR } from "../src/mapping";
 import { defaultBinding } from "../src/Bindings";
 import type { IR, Block } from "../src/types";
+
+it("uses resolved instance ports instead of catalog multiplicity templates", () => {
+  const changed = structuredClone(ir);
+  changed.nodes.push({ ...changed.nodes[0], id: "src2" });
+  changed.connections[0] = {
+    from: { node: "src", port: "3" },
+    to: { node: "fft", port: "0" },
+  };
+  const outputs = [0, 1, 2, 3].map((id) => ({
+    id: String(id),
+    domain: "stream",
+    dtype: "float",
+    vlen: 8,
+  }));
+  const resolved = {
+    src2: { inputs: [], outputs: outputs.slice(0, 2) },
+    src: { inputs: [], outputs },
+    fft: { inputs: [outputs[0]], outputs: [] },
+  };
+  const mapped = mapIR(changed, registry, null, resolved);
+  expect(mapped.nodes[0].data.registry?.outputs.map((p) => p.id)).toEqual([
+    "0",
+    "1",
+    "2",
+    "3",
+  ]);
+  expect(mapped.nodes[0].data.registry?.outputs[0].vlen).toBe(8);
+  expect(mapped.nodes[2].data.registry?.outputs).toHaveLength(2);
+  expect(mapped.edges[0].sourceHandle).toBe("3");
+  expect(mapped.edges[0].targetHandle).toBe("0");
+  expect(registry[0].outputs[0].id).toBe("out");
+  const shrunk = mapIR(changed, registry, null, {
+    ...resolved,
+    src: { inputs: [], outputs: outputs.slice(0, 2) },
+  });
+  expect(shrunk.nodes[0].data.registry?.outputs).toHaveLength(2);
+});
 const ir: IR = {
   schema_version: "flowgraph-ir/v1",
   nodes: [

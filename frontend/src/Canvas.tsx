@@ -7,18 +7,23 @@ import {
   Handle,
   Position,
   applyNodeChanges,
+  useUpdateNodeInternals,
   type NodeProps,
   type Connection,
   type Edge,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import type { IR, Block, Layout, Operation } from "./types";
+import type { IR, Block, Layout, Operation, InstancePorts } from "./types";
 import { mapIR, type FlowNode } from "./mapping";
 import { useWorkspace } from "./store";
 function BlockNode({ data, selected }: NodeProps<FlowNode>) {
   const { node, registry } = data;
   const inputs = registry?.inputs ?? [],
     outputs = registry?.outputs ?? [];
+  const updateInternals = useUpdateNodeInternals();
+  useEffect(() => {
+    updateInternals(node.id);
+  }, [node.id, registry, updateInternals]);
   return (
     <div className={"block-node " + (selected ? "selected" : "")}>
       <div className="node-top">
@@ -44,7 +49,11 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
       >
         <div>
           {inputs.map((p, index) => (
-            <div className="port" key={p.id} title={`${p.domain} · ${p.dtype}`}>
+            <div
+              className="port"
+              key={p.id}
+              title={`${p.domain} · ${p.dtype} · vlen=${p.vlen ?? 1}`}
+            >
               <Handle
                 type="target"
                 id={p.id}
@@ -53,6 +62,7 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
               />
               <span>
                 in {p.id} · {p.dtype_options?.join("/") ?? p.dtype}
+                {Number(p.vlen) > 1 ? `[${p.vlen}]` : ""}
               </span>
             </div>
           ))}
@@ -62,10 +72,11 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
             <div
               className="port right"
               key={p.id}
-              title={`${p.domain} · ${p.dtype}`}
+              title={`${p.domain} · ${p.dtype} · vlen=${p.vlen ?? 1}`}
             >
               <span>
-                {p.dtype_options?.join("/") ?? p.dtype} · out {p.id}
+                {p.dtype_options?.join("/") ?? p.dtype}
+                {Number(p.vlen) > 1 ? `[${p.vlen}]` : ""} · out {p.id}
               </span>
               <Handle
                 type="source"
@@ -89,6 +100,7 @@ export function Canvas({
   mutate,
   saveLayout,
   error,
+  ports,
 }: {
   ir: IR;
   registry: Block[];
@@ -96,15 +108,16 @@ export function Canvas({
   mutate: (ops: Operation[]) => void;
   saveLayout: (layout: Layout) => void;
   error?: string;
+  ports?: InstancePorts;
 }) {
   const [nodes, setNodes] = useState<FlowNode[]>([]),
     [edges, setEdges] = useState<Edge[]>([]);
   const setSelected = useWorkspace((s) => s.setSelected);
   useEffect(() => {
-    const mapped = mapIR(ir, registry, layout);
+    const mapped = mapIR(ir, registry, layout, ports);
     setNodes(mapped.nodes);
     setEdges(mapped.edges);
-  }, [ir.artifact.ir_id, registry]);
+  }, [ir.artifact.ir_id, registry, ports]);
   const connect = (c: Connection) => {
     if (c.sourceHandle !== null && c.targetHandle !== null)
       mutate([

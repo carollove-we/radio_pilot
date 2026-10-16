@@ -46,6 +46,29 @@ export function useEvents(
         if (
           [
             "connected",
+            "agent_activity",
+            "agent_started",
+            "agent_stopped",
+            "state_updated",
+          ].includes(event.type)
+        )
+          void client.invalidateQueries({ queryKey: ["agents", id] });
+        if (event.type === "agent_activity") {
+          void client.invalidateQueries({
+            queryKey: ["agent-events", id, event.session_id],
+          });
+          if (event.delegation)
+            void client.invalidateQueries({ queryKey: ["messages", id] });
+        }
+        if (["connected", "agent_stopped"].includes(event.type))
+          void client.invalidateQueries({ queryKey: ["agent-events", id] });
+        if (
+          ["connected", "state_updated", "project_updated"].includes(event.type)
+        )
+          void client.invalidateQueries({ queryKey: ["projects"] });
+        if (
+          [
+            "connected",
             "ir_updated",
             "task_spec_updated",
             "agent_started",

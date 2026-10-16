@@ -13,19 +13,20 @@ from unittest import mock
 
 import yaml
 
+from gnu_radio_compile import GrcCompiler
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.current import write_pointer
-from gnu_radio_compile import GrcCompiler
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_review import (
-    DspReviewRecorder, ReviewContextBuilder, ReviewerClearanceRecorder,
+    DspReviewRecorder,
+    ReviewContextBuilder,
+    ReviewerClearanceRecorder,
 )
 from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_simulation import SimulationRunner
 
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 from .test_review import review_document
-
 
 SIMULATION_SESSION_ID = "test-simulation-session"
 SIMULATION_TASK_ID = TaskSpecStore.task_id_for_session(SIMULATION_SESSION_ID)
@@ -107,6 +108,13 @@ def _fixture(root: Path, output_path: str | None = None,
         (state / "reviewer-clearance.json", clearance),
     ):
         path.write_text(json.dumps(value), encoding="utf-8")
+    from gnu_radio_review.evidence import EvidenceReader
+
+    from .review_evidence import read_all
+    reader = EvidenceReader(state, "original", context, task_spec)
+    proof, _ = read_all(reader)
+    reader.bind(review["artifact"]["review_id"],
+                reader.approve(proof["reviewer_session"], proof["evidence_receipt"]))
     grc = state / "generated" / ir["artifact"]["ir_id"] / f"{task_id}.grc"
     GrcEmitter().emit(ir, task_id, grc)
     return SimulationRunner(state, task_id, root / "index.json", root / "environment.json"), grc

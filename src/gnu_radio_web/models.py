@@ -57,7 +57,16 @@ class Connection(Strict):
 class SetVariable(Strict):
     op: Literal["set_variable"]
     variable_id: str
-    value_type: Literal["string", "integer", "number", "boolean", "null"]
+    value_type: Literal[
+        "string",
+        "integer",
+        "number",
+        "boolean",
+        "null",
+        "integer_array",
+        "number_array",
+        "complex_array",
+    ]
     value: Any
 
 
@@ -99,16 +108,12 @@ class FinalExecute(Strict):
     base_ir_id: str
     experiment_id: str
     review_id: str
-    timeout_seconds: int = Field(default=30, ge=1, le=600)
-    gui_duration_seconds: int = Field(default=10, ge=1, le=300)
 
 
 class HardwarePreflight(Strict):
     base_ir_id: str
     experiment_id: str
     review_id: str
-    duration_seconds: int = Field(default=10, ge=1, le=300)
-    timeout_seconds: int = Field(default=30, ge=4, le=600)
 
 
 class HardwareApproval(HardwarePreflight):

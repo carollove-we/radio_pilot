@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .current import advance_active_ir, read_active_ir, task_state_lock, write_pointer
 from .recorder import FlowgraphIrRecorder
+from .validator import FlowgraphReferenceValidator
 
 
 DEFAULT_INDEX = Path(".cache/gnu-radio-blocks/index.json")
@@ -142,6 +143,7 @@ def _record(args: argparse.Namespace) -> int:
             source_review=source_review,
             source_failure=source_failure,
         )
+        ports = FlowgraphReferenceValidator().resolve_ports(artifact, index)
         history_dir.mkdir(parents=True, exist_ok=True)
         if current_flowgraph is not None:
             current_artifact = current_flowgraph.get("artifact")
@@ -171,6 +173,7 @@ def _record(args: argparse.Namespace) -> int:
             {
                 **artifact,
                 "active_ir": active,
+                "resolved_ports": ports,
                 "state_dir": str(args.state_dir),
                 "output": str(output),
                 "versioned_output": str(versioned_output),

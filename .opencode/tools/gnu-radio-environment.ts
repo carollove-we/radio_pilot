@@ -1,13 +1,11 @@
+import { jsonTool } from "../lib/json-schema";
 import path from "node:path";
-import { tool } from "@opencode-ai/plugin";
 import { spawnPython } from "../lib/agent-process";
 
-export const scan = tool({
+export const scan = jsonTool("gnu-radio-environment_scan", {
   description:
-    "Run bounded, read-only GNU Radio, SDR, and audio hardware discovery. Raw hardware serial numbers are never returned; only fingerprints are retained.",
-  args: {
-    timeout_seconds: tool.schema.number().min(1).max(30).optional(),
-  },
+    "Run bounded, read-only GNU Radio, SDR, and audio hardware discovery. SDR identities include driver and raw serial for exact device selection.",
+
   async execute(args, context) {
     const output = path.join(
       context.worktree,

@@ -16,6 +16,14 @@ SEMANTICS = ROOT / "config/block_semantics.yaml"
 
 
 class BlockNormalizerTests(unittest.TestCase):
+    def test_port_visibility_expressions_are_preserved_as_catalog_data(self):
+        record = BlockNormalizer().normalize({"id": "dynamic", "inputs": [{
+            "domain": "message", "id": "control", "hide": "${ not enabled }",
+            "optional": "${ enabled }", "multiplicity": "${ count }",
+        }]}, Path('/tmp/dynamic.yml'))
+        self.assertEqual("${ not enabled }", record["inputs"][0]["hide"])
+        self.assertEqual("${ enabled }", record["inputs"][0]["optional"])
+
     def test_stream_port_label_is_not_its_grc_id(self):
         record = BlockNormalizer().normalize({"id": "converter", "inputs": [
             {"label": "re", "dtype": "float"}, {"label": "im", "dtype": "float"},

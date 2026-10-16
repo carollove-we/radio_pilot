@@ -21,6 +21,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from gnu_radio_validation import file_digest, read_text
+
 VALUE_TYPES = frozenset(
     {"number", "integer", "boolean", "string", "array", "object", "null"}
 )
@@ -58,11 +60,7 @@ def _digest(value: bytes) -> str:
 
 
 def _file_digest(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return file_digest(path)
 
 
 def _valid_json(value: Any) -> bool:
@@ -513,7 +511,7 @@ def verify_measurement_evidence(
     if files["source"].parent != files["outputs"].parent:
         raise ValueError("measurement evidence combines different runs")
     frozen = json.loads(
-        (files["source"].parent / "evidence.json").read_text(encoding="utf-8")
+        read_text(files["source"].parent / "evidence.json")
     )
     if frozen != evidence:
         raise ValueError("measurement runtime evidence was modified")
@@ -525,7 +523,7 @@ def verify_measurement_evidence(
             "measurement runtime does not match the current Python environment"
         )
     metrics = json.loads(
-        files["outputs"].read_text(encoding="utf-8"), object_pairs_hook=_duplicate_keys
+        read_text(files["outputs"]), object_pairs_hook=_duplicate_keys
     )
     if evidence.get("status") == "failed":
         if not evidence.get("error") or metrics != {}:

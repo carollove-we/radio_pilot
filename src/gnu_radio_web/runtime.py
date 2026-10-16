@@ -22,8 +22,6 @@ class Runtime:
             expected_ir_id=request.base_ir_id,
             expected_experiment_id=request.experiment_id,
             expected_review_id=request.review_id,
-            duration_seconds=request.duration_seconds,
-            timeout_seconds=request.timeout_seconds,
             output_callback=lambda stream, text: self.tasks.events.publish(
                 task_id, "hardware_" + stream, text=text
             ),
@@ -75,6 +73,12 @@ class Runtime:
             transmit_confirmed=request.transmit_confirmed,
         )
         self.tasks.events.publish(task_id, "hardware_approval", approval=approval)
+        self.tasks.repository.activity(
+            task_id,
+            "hardware-approved",
+            event_key=approval["approval_id"],
+            occurred_at=approval["approved_at"],
+        )
         return approval
 
     async def start_hardware(self, task_id, request):
@@ -148,8 +152,6 @@ class Runtime:
             expected_ir_id=request.base_ir_id,
             expected_experiment_id=request.experiment_id,
             expected_review_id=request.review_id,
-            timeout_seconds=request.timeout_seconds,
-            gui_duration_seconds=request.gui_duration_seconds,
             output_callback=lambda stream, text: tasks.events.publish(
                 task_id, "execution_" + stream, text=text
             ),
@@ -166,8 +168,9 @@ class Runtime:
         tasks.events.publish(task_id, "execution_started")
 
         async def run():
+            job = asyncio.create_task(asyncio.to_thread(executor.run))
             try:
-                report = await asyncio.to_thread(executor.run)
+                report = await asyncio.shield(job)
                 tasks.repository.run(
                     task_id, "execute_final", report["outcome"], report
                 )
@@ -179,6 +182,7 @@ class Runtime:
                 tasks.events.publish(task_id, "blocked", error=str(error))
             except asyncio.CancelledError:
                 executor.stop()
+                await asyncio.shield(job)
                 raise
             finally:
                 self.executors.pop(task_id, None)
