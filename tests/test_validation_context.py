@@ -101,9 +101,9 @@ class ValidationIntegrationTests(unittest.TestCase):
             submitted = workflow.submit(document)
             review = _review_after_read(workflow, _review(document, submitted["experiment_id"]))
             workflow.generate()
-            with patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
+            with patch.object(GrcCompiler, "command", side_effect=_compiled_command):
                 compiled = workflow.compile()
-                with patch.object(SimulationRunner, "_command", side_effect=_runtime_command):
+                with patch.object(SimulationRunner, "command", side_effect=_runtime_command):
                     simulation = workflow.run()
                 delivery = workflow.finalize()
             workflow.report({"schema_version": "dsp-analysis/v1", "flowgraph_ir_id": document["flowgraph_ir_id"],
@@ -151,13 +151,13 @@ class ValidationIntegrationTests(unittest.TestCase):
             _review_after_read(workflow, _review(document, submitted["experiment_id"]))
             with validation_scope(), patch.object(workflow, "_attach_fixtures", wraps=workflow._attach_fixtures) as check:
                 workflow.context()
-                workflow._approved()
+                workflow.approved()
                 self.assertEqual(1, check.call_count)
-                current = workflow._experiment()
+                current = workflow.experiment()
                 path = Path(next(a["path"] for a in current["simulation_flowgraph"]["assets"] if a["direction"] == "input"))
                 values = bytearray(path.read_bytes())
                 values[-1] ^= 1
                 path.write_bytes(values)
                 with self.assertRaisesRegex(ValueError, "modified"):
-                    workflow._approved()
+                    workflow.approved()
                 self.assertEqual(2, check.call_count)

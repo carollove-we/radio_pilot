@@ -7,23 +7,50 @@ current design.  The active pointer is advanced only by the IR recorder CLI.
 from __future__ import annotations
 
 import fcntl
-import json
-import os
-import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+# Public re-exports retained for existing callers.
+from gnu_radio_artifacts.storage import write_immutable, write_pointer  # noqa: F401
 from gnu_radio_validation import depend, read_json
 
 ACTIVE_IR_VERSION = "active-ir/v1"
-CURRENT_POINTERS = (
-    "dsp-review.json", "reviewer-clearance.json", "dsp-core.json",
-    "dsp-core-review.json", "dsp-experiment.json",
-    "dsp-experiment-review.json", "dsp-analysis.json",
-    "hardware-preflight.json", "hardware-approval.json",
-)
+# Only current pointers are invalidated; immutable history is never removed.
+DEPENDENTS = {
+    "task": ("original_review", "clearance"),
+    "original_review": ("clearance",),
+    "clearance": ("core",),
+    "core": ("core_review",),
+    "core_review": ("experiment",),
+    "experiment": ("experiment_review",),
+    "experiment_review": ("analysis",),
+    "analysis": ("hardware_preflight",),
+    "hardware_preflight": ("hardware_approval",),
+}
+POINTERS = {
+    "original_review": "dsp-review.json", "clearance": "reviewer-clearance.json",
+    "core": "dsp-core.json", "core_review": "dsp-core-review.json",
+    "experiment": "dsp-experiment.json", "experiment_review": "dsp-experiment-review.json",
+    "analysis": "dsp-analysis.json", "hardware_preflight": "hardware-preflight.json",
+    "hardware_approval": "hardware-approval.json",
+}
+CURRENT_POINTERS = tuple(POINTERS.values())
+
+
+def invalidate_after(state_dir: Path, changed: str) -> None:
+    """Caller holds the task lock. Traverse the one authoritative dependency map."""
+    pending = list(DEPENDENTS.get(changed, ()))
+    seen = set()
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        (state_dir / POINTERS[key]).unlink(missing_ok=True)
+        pending.extend(DEPENDENTS.get(key, ()))
+
 
 
 def _read_object(path: Path) -> dict[str, Any]:
@@ -33,27 +60,12 @@ def _read_object(path: Path) -> dict[str, Any]:
     return value
 
 
-def write_pointer(path: Path, value: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                     prefix=".current-ir-", delete=False) as stream:
-        staged = Path(stream.name)
-        stream.write(payload)
-        stream.flush()
-        os.fsync(stream.fileno())
-    try:
-        os.replace(staged, path)
-    finally:
-        staged.unlink(missing_ok=True)
-
-
 @contextmanager
-def task_state_lock(state_dir: Path) -> Iterator[None]:
+def task_state_lock(state_dir: Path, *, blocking: bool = True) -> Iterator[None]:
     """Serialize CLI state transitions, including long-running execute stages."""
     state_dir.mkdir(parents=True, exist_ok=True)
     with (state_dir / ".task-state.lock").open("a+b") as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
+        fcntl.flock(stream, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         try:
             yield
         finally:
@@ -127,6 +139,5 @@ def advance_active_ir(state_dir: Path, ir_id: str, *, changed: bool,
               "flowgraph_ir_id": ir_id, "epoch": epoch}
     write_pointer(state_dir / "active-ir.json", active)
     if changed:
-        for name in CURRENT_POINTERS:
-            (state_dir / name).unlink(missing_ok=True)
+        invalidate_after(state_dir, "task")
     return active

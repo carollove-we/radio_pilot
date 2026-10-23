@@ -1,0 +1,293 @@
+"""State-transition regressions: current pointers never reuse superseded decisions."""
+
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from gnu_radio_artifacts import read_object
+from gnu_radio_artifacts.attempts import (
+    attempt_directory,
+    clear_report,
+    new_attempt,
+    publish_attempt,
+)
+from gnu_radio_artifacts.storage import write_pointer
+from gnu_radio_compile import GrcCompiler
+from gnu_radio_flowgraph_ir.current import task_state_lock
+from gnu_radio_review.planner_stage import stage_context
+from gnu_radio_review.stages import release_ready
+from gnu_radio_simulation import SimulationRunner
+from gnu_radio_web.artifacts import Artifacts
+from gnu_radio_web.graph import GraphService
+from gnu_radio_web.tasks import Tasks
+
+from . import test_dsp_experiment as fixtures
+from .test_simulation import _installed_grc
+
+FAILED = {
+    "exit_code": 1,
+    "timed_out": False,
+    "stdout": "",
+    "stderr": "temporary failure",
+    "log_truncated": False,
+}
+
+
+@unittest.skipUnless(_installed_grc(), "requires installed GNU Radio GRC")
+class WorkflowTransitionsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.workflow, self.document = fixtures.DspExperimentTests()._workflow(
+            Path(self.tmp.name)
+        )
+        self.receipt = self.workflow.submit(self.document)
+        fixtures._review_after_read(
+            self.workflow,
+            fixtures._review(self.document, self.receipt["experiment_id"]),
+        )
+        self.base = self.workflow.experiment_directory(self.workflow.experiment())
+
+    def analysis(
+        self,
+        *,
+        route="blocked",
+        stage="dsp_compile",
+        compiled=None,
+        simulation=None,
+        original=None,
+    ):
+        return self.workflow.report(
+            {
+                "schema_version": "dsp-analysis/v1",
+                "flowgraph_ir_id": self.document["flowgraph_ir_id"],
+                "experiment_id": self.receipt["experiment_id"],
+                "experiment_review_id": self.workflow.experiment_review_artifact()[
+                    "review_id"
+                ],
+                "dsp_compile_report_id": compiled,
+                "simulation_report_id": simulation,
+                "original_compile_report_id": original,
+                "route": route,
+                "stage": stage,
+                "summary": "Verified evidence",
+                "evidence": ["current report"],
+                "self_check": ["checked frozen predictions"],
+                "remaining_uncertainty": [],
+            }
+        )
+
+    def test_rejected_design_and_blocked_analysis_do_not_follow_new_experiment(self):
+        self.workflow.review(
+            fixtures._review(
+                self.document, self.receipt["experiment_id"], "revise_analyst"
+            )
+        )
+        self.assertEqual(
+            "experiment_design", stage_context(self.workflow.state_dir)["phase"]
+        )
+        revised = copy.deepcopy(self.document)
+        revised["simulation_plan"]["predictions"][0]["maximum"] += 1
+        second = self.workflow.submit(revised)
+        self.assertEqual(
+            "experiment_review", stage_context(self.workflow.state_dir)["phase"]
+        )
+        fixtures._review_after_read(
+            self.workflow, fixtures._review(revised, second["experiment_id"])
+        )
+        self.receipt = second
+        prior = self.analysis()
+        self.assertEqual("blocked", stage_context(self.workflow.state_dir)["phase"])
+        revised["simulation_plan"]["predictions"][0]["maximum"] += 1
+        third = self.workflow.submit(revised)
+        self.assertFalse((self.workflow.state_dir / "dsp-analysis.json").exists())
+        self.assertTrue(Path(prior["artifact_path"]).exists())
+        fixtures._review_after_read(
+            self.workflow, fixtures._review(revised, third["experiment_id"])
+        )
+        self.assertEqual(
+            "experiment_execution", stage_context(self.workflow.state_dir)["phase"]
+        )
+
+    def test_compile_retry_preserves_failed_attempt_and_clears_blocked_analysis(self):
+        self.workflow.generate()
+        with patch.object(GrcCompiler, "command", return_value=FAILED) as command:
+            first = self.workflow.compile()
+            path = attempt_directory(self.base / "compilation", first) / "report.json"
+            before = path.read_bytes()
+            self.assertEqual(first, self.workflow.compile())
+            self.assertEqual(1, command.call_count)
+        self.analysis(compiled=first["report_id"])
+        with patch.object(
+            GrcCompiler, "command", side_effect=fixtures._compiled_command
+        ) as command:
+            second = self.workflow.compile(retry=True)
+            self.assertEqual("compiled", second["outcome"])
+            self.assertEqual(second, self.workflow.compile(retry=True))
+            self.assertEqual(1, command.call_count)
+        self.assertNotEqual(first["attempt_id"], second["attempt_id"])
+        self.assertEqual(before, path.read_bytes())
+        self.assertFalse((self.workflow.state_dir / "dsp-analysis.json").exists())
+        self.assertEqual(
+            "experiment_execution", stage_context(self.workflow.state_dir)["phase"]
+        )
+
+    def test_runtime_retry_and_review_change_preserve_attempts(self):
+        self.workflow.generate()
+        with patch.object(
+            GrcCompiler, "command", side_effect=fixtures._compiled_command
+        ):
+            self.workflow.compile()
+        with patch.object(SimulationRunner, "command", return_value=FAILED) as command:
+            first = self.workflow.run()
+            self.assertEqual(first, self.workflow.run())
+            self.assertEqual(1, command.call_count)
+        old = attempt_directory(self.base / "simulation", first) / "report.json"
+        before = old.read_bytes()
+        with patch.object(
+            SimulationRunner, "command", side_effect=fixtures._runtime_command
+        ) as command:
+            second = self.workflow.run(retry=True)
+            self.assertEqual("passed", second["outcome"])
+            self.assertEqual(second, self.workflow.run(retry=True))
+            self.assertEqual(1, command.call_count)
+        review = fixtures._review(self.document, self.receipt["experiment_id"])
+        review["summary"] = "Rechecked the complete method"
+        fixtures._review_after_read(self.workflow, review)
+        self.assertFalse((self.base / "compilation/report.json").exists())
+        self.assertFalse((self.base / "simulation/report.json").exists())
+        self.assertEqual(before, old.read_bytes())
+        with patch.object(
+            GrcCompiler, "command", side_effect=fixtures._compiled_command
+        ):
+            self.assertEqual("compiled", self.workflow.compile()["outcome"])
+
+    def test_execute_stops_at_failure_and_retries_original_without_rerunning_dsp(self):
+        with (
+            patch.object(GrcCompiler, "command", return_value=FAILED),
+            patch.object(SimulationRunner, "command") as runtime,
+        ):
+            failed = self.workflow.execute()
+            self.assertEqual("dsp_compile", failed["stage"])
+            runtime.assert_not_called()
+        # DSP succeeds, but the original graph's compiler fails transiently.
+        with (
+            patch.object(
+                GrcCompiler,
+                "command",
+                side_effect=lambda *a: (
+                    fixtures._compiled_command(*a)
+                    if "dsp-experiments" in a[1].parts
+                    else FAILED
+                ),
+            ),
+            patch.object(
+                SimulationRunner, "command", side_effect=fixtures._runtime_command
+            ),
+        ):
+            failed = self.workflow.execute(retry=True)
+        self.assertEqual("original_compile", failed["stage"])
+        compiler = GrcCompiler(
+            self.workflow.state_dir,
+            self.workflow.task_id,
+            self.workflow.block_index,
+            self.workflow.environment,
+        )
+        first = compiler.get()
+        before = Path(first["stage"]["log"]).read_bytes()
+        with (
+            patch.object(
+                GrcCompiler, "command", side_effect=fixtures._compiled_command
+            ) as command,
+            patch.object(SimulationRunner, "command") as runtime,
+        ):
+            result = self.workflow.execute(retry=True)
+            self.assertEqual("awaiting_analysis", result["route"])
+            self.assertEqual(1, command.call_count)
+            runtime.assert_not_called()
+        self.assertEqual(before, Path(first["stage"]["log"]).read_bytes())
+        self.assertFalse((self.workflow.state_dir / "dsp-analysis.json").exists())
+        self.assertEqual(
+            "experiment_execution", stage_context(self.workflow.state_dir)["phase"]
+        )
+
+    def tasks(self):
+        settings = SimpleNamespace(
+            runs=self.workflow.state_dir.parent,
+            index=self.workflow.block_index,
+            environment=self.workflow.environment,
+        )
+        repository = SimpleNamespace(
+            get=lambda _: {"task_id": self.workflow.task_id}, layout=lambda *_: None
+        )
+        bridge = SimpleNamespace(statuses={}, errors={}, active_tools={})
+        artifacts = Artifacts(settings)
+        return Tasks(
+            settings,
+            repository,
+            artifacts,
+            GraphService(artifacts, repository),
+            bridge,
+            SimpleNamespace(publish=lambda *_: None),
+        )
+
+    def test_web_waits_for_release_and_snapshot_does_not_wait_for_task_lock(self):
+        with (
+            patch.object(
+                GrcCompiler, "command", side_effect=fixtures._compiled_command
+            ),
+            patch.object(
+                SimulationRunner, "command", side_effect=fixtures._runtime_command
+            ),
+        ):
+            self.workflow.execute()
+        tasks = self.tasks()
+        snapshot = tasks.snapshot(self.workflow.task_id)
+        self.assertIsNone(snapshot["integrity_error"])
+        self.assertNotEqual("completed", snapshot["status"])
+        self.assertEqual("pending", snapshot["stages"]["delivery"]["status"])
+        self.analysis(
+            route="release",
+            stage="delivery",
+            compiled=self.workflow.compile_get()["report_id"],
+            simulation=self.workflow.run_get()["report_id"],
+            original=read_object(self.base / "delivery.json")["compile_report_id"],
+        )
+        self.assertEqual("completed", tasks.snapshot(self.workflow.task_id)["status"])
+        # A separate nonblocking flock descriptor must immediately take the busy branch.
+        with task_state_lock(self.workflow.state_dir):
+            with patch.object(
+                tasks, "_snapshot_locked", side_effect=AssertionError("waited")
+            ):
+                busy = tasks.snapshot(self.workflow.task_id)
+                self.assertTrue(busy["snapshot_stale"])
+                self.assertEqual("running", busy["status"])
+            tasks.snapshots.clear()
+            cold = tasks.snapshot(self.workflow.task_id)
+            self.assertTrue(cold["snapshot_stale"])
+            self.assertIsNone(cold["active_ir"])
+        self.assertFalse(tasks.snapshot(self.workflow.task_id)["snapshot_stale"])
+
+
+class LegacyAttemptTests(unittest.TestCase):
+    def test_legacy_report_archived_before_replacement_or_invalidation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder)
+            old = {"report_id": "legacy", "outcome": "compile_failed"}
+            write_pointer(stage / "report.json", old)
+            identity, path = new_attempt(stage)
+            report = {"attempt_id": identity, "report_id": "new"}
+            write_pointer(path / "report.json", report)
+            publish_attempt(stage, report)
+            self.assertEqual(
+                old, read_object(next((stage / "legacy-reports").glob("*.json")))
+            )
+            clear_report(stage)
+            self.assertFalse((stage / "report.json").exists())
+            self.assertEqual(report, read_object(path / "report.json"))
+
+    def test_release_requires_matching_concrete_evidence(self):
+        self.assertFalse(release_ready({"route": "release"}, {"route": "release"}))

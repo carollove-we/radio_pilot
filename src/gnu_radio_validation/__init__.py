@@ -122,3 +122,21 @@ def file_digest(path):
                 digest.update(chunk)
         return digest.hexdigest()
     return _file(path, "sha256", hash_file)
+
+
+@contextmanager
+def capture_dependencies():
+    """Record the files actually used by one evidence assembly operation."""
+    with validation_scope() as context:
+        dependencies = {}
+        context.frames.append(dependencies)
+        try:
+            yield dependencies
+        finally:
+            context.frames.pop()
+            if context.frames:
+                context.frames[-1].update(dependencies)
+
+
+def dependency_stamps(paths):
+    return {str(Path(p).absolute()): _stamp(Path(p)) for p in sorted(paths, key=str)}

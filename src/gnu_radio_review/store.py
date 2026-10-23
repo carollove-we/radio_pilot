@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from gnu_radio_artifact_schema import validate_review_draft
+from gnu_radio_artifacts.storage import write_immutable, write_pointer
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 
 
@@ -57,17 +58,10 @@ class ReviewArtifactStore:
             if not isinstance(previous_id, str) or not previous_id:
                 raise ValueError("current review artifact.review_id is missing")
             previous_path = self.history_dir / f"{previous_id}.json"
-            if not previous_path.exists():
-                previous_path.write_text(
-                    json.dumps(previous, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8",
-                )
+            write_immutable(previous_path, previous)
         versioned_path = self.history_dir / f"{review_id}.json"
-        serialized = json.dumps(review, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-        if versioned_path.exists() and versioned_path.read_text(encoding="utf-8") != serialized:
-            raise ValueError(f"review history collision for {review_id}")
-        versioned_path.write_text(serialized, encoding="utf-8")
-        self.latest_path.write_text(serialized, encoding="utf-8")
+        write_immutable(versioned_path, review)
+        write_pointer(self.latest_path, review)
         return versioned_path
 
     def _paths(self) -> list[Path]:

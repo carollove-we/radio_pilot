@@ -11,13 +11,20 @@ import time
 import uuid
 from pathlib import Path
 
-from gnu_radio_compile.compiler import GrcCompiler, _json, _sha256
-from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow, _id, _measure, _now
+from gnu_radio_artifacts import content_id as _id
+from gnu_radio_artifacts import read_object as _json
+from gnu_radio_artifacts import utc_now as _now
+from gnu_radio_compile.compiler import GrcCompiler
+from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
 from gnu_radio_flowgraph_ir.current import (
     require_current_ir,
     task_state_lock,
     write_pointer,
 )
+from gnu_radio_flowgraph_ir.paths import absolute_path, project_root, relative_path
+from gnu_radio_review.stages import release_ready
+from gnu_radio_simulation.observations import measure as _measure
+from gnu_radio_validation import file_digest as _sha256
 from gnu_radio_validation import validated
 
 
@@ -38,6 +45,7 @@ def host_process(command, cwd, timeout, stop, callback=None):
         if name in os.environ
     }
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["GRA_ROOT"] = str(project_root())
     started = time.monotonic()
     offsets = [0, 0]
     decoders = [codecs.getincrementaldecoder("utf-8")("replace") for _ in range(2)]
@@ -137,7 +145,7 @@ class FinalFlowgraphExecutor:
     @validated
     def prepare_delivery(self):
         """Verify shared delivery gates without granting permission to execute hardware."""
-        experiment, review = self.workflow._approved()
+        experiment, review = self.workflow.approved()
         simulation = self.workflow.run_get()
         if simulation["outcome"] != "passed":
             raise ValueError("final execution requires a passing frozen DSP experiment")
@@ -150,7 +158,7 @@ class FinalFlowgraphExecutor:
             self.workflow.block_index,
             self.workflow.environment,
         ).get()
-        delivery = _json(self.workflow._stage_dir(experiment) / "delivery.json")
+        delivery = _json(self.workflow.experiment_directory(experiment) / "delivery.json")
         expected = {
             "task_id": self.task_id,
             "flowgraph_ir_id": compiled["flowgraph_ir_id"],
@@ -165,11 +173,11 @@ class FinalFlowgraphExecutor:
             "grc_path": compiled["grc_path"],
             "grc_sha256": compiled["grc_sha256"],
         }
-        if any(delivery.get(k) != v for k, v in expected.items()):
+        if not release_ready(delivery, analysis) or any(delivery.get(k) != v for k, v in expected.items()):
             raise ValueError(
                 "delivery differs from current verified compilation and experiment"
             )
-        ir, _, index, _ = self.workflow._original()
+        ir, _, index, _ = self.workflow.original()
         blocks = {b["id"]: b for b in index["blocks"]}
         hardware = ir["hardware_binding"]["required"] or any(
             blocks[n["block_id"]].get("semantics", {}).get("hardware_related")
@@ -195,12 +203,10 @@ class FinalFlowgraphExecutor:
         for asset in ir["assets"]:
             if asset["id"] not in used:
                 continue
-            path = Path(os.path.expanduser(asset["path"]))
-            if not path.is_absolute() or ".." in path.parts:
-                raise ValueError("final execution asset paths must be absolute")
+            path = absolute_path(asset["path"])
             if path.is_symlink():
                 raise ValueError("final execution assets may not be symlinks")
-            item = {"asset_id": asset["id"], "path": str(path)}
+            item = {"asset_id": asset["id"], "path": relative_path(path)}
             if asset["direction"] == "input":
                 if not path.is_file():
                     raise ValueError(f"final execution input is missing: {path}")
@@ -235,7 +241,7 @@ class FinalFlowgraphExecutor:
         directory = self.state / "executions" / run_id
         directory.mkdir(parents=True, exist_ok=False)
         compiled = context["compiled"]
-        source = Path(compiled["python_path"])
+        source = absolute_path(compiled["python_path"])
         write_pointer(
             directory / "request.json",
             {
@@ -272,7 +278,7 @@ class FinalFlowgraphExecutor:
         )
         outputs = []
         for item in context["outputs"]:
-            path = Path(item["path"])
+            path = absolute_path(item["path"])
             observation = {**item, "exists": path.is_file()}
             if path.is_file():
                 metrics, error = _measure(path)
@@ -294,7 +300,7 @@ class FinalFlowgraphExecutor:
         ):
             outcome = "runtime_failed"
         for item in context["inputs"]:
-            path = Path(item["path"])
+            path = absolute_path(item["path"])
             if not path.is_file() or _sha256(path) != item["sha256"]:
                 outcome = "input_changed"
         if not source.is_file() or _sha256(source) != compiled["python_sha256"]:
@@ -303,7 +309,7 @@ class FinalFlowgraphExecutor:
             try:
                 require_current_ir(self.state, compiled["flowgraph_ir_id"])
                 # Verify the user request and approvals also stayed current while running.
-                self.workflow._approved()
+                self.workflow.approved()
             except (ValueError, OSError):
                 outcome = "stale_evidence"
             report = {

@@ -6,6 +6,7 @@ permission:
   invalid: allow
   gnu-radio-context_read: allow
   websearch: allow
+  webfetch: allow
   gnu-radio-environment_scan: allow
   gnu-radio-dsp-review_submit: allow
   gnu-radio-dsp-experiment_core_review: allow
@@ -26,8 +27,10 @@ objects need next_cursor chunks. Resolve local $ref paths through definitions.
 The context includes the stage role/scope/submit_tool and trusted citation IDs.
 Approve only after complete=true and this session's evidence_receipt. Never
 substitute a summary, another session's read, or a Planner claim for evidence.
-Inspect complete source, measurement code and predictions; missing evidence is
-blocked. On recover_with reload once and fix the cause. The receipt proves
+Use assignment.review_goal for this stage's required checks. Inspect the full
+source, measurement code and predictions when this stage depends on them;
+required evidence unavailable is blocked. A complete read proves retrieval,
+not semantic sufficiency. On recover_with reload once and fix the cause. The receipt proves
 retrieval, not correctness. Return only stage, status, artifact_refs, route and
 an optional short error; the host verifies persisted results independently.
 
@@ -47,6 +50,8 @@ variables, internal edges and crossing boundaries. Exclude hardware, file,
 network and GUI side effects. The core must cover the relevant computation;
 its selection does not authorize fixture design choices or execution. Record
 dsp-core-review/v1, approved/revise_analyst/revise_planner/blocked as warranted.
+Do not re-prove the approved original blocks' implementation semantics in this
+projection review. Their detailed transfer derivations belong to experiment_review.
 
 experiment_review: Require current approved core review. Check the complete
 simulation plan, every frozen fixture and prediction, input_basis citations,
@@ -79,5 +84,16 @@ Use installed primary evidence first. Search the web only to resolve a concrete
 unanswered fact that can change this stage's verdict, then stop searching once
 that fact is resolved. Do not repeat upstream reviews or deterministic identity,
 hash and schema validation already enforced by the host.
+Use websearch to locate a reference and webfetch to read the exact versioned URL.
+Never repeatedly search a known URL in place of fetching it. If required evidence
+remains unavailable, persist blocked with the missing fact and stop.
 An unknown or denied tool is not recovered by retrying it or guessing aliases.
 Use the assigned context/submit tool; if unavailable, report blocked and stop.
+
+Same-session unchanged responses cite evidence already obtained in this session.
+Use context_read with reread=true (and artifact_id when given) to restore exact
+content after compaction. Saved evidence never supplies another Reviewer receipt.
+webfetch retains complete raw responses with URL/version/hash; HTML and listings
+are documents, not implementation source. New evidence changes the stage version;
+reload the assigned context once after gathering sources, before submitting approval.
+Use refresh=true only to request a new network version; reread=true resends saved bytes.

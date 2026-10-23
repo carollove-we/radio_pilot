@@ -18,6 +18,7 @@ from unittest import mock
 from gnu_radio_compile import GrcCompiler
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_dsp_experiment.cli import main as dsp_main
+from gnu_radio_dsp_experiment.design import check_input_basis
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.cli import main as flowgraph_main
 from gnu_radio_flowgraph_ir.current import read_active_ir, write_pointer
@@ -136,14 +137,14 @@ def _review_after_read(workflow, document):
 
 
 def _approve_core(workflow: DspExperimentWorkflow, node_ids: list[str] | None = None) -> tuple[dict, dict]:
-    from gnu_radio_review.evidence import load_reader
+    from gnu_radio_review.reader import load_reader
 
     reader = load_reader(workflow.state_dir, "original", workflow.block_index, workflow.environment)
-    review_id = workflow._original()[1]["review_id"]
+    review_id = workflow.original()[1]["review_id"]
     if not reader.covered(review_id):
         proof, _ = read_all(reader)
         reader.bind(review_id, reader.approve(proof["reviewer_session"], proof["evidence_receipt"]))
-    original = workflow._original()[0]
+    original = workflow.original()[0]
     selection = {"schema_version": "dsp-core-selection/v1",
                  "flowgraph_ir_id": original["artifact"]["ir_id"],
                  "core_node_ids": node_ids or ["envelope"]}
@@ -167,14 +168,14 @@ def _review(document: dict, experiment_id: str, verdict: str = "approved") -> di
                  "reason": "test vector is not yet justified"}]}
 
 
-def _compiled_command(_command, cwd, _timeout):
-    task_id = cwd.parents[2].name
+def _compiled_command(command, cwd, _timeout):
+    task_id = next(p.name for p in cwd.parents if p.name.startswith("task-"))
     (cwd / "compiled" / f"{task_id.replace('-', '_')}.py").write_text("print('compiled')\n")
     return {"exit_code": 0, "timed_out": False, "stdout": "ok\n",
             "stderr": "", "log_truncated": False}
 
 
-def _runtime_command(_command, cwd, _timeout, **_kwargs):
+def _runtime_command(command, cwd, _timeout, **_kwargs):
     output = cwd / "outputs" / (hashlib.sha256(b"test_output").hexdigest()[:16] + ".wav")
     with wave.open(str(output), "wb") as stream:
         stream.setnchannels(1)
@@ -271,7 +272,7 @@ class DspExperimentTests(unittest.TestCase):
     def test_input_basis_requires_trusted_prompt_and_answer_references(self):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
-            original = workflow._original()[0]
+            original = workflow.original()[0]
             task_spec = workflow.core_context()["task_spec"]
             bad = copy.deepcopy(document)
             bad["simulation_plan"]["input_basis"]["task_spec_id"] = "task-spec-0000000000000000"
@@ -287,7 +288,7 @@ class DspExperimentTests(unittest.TestCase):
                 "attachments": [],
             })
             with self.assertRaisesRegex(ValueError, "latest user message"):
-                workflow._check_input_basis(document, original, spec_with_followup)
+                check_input_basis(document, original, spec_with_followup)
             spec_with_answer = copy.deepcopy(task_spec)
             spec_with_answer["clarifications"] = [{
                 "message_id": "planner-question", "call_id": "question-call",
@@ -295,15 +296,15 @@ class DspExperimentTests(unittest.TestCase):
                 "answers": [["AM"]],
             }]
             with self.assertRaisesRegex(ValueError, "each answered Planner clarification"):
-                workflow._check_input_basis(document, original, spec_with_answer)
+                check_input_basis(document, original, spec_with_answer)
             document["simulation_plan"]["input_basis"]["claims"].append({
                 "statement": "The user chose AM modulation", "source_kind": "clarification_answer",
                 "source_ref": "planner-question:question-call:0",
             })
-            workflow._check_input_basis(document, original, spec_with_answer)
+            check_input_basis(document, original, spec_with_answer)
             document["simulation_plan"]["input_basis"]["claims"][-1]["source_ref"] = "question-call:0"
             with self.assertRaisesRegex(ValueError, "unknown clarification answer"):
-                workflow._check_input_basis(document, original, spec_with_answer)
+                check_input_basis(document, original, spec_with_answer)
 
     def test_core_cli_actions_return_persisted_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -338,14 +339,14 @@ class DspExperimentTests(unittest.TestCase):
     def test_stale_current_ir_cannot_reuse_earlier_clearance(self):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
-            original = workflow._original()[0]
+            original = workflow.original()[0]
             write_pointer(workflow.state_dir / "flowgraph-ir.json", original)
             write_pointer(workflow.state_dir / "active-ir.json", {
                 "schema_version": "active-ir/v1",
                 "flowgraph_ir_id": original["artifact"]["ir_id"], "epoch": 1,
             })
             self.assertEqual(original["artifact"]["ir_id"],
-                             workflow._original()[0]["artifact"]["ir_id"])
+                             workflow.original()[0]["artifact"]["ir_id"])
             experiment = workflow.submit(document)
             _review_after_read(workflow, _review(document, experiment["experiment_id"]))
             replacement_draft = copy.deepcopy(original)
@@ -362,9 +363,9 @@ class DspExperimentTests(unittest.TestCase):
                 "flowgraph_ir_id": replacement["artifact"]["ir_id"], "epoch": 2,
             })
             with self.assertRaisesRegex(ValueError, "stale"):
-                workflow._original()
+                workflow.original()
             with self.assertRaisesRegex(ValueError, "stale"):
-                workflow._experiment()
+                workflow.experiment()
             with self.assertRaisesRegex(ValueError, "stale"):
                 GrcCompiler(workflow.state_dir, workflow.task_id,
                             workflow.block_index, workflow.environment)._prepare()
@@ -405,7 +406,7 @@ class DspExperimentTests(unittest.TestCase):
     def test_a_b_a_reapproval_uses_new_experiment_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
-            original, old_clearance, index, environment = workflow._original()
+            original, old_clearance, index, environment = workflow.original()
             old_receipt = workflow.submit(document)
             _review_after_read(workflow, _review(document, old_receipt["experiment_id"]))
             original_draft = copy.deepcopy(original)
@@ -486,14 +487,15 @@ class DspExperimentTests(unittest.TestCase):
             second = workflow.submit(changed)
             self.assertNotEqual(first["experiment_id"], second["experiment_id"])
             self.assertTrue(workflow.context()["review_required"])
-            with self.assertRaisesRegex(ValueError, "stale"):
+            self.assertFalse((workflow.state_dir / "dsp-experiment-review.json").exists())
+            with self.assertRaisesRegex(ValueError, "not received an independent review"):
                 workflow.generate()
 
     def test_rejects_external_input_even_when_original_ir_declares_it(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             workflow, document = self._workflow(root)
-            original = workflow._original()[0]
+            original = workflow.original()[0]
             declared = next(asset["path"] for asset in original["assets"]
                             if asset["direction"] == "input")
             document["simulation_plan"]["assets"][0]["path"] = declared
@@ -618,7 +620,7 @@ class DspExperimentTests(unittest.TestCase):
     def test_planner_revision_lineage_verifies_second_review(self):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
-            original, clearance, _, _ = workflow._original()
+            original, clearance, _, _ = workflow.original()
             original_review = json.loads((workflow.state_dir / "reviews" /
                                           f"{clearance['review_id']}.json").read_text())
             (workflow.state_dir / "flowgraph-ir.json").write_text(json.dumps(original))
@@ -645,7 +647,7 @@ class DspExperimentTests(unittest.TestCase):
     def test_planner_revision_lineage_verifies_core_review(self):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
-            original, clearance, _, _ = workflow._original()
+            original, clearance, _, _ = workflow.original()
             original_review = json.loads((workflow.state_dir / "reviews" /
                                           f"{clearance['review_id']}.json").read_text())
             (workflow.state_dir / "flowgraph-ir.json").write_text(json.dumps(original))
@@ -780,17 +782,17 @@ class DspExperimentTests(unittest.TestCase):
             workflow.generate()
             with self.assertRaisesRegex(FileNotFoundError, "report.json"):
                 workflow.finalize()
-            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
-                    mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
+            with mock.patch.object(GrcCompiler, "compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "command", side_effect=_compiled_command):
                 compiled = workflow.compile()
             self.assertEqual("compiled", compiled["outcome"])
-            with mock.patch.object(SimulationRunner, "_host_command", return_value=["python"]), \
-                    mock.patch.object(SimulationRunner, "_command", side_effect=_runtime_command):
+            with mock.patch.object(SimulationRunner, "host_command", return_value=["python"]), \
+                    mock.patch.object(SimulationRunner, "command", side_effect=_runtime_command):
                 simulated = workflow.run()
             self.assertEqual("passed", simulated["outcome"])
             self.assertTrue(simulated["prediction_checks"][0]["passed"])
-            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
-                    mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
+            with mock.patch.object(GrcCompiler, "compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "command", side_effect=_compiled_command):
                 delivered = workflow.finalize()
             self.assertEqual("release", delivered["route"])
             self.assertTrue(Path(delivered["grc_path"]).is_file())
@@ -825,11 +827,11 @@ class DspExperimentTests(unittest.TestCase):
             receipt = workflow.submit(document)
             _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
-            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
-                    mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
+            with mock.patch.object(GrcCompiler, "compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "command", side_effect=_compiled_command):
                 workflow.compile()
-            with mock.patch.object(SimulationRunner, "_host_command", return_value=["python"]), \
-                    mock.patch.object(SimulationRunner, "_command", side_effect=_runtime_command):
+            with mock.patch.object(SimulationRunner, "host_command", return_value=["python"]), \
+                    mock.patch.object(SimulationRunner, "command", side_effect=_runtime_command):
                 result = workflow.run()
             self.assertEqual("prediction_mismatch", result["outcome"])
             with self.assertRaisesRegex(ValueError, "prediction passes"):
@@ -857,17 +859,17 @@ class DspExperimentTests(unittest.TestCase):
             receipt = workflow.submit(document)
             _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
-            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
-                    mock.patch.object(GrcCompiler, "_command", side_effect=_compiled_command):
+            with mock.patch.object(GrcCompiler, "compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "command", side_effect=_compiled_command):
                 dsp_compile = workflow.compile()
-            with mock.patch.object(SimulationRunner, "_host_command", return_value=["python"]), \
-                    mock.patch.object(SimulationRunner, "_command", side_effect=_runtime_command):
+            with mock.patch.object(SimulationRunner, "host_command", return_value=["python"]), \
+                    mock.patch.object(SimulationRunner, "command", side_effect=_runtime_command):
                 simulated = workflow.run()
             failed = {"exit_code": 1, "timed_out": False, "stdout": "",
                       "stderr": "original graph has an invalid block parameter",
                       "log_truncated": False}
-            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
-                    mock.patch.object(GrcCompiler, "_command", return_value=failed):
+            with mock.patch.object(GrcCompiler, "compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "command", return_value=failed):
                 delivery = workflow.finalize()
             self.assertEqual("needs_attribution", delivery["route"])
             self.assertEqual("compile_failed", delivery["compile_outcome"])

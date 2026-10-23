@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import Ajv2020 from "ajv/dist/2020.js";
 import { tool, type ToolContext } from "@opencode-ai/plugin";
+import { failureAttempt } from "./failure-progress";
 
 const directory = fileURLToPath(
   new URL("../../src/gnu_radio_artifact_schema/schemas/", import.meta.url),
@@ -107,23 +108,31 @@ export function jsonTool(
     description: definition.description,
     args: {},
     async execute(args: any, context) {
-      if (schema["x-agent"] && context.agent !== schema["x-agent"])
-        throw new Error("Independent Reviewer required");
-      if (!validate(args))
-        throw new Error(
-          JSON.stringify({
-            error: "TOOL_ARGUMENTS_INVALID",
-            tool: name,
-            details: validate.errors?.slice(0, 5).map((e) => ({
-              path: e.instancePath || "/",
-              message: e.message,
-              ...e.params,
-            })),
-            instruction:
-              "Correct the listed fields against this tool's JSON Schema and send the declared object directly. Do not add wrappers or stringify objects.",
-          }),
-        );
-      return definition.execute(args, context);
+      const attempt = failureAttempt(name, args, context);
+      attempt.check();
+      try {
+        if (schema["x-agent"] && context.agent !== schema["x-agent"])
+          throw new Error("Independent Reviewer required");
+        if (!validate(args))
+          throw new Error(
+            JSON.stringify({
+              error: "TOOL_ARGUMENTS_INVALID",
+              tool: name,
+              details: validate.errors?.slice(0, 5).map((e) => ({
+                path: e.instancePath || "/",
+                message: e.message,
+                ...e.params,
+              })),
+              instruction:
+                "Correct the listed fields against this tool's JSON Schema and send the declared object directly. Do not add wrappers or stringify objects.",
+            }),
+          );
+        const result = await definition.execute(args, context);
+        attempt.success();
+        return result;
+      } catch (error) {
+        return attempt.fail(error);
+      }
     },
   });
 }

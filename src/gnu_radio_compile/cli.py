@@ -18,14 +18,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--index", type=Path, default=Path(".cache/gnu-radio-blocks/index.json"))
     parser.add_argument("--environment", type=Path, default=Path(".cache/gnu-radio-environment/snapshot.json"))
     parser.add_argument("--timeout", type=int, default=30)
+    parser.add_argument("--retry", action="store_true")
+    parser.add_argument("--reader-session")
+    parser.add_argument("--reader-agent")
     args = parser.parse_args(argv)
     try:
         with task_state_lock(args.state_dir):
             compiler = GrcCompiler(
                 args.state_dir, args.task_id, args.index, args.environment, args.timeout
             )
-            report = compiler.run() if args.action == "run" else compiler.get()
-        json.dump(report, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
+            report = compiler.run(retry=args.retry) if args.action == "run" else compiler.get()
+            if args.reader_session and args.action in {"get"}:
+                from gnu_radio_review.reads import read_report
+                report = {"task_id": args.task_id, **read_report(args.state_dir, args.reader_session,
+                          args.reader_agent, report)}
+        json.dump(report, sys.stdout, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         sys.stdout.write("\n")
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, ImportError, json.JSONDecodeError) as error:

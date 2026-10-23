@@ -1,11 +1,11 @@
 import copy
 import json
 
-from gnu_radio_review.evidence import load_reader
+from gnu_radio_review.reader import load_reader
 
 
 def read_all(reader, session="test-independent-reviewer", agent="dsp-reviewer"):
-    response = reader.read(session, agent)
+    response = reader.read(session, agent, reread=True)
     content = copy.deepcopy(response["content"])
     objects = {}
     for ref in response["required_artifacts"]:
@@ -13,7 +13,8 @@ def read_all(reader, session="test-independent-reviewer", agent="dsp-reviewer"):
         cursor = None
         while True:
             response = reader.read(
-                session, agent, response["context_id"], cursor, ref["artifact_id"]
+                session, agent, response["context_id"], cursor, ref["artifact_id"],
+                reread=not parts and cursor is None,
             )
             if response.get("encoding") == "json-text":
                 parts.append(response["content"])

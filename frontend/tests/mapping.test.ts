@@ -18,7 +18,7 @@ it("uses resolved instance ports instead of catalog multiplicity templates", () 
   }));
   const resolved = {
     src2: { inputs: [], outputs: outputs.slice(0, 2) },
-    src: { inputs: [], outputs },
+    src: { inputs: [], outputs, parameter_types: { vlen: "int" } },
     fft: { inputs: [outputs[0]], outputs: [] },
   };
   const mapped = mapIR(changed, registry, null, resolved);
@@ -29,6 +29,7 @@ it("uses resolved instance ports instead of catalog multiplicity templates", () 
     "3",
   ]);
   expect(mapped.nodes[0].data.registry?.outputs[0].vlen).toBe(8);
+  expect(mapped.nodes[0].data.registry?.parameters).toEqual(registry[0].parameters);
   expect(mapped.nodes[2].data.registry?.outputs).toHaveLength(2);
   expect(mapped.edges[0].sourceHandle).toBe("3");
   expect(mapped.edges[0].targetHandle).toBe("0");

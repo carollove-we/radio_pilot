@@ -592,7 +592,7 @@ class WebApiTests(unittest.TestCase):
 
     def test_live_output_preserves_final_logs_and_split_utf8(self):
         events = []
-        result = SimulationRunner._command(
+        result = SimulationRunner.command(
             [
                 sys.executable,
                 "-c",

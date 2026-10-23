@@ -36,7 +36,11 @@ with tempfile.TemporaryDirectory() as d:
   ),
 );
 const task_id = "task-1234567890abcdef";
-const ctx = { agent: "dsp-reviewer" } as any;
+const ctx = {
+  worktree: root,
+  sessionID: "contract-validation",
+  agent: "dsp-reviewer",
+} as any;
 
 it("does not suggest a document wrapper for tools without that argument", async () => {
   const execute = vi.fn();
@@ -97,10 +101,13 @@ it("matches Python JSON Schema validation on full objects and rejects errors bef
     });
   }
   add("gnu-radio-dsp-experiment_submit", fixtures.experiment, true);
+  const relativeCapture = structuredClone(fixtures.experiment);
+  relativeCapture.simulation_plan.assets[1].path = "captures/result.f32";
+  add("gnu-radio-dsp-experiment_submit", relativeCapture, true);
   for (const mutate of [
     (d: any) => (d.simulation_plan.fixtures[0].sample_count = 1200000),
     (d: any) => (d.simulation_plan.assets[0].path = "relative.cf32"),
-    (d: any) => (d.simulation_plan.assets[1].path = "relative.f32"),
+    (d: any) => (d.simulation_plan.assets[1].path = "/etc/result.f32"),
     (d: any) => (d.simulation_plan.measurement_program.timeout_seconds = 180),
     (d: any) => delete d.simulation_plan.measurement_program,
     (d: any) => (d.simulation_plan.predictions[0].expected = 1),

@@ -7,6 +7,7 @@ permission:
   gnu-radio-context_read: allow
   gnu-radio-dsp-experiment_core_submit: allow
   gnu-radio-dsp-experiment_submit: allow
+  gnu-radio-dsp-experiment_execute: allow
   gnu-radio-dsp-experiment_generate: allow
   gnu-radio-dsp-experiment_compile: allow
   gnu-radio-dsp-experiment_run: allow
@@ -57,10 +58,15 @@ or use predictions as measured input. The program, predictions and frozen
 fixture hashes are independently reviewed together. Submit through the assigned
 submit_tool and stop with awaiting_independent_review; do not execute yet.
 
-experiment_execution: Read the assigned current evidence, verify both independent
-reviews approved and IDs match. Pass expected_ir_id, expected_experiment_id and
-expected_review_id on every generate/compile/run/finalize call. Execute in that
-order, advancing only on success. A stale-ID rejection stops this invocation.
+experiment_execution: Read the assigned current evidence, verify all three independent
+reviews approved and IDs match. Call gnu-radio-dsp-experiment_execute once with
+expected_ir_id, expected_experiment_id and expected_review_id. The host performs
+generate → compile → run → finalize, stopping at the first failure. It never
+submits your analysis or releases the task. Inspect the returned result summary and read the full execution evidence through
+gnu-radio-context_read before submitting attribution/release through report. A stale-ID rejection stops this
+invocation. After a verified transient failure is resolved, retry=true starts a
+new attempt of the same approved experiment; never change predictions just to
+force a rerun. The individual tools remain available for targeted diagnosis.
 A prediction mismatch first requires examining your own derivation, vector,
 measurement, tolerances and adapters. Correct Analyst-owned errors by a new
 experiment and review; only demonstrated original design faults go to Planner.
@@ -76,10 +82,16 @@ from it. Do not refetch unchanged definitions.
 Report by citing the verified simulation_report_id; omit prediction_results.
 The host attaches the complete frozen predictions and observed typed values.
 Simulation assets and adapters belong under simulation_plan; use fixture://asset_id
-for generated inputs and absolute /tmp/ paths for captures.
+for generated inputs and relative capture filenames such as captures/output.f32.
+The backend maps captures to a private run directory. A ParameterResolutionError
+means the backend cannot resolve the design: report blocked instead of guessing.
 Numeric adapter parameter arrays use literal integer_array, number_array or
 complex_array (complex entries: {real:number, imag:number}), or typed variables.
 Use resolved_ports for original boundaries and simulation_ports for adapter
 connections. These are actual parameter-bound instance IDs, types and vlen.
 An unknown or denied tool is not recovered by retrying it or guessing aliases.
 Use the assigned context/submit tool; if unavailable, report blocked and stop.
+
+Same-session unchanged responses cite evidence already obtained in this session.
+Use context_read with reread=true (and artifact_id when given) to restore exact
+content after compaction. Saved evidence never supplies another Reviewer receipt.

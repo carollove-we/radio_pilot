@@ -6,9 +6,9 @@ import sys
 from pathlib import Path
 
 from .current import advance_active_ir, read_active_ir, task_state_lock, write_pointer
+from .paths import relative_path
 from .recorder import FlowgraphIrRecorder
-from .validator import FlowgraphReferenceValidator
-
+from .validator import FlowgraphReferenceValidator, ParameterResolutionError
 
 DEFAULT_INDEX = Path(".cache/gnu-radio-blocks/index.json")
 DEFAULT_ENVIRONMENT = Path(".cache/gnu-radio-environment/snapshot.json")
@@ -48,7 +48,10 @@ def main(argv: list[str] | None = None) -> int:
         with task_state_lock(args.state_dir):
             return _record(args)
     except (OSError, ValueError, json.JSONDecodeError) as error:
-        json.dump({"error": type(error).__name__, "message": str(error)}, sys.stderr, ensure_ascii=False)
+        details = {"error": type(error).__name__, "message": str(error)}
+        if isinstance(error, ParameterResolutionError):
+            details["route"] = "blocked"
+        json.dump(details, sys.stderr, ensure_ascii=False)
         sys.stderr.write("\n")
         return 2
 
@@ -90,14 +93,14 @@ def _record(args: argparse.Namespace) -> int:
         if lineage is not None and lineage.get("source_failure") is not None:
             declared = lineage["source_failure"]
             kind, artifact_id = declared["kind"], declared["artifact_id"]
-            from gnu_radio_dsp_experiment import DspExperimentWorkflow
             from gnu_radio_compile import GrcCompiler
+            from gnu_radio_dsp_experiment import DspExperimentWorkflow
 
             task_id = args.state_dir.name
             if kind == "core_review":
                 workflow = DspExperimentWorkflow(args.state_dir, task_id,
                                                  args.index, args.environment)
-                review = workflow._core_review()
+                review = workflow.core_review_artifact()
                 if review["document"]["verdict"] != "revise_planner":
                     raise ValueError("core review is not a Planner revision finding")
                 verified_id = review["core_review_id"]
@@ -106,7 +109,7 @@ def _record(args: argparse.Namespace) -> int:
             elif kind == "experiment_review":
                 workflow = DspExperimentWorkflow(args.state_dir, task_id,
                                                  args.index, args.environment)
-                review = workflow._review()
+                review = workflow.experiment_review_artifact()
                 if review["document"]["verdict"] != "revise_planner":
                     raise ValueError("experiment review is not a Planner revision finding")
                 verified_id = review["review_id"]
@@ -119,7 +122,7 @@ def _record(args: argparse.Namespace) -> int:
                 if report["outcome"] == "passed":
                     raise ValueError("passing DSP simulation cannot trigger Planner revision")
                 verified_id = report["report_id"]
-                verified_ir_id = workflow._experiment()["document"]["flowgraph_ir_id"]
+                verified_ir_id = workflow.experiment()["document"]["flowgraph_ir_id"]
             elif kind == "original_compile":
                 report = GrcCompiler(args.state_dir, task_id, args.index,
                                      args.environment).get()
@@ -174,9 +177,9 @@ def _record(args: argparse.Namespace) -> int:
                 **artifact,
                 "active_ir": active,
                 "resolved_ports": ports,
-                "state_dir": str(args.state_dir),
-                "output": str(output),
-                "versioned_output": str(versioned_output),
+                "state_dir": relative_path(args.state_dir),
+                "output": relative_path(output),
+                "versioned_output": relative_path(versioned_output),
             },
             sys.stdout,
             ensure_ascii=False,

@@ -34,9 +34,13 @@ class AgentToolPermissionsTests(unittest.TestCase):
                     self.assertIn(tool, exports)
             recovery = EvidenceError("missing evidence").details["recover_with"]
             self.assertEqual("allow", policy[recovery])
-        for role, scope, submit, result in STAGES.values():
+        for role, scope, submit, result, *_ in STAGES.values():
             self.assertEqual("allow", policies[role][submit])
             self.assertIn(submit, exports)
+        execution = "gnu-radio-dsp-experiment_execute"
+        self.assertEqual("allow", policies["simulation-analyst"][execution])
+        for role in ("gnu-radio-block-planner", "dsp-reviewer"):
+            self.assertEqual("deny", policies[role].get(execution, policies[role]["*"]))
         for name in (
             "bash",
             "read",

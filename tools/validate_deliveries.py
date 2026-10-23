@@ -56,7 +56,7 @@ def main():
         ).get()
         source = Path(compiled["python_path"])
         if name == "wav":
-            run = SimulationRunner._command(
+            run = SimulationRunner.command(
                 [sys.executable, str(source)], output, 20, host_direct=True
             )
             file = BASE / "agent-am.wav"
@@ -89,7 +89,7 @@ def main():
         else:
             screenshot = output / "spectrum.png"
             window_file = output / "window.json"
-            run = SimulationRunner._command(
+            run = SimulationRunner.command(
                 [
                     sys.executable,
                     "-c",

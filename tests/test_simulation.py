@@ -128,15 +128,15 @@ class SimulationContractTests(unittest.TestCase):
             compiler = runner._compiler()
             self.assertTrue(compiler._prepare()["compile_id"])
 
-            def fake_command(_command, cwd, _timeout):
+            def fake_command(command, cwd, _timeout):
                 (cwd / "compiled" / f"{runner.task_id.replace('-', '_')}.py").write_text(
                     "print('compiled but never executed')\n", encoding="utf-8"
                 )
                 return {"exit_code": 0, "timed_out": False, "stdout": "ok\n",
                         "stderr": "", "log_truncated": False}
 
-            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
-                    mock.patch.object(GrcCompiler, "_command", side_effect=fake_command):
+            with mock.patch.object(GrcCompiler, "compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "command", side_effect=fake_command):
                 report = compiler.run()
             self.assertEqual("compiled", report["outcome"])
             self.assertEqual(report["report_id"], compiler.get()["report_id"])
@@ -153,8 +153,8 @@ class SimulationContractTests(unittest.TestCase):
             compiler = runner._compiler()
             result = {"exit_code": 1, "timed_out": False, "stdout": "",
                       "stderr": "GRC diagnostic\n", "log_truncated": False}
-            with mock.patch.object(GrcCompiler, "_compile_command", return_value=["grcc"]), \
-                    mock.patch.object(GrcCompiler, "_command", return_value=result):
+            with mock.patch.object(GrcCompiler, "compile_command", return_value=["grcc"]), \
+                    mock.patch.object(GrcCompiler, "command", return_value=result):
                 report = compiler.run()
             self.assertEqual("compile_failed", compiler.get()["outcome"])
             self.assertIsNone(report["python_path"])

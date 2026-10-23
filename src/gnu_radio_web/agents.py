@@ -3,6 +3,8 @@
 import hashlib
 import json
 
+from gnu_radio_review.evidence import read_coverage
+
 
 def invocation_messages(messages, since=None, until=None):
     """A resumed child is one session with several distinct Planner handoffs."""
@@ -88,14 +90,7 @@ def snapshot(session, messages, status, state):
             record = json.loads(path.read_text())
             if record.get("session_id") != session["id"]:
                 continue
-            progress.append(
-                {
-                    "scope": path.stem,
-                    "read_bytes": record.get("offset", 0),
-                    "total_bytes": record.get("total_bytes"),
-                    "complete": record.get("complete", False),
-                }
-            )
+            progress.append(read_coverage(state, session["id"], path.stem))
         except (OSError, ValueError):
             continue
     return {

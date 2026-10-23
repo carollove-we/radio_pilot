@@ -47,6 +47,7 @@ export function workLabel(tool?: string) {
         search: "检索相关块",
         describe: "查看块定义",
         websearch: "查找参考资料",
+        webfetch: "读取参考原文",
         scan: "检查运行环境",
         emit: "记录流图设计",
         submit: "提交阶段结果",

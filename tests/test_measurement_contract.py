@@ -2,7 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow, _raw_metrics
+from gnu_radio_dsp_experiment.design import validate_predictions
+from gnu_radio_simulation.observations import raw_metrics as _raw_metrics
 
 
 class MeasurementContractTests(unittest.TestCase):
@@ -14,7 +15,7 @@ class MeasurementContractTests(unittest.TestCase):
             }
         }
         with self.assertRaisesRegex(ValueError, "not measurable"):
-            DspExperimentWorkflow._check_measurable_predictions(document)
+            validate_predictions(document)
 
     def test_complex_rms_uses_magnitude_energy_and_mean_uses_real_part(self):
         import numpy as np

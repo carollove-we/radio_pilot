@@ -4,13 +4,14 @@ import math
 import re
 from datetime import datetime, timezone
 
-from gnu_radio_artifact_schema.validator import _validate
-from gnu_radio_compile.compiler import _report_id as compile_report_id
-from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow, _id
+from gnu_radio_artifact_schema.validator import validate_document
+from gnu_radio_compile.compiler import compile_report_id
+from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
+from gnu_radio_artifacts import content_id as _id
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_review.clearance import ReviewerClearanceRecorder
 from gnu_radio_review.task_spec import TaskSpecStore
-from gnu_radio_simulation.runner import _report_id as simulation_report_id
+from gnu_radio_simulation.runner import simulation_report_id
 
 from .errors import WebError
 from .models import GraphOperations
@@ -253,7 +254,7 @@ class ActivityEvidence:
         )
         if kind in {"ir", "review", "clearance"}:
             if kind == "clearance":
-                _validate(
+                validate_document(
                     value, "reviewer-clearance-v1.schema.json", "activity clearance"
                 )
                 identity = metadata["clearance_id"]
@@ -262,7 +263,7 @@ class ActivityEvidence:
             else:
                 draft = {k: v for k, v in value.items() if k != "artifact"}
                 prefix = "flowgraph-ir" if kind == "ir" else "dsp-review"
-                _validate(draft, prefix + "-v1.schema.json", "activity artifact")
+                validate_document(draft, prefix + "-v1.schema.json", "activity artifact")
                 identity = metadata["ir_id" if kind == "ir" else "review_id"]
                 expected = FlowgraphIrRecorder.content_id(value, prefix)
                 history = (
@@ -270,7 +271,7 @@ class ActivityEvidence:
                 )
             source_time = metadata.get("recorded_at")
         elif kind == "core":
-            _validate(document, "dsp-core-selection-v1.schema.json", "activity core")
+            validate_document(document, "dsp-core-selection-v1.schema.json", "activity core")
             if value.get("core", {}).get("schema_version") != "dsp-core-ir/v1":
                 raise ValueError("invalid DSP core schema")
             identity = metadata["core_id"]
@@ -288,7 +289,7 @@ class ActivityEvidence:
                 f"dsp-cores/{identity}/core.json",
             )
         elif kind == "experiment":
-            _validate(document, "dsp-experiment-v1.schema.json", "activity experiment")
+            validate_document(document, "dsp-experiment-v1.schema.json", "activity experiment")
             identity = metadata["experiment_id"]
             expected = _id(
                 "dsp-experiment",
@@ -305,7 +306,7 @@ class ActivityEvidence:
             )
         elif kind in _DOCUMENTS:
             prefix, field, parent_field, directory, subdirectory = _DOCUMENTS[kind]
-            _validate(document, prefix + "-v1.schema.json", "activity document")
+            validate_document(document, prefix + "-v1.schema.json", "activity document")
             identity, expected = value[field], _id(prefix, document)
             source_time = value.get("recorded_at")
             history = (
@@ -319,7 +320,7 @@ class ActivityEvidence:
             ):
                 raise ValueError("invalid report schema or task")
             if kind in {"compile", "simulation", "dsp_compile", "dsp_simulation"}:
-                _validate(value, schema + "-v1.schema.json", "activity report")
+                validate_document(value, schema + "-v1.schema.json", "activity report")
             else:
                 self._runtime_shape(kind, value)
             identity = value["report_id"]
@@ -358,6 +359,12 @@ class ActivityEvidence:
                 history = f"{directory}/{value[field]}/report.json"
         else:
             raise ValueError("unrecognized activity source")
+        if kind in {"compile", "dsp_compile", "dsp_simulation"} and value.get("attempt_id"):
+            attempt = value["attempt_id"]
+            if not re.fullmatch(r"attempt-[0-9a-f]{32}", attempt):
+                raise ValueError("invalid attempt identity")
+            history = history.removesuffix("report.json") + f"attempts/{attempt}/report.json"
+
         timestamp = activity_time(source_time)
         if (
             identity != expected

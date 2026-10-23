@@ -102,8 +102,8 @@ def main() -> int:
     GrcEmitter().emit(_graph(), TASK_ID, grc)
     compiled_dir = output / "compiled"
     compiled_dir.mkdir()
-    compile_result = GrcCompiler._command(
-        GrcCompiler._compile_command(grc, compiled_dir), output, 30,
+    compile_result = GrcCompiler.command(
+        GrcCompiler.compile_command(grc, compiled_dir), output, 30,
     )
     compiled = compiled_dir / "task_aaaaaaaaaaaaaaaa.py"
     if compile_result["exit_code"] != 0 or not compiled.is_file():
@@ -111,7 +111,7 @@ def main() -> int:
         return 1
     screenshot = output / "spectrum.png"
     window_result = output / "window.json"
-    run_result = SimulationRunner._command(
+    run_result = SimulationRunner.command(
         ["/usr/bin/python3", "-c", CAPTURE, str(compiled), str(screenshot), str(window_result)],
         output, 15, host_direct=True,
     )

@@ -134,3 +134,26 @@ it("lets the host infer stage scope from context_id without another lookup", asy
   expect(spawn).toHaveBeenCalledTimes(1);
   expect(spawn.mock.calls[0][0]).not.toContain("--scope");
 });
+
+it("executes identical realtime scans and compile actions every time", async () => {
+  const { scan } = await import("../../.opencode/tools/gnu-radio-environment");
+  const { run } = await import("../../.opencode/tools/gnu-radio-compile");
+  const spawn = vi.fn(() => ({
+    stdout: new Response(
+      JSON.stringify({ task_id: taskID, snapshot_id: "live" }),
+    ).body,
+    stderr: new Response("").body,
+    exited: Promise.resolve(0),
+    kill: vi.fn(),
+  }));
+  vi.stubGlobal("Bun", { spawn });
+  for (let n = 0; n < 2; n++) {
+    await scan.execute({}, context());
+    await run.execute({ task_id: taskID }, context());
+  }
+  expect(spawn).toHaveBeenCalledTimes(4);
+  for (const [command] of spawn.mock.calls) {
+    expect(command).not.toContain("--reader-session");
+    expect(command).not.toContain("gnu_radio_review.evidence");
+  }
+});

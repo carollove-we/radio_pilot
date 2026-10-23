@@ -39,6 +39,7 @@ export type InstancePorts = Record<
   Pick<Block, "inputs" | "outputs"> & {
     definition_source?: string;
     definition_sha256?: string;
+    parameter_types?: Record<string, string>;
   }
 >;
 export type IRNode = {
@@ -78,6 +79,7 @@ export type Layout = {
   workspace: Record<string, unknown>;
 };
 export type State = {
+  snapshot_stale?: boolean;
   project: Project;
   status: string;
   agent_running?: boolean;

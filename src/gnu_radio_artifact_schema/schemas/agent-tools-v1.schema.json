@@ -94,6 +94,10 @@
       "properties": {
         "block_id": {
           "type": "string"
+        },
+        "reread": {
+          "type": "boolean",
+          "description": "Explicitly resend previously obtained complete evidence, including after session compaction."
         }
       },
       "required": [
@@ -126,13 +130,23 @@
         "artifact_id": {
           "type": "string",
           "pattern": "^evidence-[a-f0-9]{64}$"
+        },
+        "reread": {
+          "type": "boolean",
+          "description": "Explicitly resend previously obtained complete evidence, including after session compaction."
         }
       },
       "required": [
         "task_id"
       ],
       "additionalProperties": false,
+      "description": "Provide scope or context_id for stage evidence, or artifact_id alone for a saved immutable object.",
       "anyOf": [
+        {
+          "required": [
+            "scope"
+          ]
+        },
         {
           "required": [
             "context_id"
@@ -140,7 +154,7 @@
         },
         {
           "required": [
-            "scope"
+            "artifact_id"
           ]
         }
       ]
@@ -342,6 +356,10 @@
         "expected_review_id": {
           "type": "string",
           "pattern": "^dsp-experiment-review-[a-f0-9]{16}$"
+        },
+        "retry": {
+          "type": "boolean",
+          "description": "Explicitly retry a failed attempt; successful evidence is reused."
         }
       },
       "required": [
@@ -369,6 +387,10 @@
         "expected_review_id": {
           "type": "string",
           "pattern": "^dsp-experiment-review-[a-f0-9]{16}$"
+        },
+        "retry": {
+          "type": "boolean",
+          "description": "Explicitly retry a failed attempt; successful evidence is reused."
         }
       },
       "required": [
@@ -396,6 +418,71 @@
         "expected_review_id": {
           "type": "string",
           "pattern": "^dsp-experiment-review-[a-f0-9]{16}$"
+        },
+        "retry": {
+          "type": "boolean",
+          "description": "Explicitly retry a failed attempt; successful evidence is reused."
+        }
+      },
+      "required": [
+        "task_id",
+        "expected_ir_id",
+        "expected_experiment_id",
+        "expected_review_id"
+      ],
+      "additionalProperties": false
+    },
+    "webfetch": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "text",
+            "markdown",
+            "html"
+          ]
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "refresh": {
+          "type": "boolean"
+        },
+        "reread": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "gnu-radio-dsp-experiment_execute": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "expected_ir_id": {
+          "type": "string",
+          "pattern": "^flowgraph-ir-[a-f0-9]{16}$"
+        },
+        "expected_experiment_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-[a-f0-9]{16}$"
+        },
+        "expected_review_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-review-[a-f0-9]{16}$"
+        },
+        "retry": {
+          "type": "boolean",
+          "description": "Explicitly retry a failed attempt; successful evidence is reused."
         }
       },
       "required": [

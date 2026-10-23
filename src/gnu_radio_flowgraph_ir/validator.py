@@ -12,6 +12,10 @@ SIMPLE_DYNAMIC_TYPE = re.compile(
 )
 
 
+class ParameterResolutionError(ValueError):
+    """The backend cannot resolve a parameter; changing valid data is not a remedy."""
+
+
 class FlowgraphReferenceValidator:
     """Check catalog-backed structure without claiming DSP correctness."""
 
@@ -43,7 +47,7 @@ class FlowgraphReferenceValidator:
             if block is None:
                 raise ValueError(f"unknown block id in flowgraph IR: {block_id}")
             selected_blocks[node_id] = block
-            self._check_node_parameters(node, block, assets, variables)
+            self._check_node_parameters(node, block, assets, variables, check_types=False)
             if block.get("semantics", {}).get("hardware_related") and not document[
                 "hardware_binding"
             ]["required"]:
@@ -53,6 +57,11 @@ class FlowgraphReferenceValidator:
                 )
 
         ports = self.resolve_ports(document, block_index)
+        for node_id, node in nodes.items():
+            self._check_node_parameters(
+                node, selected_blocks[node_id], assets, variables,
+                parameter_types=ports[node_id].get("parameter_types"),
+            )
         self._check_connections(document["connections"], nodes, ports)
         self._check_graph_coverage(document["connections"], nodes)
         if resolved_ports is not None:
@@ -113,7 +122,7 @@ class FlowgraphReferenceValidator:
                     {"blocks": [blocks[b] for b in selected]},
                 )
             except (ImportError, RuntimeError, OSError) as error:
-                raise ValueError(f"dynamic port resolution unavailable: {error}") from error
+                raise ParameterResolutionError(f"backend instance resolution unavailable; report blocked: {error}") from error
             result.update(resolved)
         return result
 
@@ -152,6 +161,9 @@ class FlowgraphReferenceValidator:
         block: dict[str, Any],
         assets: dict[str, dict[str, Any]],
         variables: dict[str, dict[str, Any]],
+        *,
+        check_types: bool = True,
+        parameter_types: dict | None = None,
     ) -> None:
         definitions = {
             item.get("id"): item
@@ -178,6 +190,12 @@ class FlowgraphReferenceValidator:
             definition = definitions[parameter_id]
             kind = binding["kind"]
             dtype = self._resolved_dtype(definition, node, block) or str(definition.get("dtype", ""))
+            if parameter_types is not None:
+                dtype = parameter_types.get(parameter_id, "")
+            if check_types and (not dtype or "${" in dtype):
+                raise ParameterResolutionError(
+                    f"backend could not resolve node {node['id']} parameter {parameter_id} dtype; report blocked"
+                )
             if kind == "literal":
                 self._check_array_values(binding)
             if kind == "variable_ref" and binding["variable_id"] not in variables:
@@ -225,7 +243,7 @@ class FlowgraphReferenceValidator:
                 "float_vector": "number_array",
                 "complex_vector": "complex_array",
             }.get(dtype)
-            if kind in {"literal", "variable_ref"}:
+            if check_types and kind in {"literal", "variable_ref"}:
                 actual_type = (
                     binding["value_type"]
                     if kind == "literal"
@@ -247,7 +265,7 @@ class FlowgraphReferenceValidator:
                     )
 
             options = definition.get("options") or []
-            if options:
+            if options and (dtype == "enum" or kind == "catalog_symbol"):
                 if kind != "catalog_symbol":
                     raise ValueError(
                         f"node {node['id']} parameter {parameter_id} must use "

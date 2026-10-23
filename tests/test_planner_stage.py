@@ -215,7 +215,7 @@ class PlannerStageTests(unittest.TestCase):
         )
         self.pointer("clearance")
         with patch(
-            "gnu_radio_review.evidence.load_reader",
+            "gnu_radio_review.reader.load_reader",
             return_value=SimpleNamespace(covered=lambda _: False),
         ) as load:
             self.assertEqual("core_selection", stage_context(self.state)["phase"])

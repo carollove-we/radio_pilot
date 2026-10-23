@@ -1,3 +1,4 @@
+from gnu_radio_artifacts.attempts import attempt_directory
 import asyncio
 
 from gnu_radio_execution import FinalFlowgraphExecutor
@@ -213,15 +214,15 @@ class Runtime:
             )
             # Existing context verifies clearance, latest hardware snapshot, exact core,
             # frozen fixtures and independent approvals before invoking deterministic tools.
-            workflow._approved()
+            workflow.approved()
             if request.action == "simulate":
                 workflow.generate()
-                compiled = workflow.compile()
+                compiled = workflow.compile(retry=request.retry)
                 tasks.events.publish(task_id, "compile_result", report=compiled)
                 if compiled["outcome"] != "compiled":
                     return compiled
-                return workflow.run()
-            return workflow.finalize()
+                return workflow.run(retry=request.retry)
+            return workflow.finalize(retry=request.retry)
 
     async def start(self, task_id, request):
         tasks = self.tasks
@@ -239,7 +240,7 @@ class Runtime:
                     expected_ir_id=request.base_ir_id,
                     expected_experiment_id=request.experiment_id,
                     expected_review_id=request.review_id,
-                )._approved()
+                ).approved()
 
         await asyncio.to_thread(check)
         tasks.runtime_running.add(task_id)
@@ -271,7 +272,10 @@ class Runtime:
                     else None
                 )
                 if experiment:
-                    name = f"dsp-experiments/{experiment['artifact']['experiment_id']}/simulation/runtime.log"
+                    state = tasks.artifacts.state(task_id)
+                    stage = state / "dsp-experiments" / experiment['artifact']['experiment_id'] / "simulation"
+                    simulation = snapshot.get("simulation")
+                    name = str(attempt_directory(stage, simulation).relative_to(state) / "runtime.log") if simulation else "missing-runtime.log"
                     try:
                         tasks.events.publish(
                             task_id,

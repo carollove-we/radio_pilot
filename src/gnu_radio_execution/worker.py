@@ -8,6 +8,7 @@ import types
 from pathlib import Path
 
 from gnu_radio_flowgraph_ir.current import write_pointer
+from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_validation import read_json
 
 
@@ -32,13 +33,13 @@ def run(request):
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
-        source = Path(request["python_path"])
+        source = absolute_path(request["python_path"])
         data = source.read_bytes()
         if hashlib.sha256(data).hexdigest() != request["python_sha256"]:
             raise ValueError("approved Python hash changed")
         for item in request["inputs"]:
             if (
-                hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest()
+                hashlib.sha256(absolute_path(item["path"]).read_bytes()).hexdigest()
                 != item["sha256"]
             ):
                 raise ValueError("approved input changed")

@@ -12,14 +12,16 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
-from gnu_radio_compile.compiler import _json, _sha256
-from gnu_radio_dsp_experiment.workflow import _id, _now
+from gnu_radio_artifacts import read_object as _json
+from gnu_radio_validation import file_digest as _sha256
+from gnu_radio_artifacts import content_id as _id, utc_now as _now
 from gnu_radio_execution.executor import FinalFlowgraphExecutor, host_process
 from gnu_radio_flowgraph_ir.current import (
     CURRENT_POINTERS,
     task_state_lock,
     write_pointer,
 )
+from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_validation import validated
 
 from .configuration import requests
@@ -80,7 +82,7 @@ class HardwareExecution:
         context = self.executor.prepare_delivery()
         if not context["hardware"]:
             raise ValueError("hardware execution requires an IR-bound hardware graph")
-        ir, _, index, environment = self.executor.workflow._original()
+        ir, _, index, environment = self.executor.workflow.original()
         devices, errors = requests(ir, index, environment)
         # Bind approval to all current upstream evidence, TaskSpec, installed
         # templates, process identity, runtime implementation and input bytes.
@@ -402,7 +404,7 @@ class HardwareExecution:
                     # Snapshot code bytes; worker executes these verified bytes.
                     source = directory / "approved.py"
                     source.write_bytes(
-                        Path(context["compiled"]["python_path"]).read_bytes()
+                        absolute_path(context["compiled"]["python_path"]).read_bytes()
                     )
                     if _sha256(source) != context["compiled"]["python_sha256"]:
                         raise ValueError("approved Python changed")
@@ -454,7 +456,7 @@ class HardwareExecution:
                 outcome = "stopped"
         outputs = []
         for item in context["outputs"]:
-            path = Path(item["path"])
+            path = absolute_path(item["path"])
             observation = {**item, "exists": path.is_file()}
             if path.is_file():
                 observation.update(bytes=path.stat().st_size, sha256=_sha256(path))

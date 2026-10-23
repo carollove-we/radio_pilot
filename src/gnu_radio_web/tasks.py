@@ -1,11 +1,14 @@
 import asyncio
+import copy
 import json
 
+from gnu_radio_artifacts.attempts import attempt_directory
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
 from gnu_radio_review.context import ReviewContextBuilder
 from gnu_radio_review.hardware import hardware_review_issues
+from gnu_radio_review.stages import release_ready
 from gnu_radio_review.store import ReviewArtifactStore
 from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_validation import validated
@@ -64,6 +67,7 @@ class Tasks:
             self.events,
         ) = settings, repository, artifacts, graph, bridge, events
         self.signatures = {}
+        self.snapshots = {}
         self.runtime_running = set()
         self.final_running = set()
         self.locks = {}
@@ -170,196 +174,226 @@ class Tasks:
             **kwargs,
         )
 
-    @validated
     def snapshot(self, task_id):
+        """Presentation never waits for a compiler or simulation to release its lock.
+
+        Cached views do not authorize anything; all mutations and execution
+        requests retain their existing locked validation of current evidence.
+        """
+        project = self.project(task_id)
+        try:
+            with task_state_lock(self.artifacts.state(task_id), blocking=False):
+                result = self._snapshot_locked(task_id)
+                result["snapshot_stale"] = False
+                self.snapshots[task_id] = copy.deepcopy(result)
+                return result
+        except BlockingIOError:
+            result = copy.deepcopy(self.snapshots.get(task_id))
+            if result is None:
+                result = {
+                    "project": project, "active_ir": None, "ir": None, "task_spec": None,
+                    "stages": {s: {"status": "pending", "artifact_id": None} for s in STAGES},
+                    "validation": {"schema": "pending", "semantic": "pending", "errors": []},
+                    "hardware": {"status": "pending", "issues": []},
+                    "integrity_error": None, "agent_error": None,
+                    "simulation": None, "simulation_log": None, "delivery": None,
+                    "context": None, "analysis": None, "layout": None, "runtime_mode": "host_direct",
+                }
+            agent = self.bridge.statuses.get(task_id, "idle")
+            result.update(project=project, status="running", snapshot_stale=True,
+                          agent_status=agent, agent_running=agent in {"running", "stopping"},
+                          runtime_running=True)
+            return result
+
+    @validated
+    def _snapshot_locked(self, task_id):
         project = self.project(task_id)
         state = self.artifacts.state(task_id)
-        with task_state_lock(state):
-            active = read_active_ir(state)
-            ir = self.artifacts.optional(task_id, "flowgraph-ir.json")
-            spec = (
-                TaskSpecStore().load(state)
-                if (state / "task-spec.json").exists()
-                else None
-            )
-            validation = (
-                self.graph.validate(ir)
-                if ir
-                else {"schema": "pending", "semantic": "pending", "errors": []}
-            )
-            stages = {s: {"status": "pending", "artifact_id": None} for s in STAGES}
-            stages["task_spec"] = {
-                "status": "passed" if spec else "pending",
-                "artifact_id": spec["task_spec_id"] if spec else None,
-            }
-            stages["original_ir"] = {
-                "status": "passed" if ir else "pending",
-                "artifact_id": active["flowgraph_ir_id"] if active else None,
-            }
-            issues, integrity, simulation, delivery, context, analysis = (
-                [],
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-            simulation_log = None
-            if ir:
-                index, environment = self.graph.facts()
-                if (
-                    validation["schema"] != "passed"
-                    or validation["semantic"] != "passed"
-                ):
-                    integrity = "; ".join(e["message"] for e in validation["errors"])
-                known = {b["id"] for b in index["blocks"]}
-                if all(n["block_id"] in known for n in ir["nodes"]):
-                    issues = hardware_review_issues(ir, index, environment)
-                changed = bool(active and active["epoch"] > 1) or (
-                    not (state / "dsp-review.json").exists()
-                    and any((state / "reviews").glob("*.json"))
-                )
-                for s in STAGES[2:]:
-                    if changed:
-                        stages[s]["status"] = "invalidated"
-                pointers = [
-                    ("original_review", "dsp-review.json", "artifact", "review_id"),
-                    ("dsp_core", "dsp-core.json", "artifact", "core_id"),
-                    ("core_review", "dsp-core-review.json", None, "core_review_id"),
-                    ("experiment", "dsp-experiment.json", "artifact", "experiment_id"),
-                    (
-                        "experiment_review",
-                        "dsp-experiment-review.json",
-                        None,
-                        "review_id",
-                    ),
-                ]
-                for stage, filename, wrapper, key in pointers:
-                    artifact = self.artifacts.optional(task_id, filename)
-                    if artifact:
-                        content = artifact.get("document", artifact)
-                        verdict = content.get("verdict")
-                        status = (
-                            "approved"
-                            if verdict in {"approved", "plausible"}
-                            else "blocked"
-                            if verdict == "blocked"
-                            else "rejected"
-                            if verdict
-                            else "passed"
-                        )
-                        stages[stage] = {
-                            "status": status,
-                            "artifact_id": artifact.get(wrapper, artifact).get(key)
-                            if wrapper
-                            else artifact.get(key),
-                        }
-                current_review = self.artifacts.optional(task_id, "dsp-review.json")
-                if current_review:
-                    try:
-                        evidence = ReviewContextBuilder().build(
-                            ir, index, environment, spec, active
-                        )
-                        verified = ReviewArtifactStore(
-                            state / "dsp-review.json", state / "reviews"
-                        ).find_for_state(
-                            evidence["review_state_id"],
-                            active["flowgraph_ir_id"],
-                            index["snapshot_id"],
-                            environment["snapshot_id"],
-                        )
-                        if verified is None or verified[0] != current_review:
-                            raise ValueError(
-                                "Original review is not bound to current task evidence"
-                            )
-                        identity = FlowgraphIrRecorder.content_id(
-                            current_review, "dsp-review"
-                        )
-                        if (
-                            self.artifacts.object(task_id, f"reviews/{identity}.json")
-                            != current_review
-                        ):
-                            raise ValueError(
-                                "Original review differs from immutable history"
-                            )
-                    except (ValueError, OSError, KeyError, WebError) as error:
-                        integrity = str(error)
-                        stages["original_review"]["status"] = "blocked"
-                if (state / "reviewer-clearance.json").exists():
-                    try:
-                        recorded = recorded_results(self.workflow(task_id))
-                        context = recorded["context"]
-                        simulation, delivery, analysis = (recorded[k] for k in ("simulation", "delivery", "analysis"))
-                        if simulation:
-                            base = experiment_path(simulation["experiment_id"])
-                            simulation_log = self.artifacts.read(task_id, str(base / "simulation/runtime.log"))["content"]
-                            stages["simulation"] = {"status": "passed" if simulation["outcome"] == "passed" else "failed",
-                                                    "artifact_id": simulation["report_id"]}
-                        if delivery:
-                            stages["delivery"] = {"status": "passed", "artifact_id": delivery["compile_report_id"]}
-                    except (ValueError, OSError, KeyError) as error:
-                        integrity = str(error)
-                if issues:
-                    stages["simulation"]["status"] = "blocked"
-            if task_id in self.runtime_running and task_id not in self.final_running:
-                stages["simulation"]["status"] = "running"
-            for tool in (
-                getattr(self.bridge, "active_tools", {}).get(task_id, {}).values()
+        active = read_active_ir(state)
+        ir = self.artifacts.optional(task_id, "flowgraph-ir.json")
+        spec = (
+            TaskSpecStore().load(state)
+            if (state / "task-spec.json").exists()
+            else None
+        )
+        validation = (
+            self.graph.validate(ir)
+            if ir
+            else {"schema": "pending", "semantic": "pending", "errors": []}
+        )
+        stages = {s: {"status": "pending", "artifact_id": None} for s in STAGES}
+        stages["task_spec"] = {
+            "status": "passed" if spec else "pending",
+            "artifact_id": spec["task_spec_id"] if spec else None,
+        }
+        stages["original_ir"] = {
+            "status": "passed" if ir else "pending",
+            "artifact_id": active["flowgraph_ir_id"] if active else None,
+        }
+        issues, integrity, simulation, delivery, context, analysis = (
+            [],
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        simulation_log = None
+        if ir:
+            index, environment = self.graph.facts()
+            if (
+                validation["schema"] != "passed"
+                or validation["semantic"] != "passed"
             ):
-                if "experiment_run" in tool:
-                    stages["simulation"]["status"] = "running"
-                if "experiment_finalize" in tool:
-                    stages["delivery"]["status"] = "running"
-            statuses = {stage["status"] for stage in stages.values()}
-            agent_status = self.bridge.statuses.get(task_id, "idle")
-            status = (
-                "completed"
-                if delivery and not integrity
-                else "blocked"
-                if issues
-                or integrity
-                or "blocked" in statuses
-                or self.bridge.errors.get(task_id)
-                or (analysis and analysis["document"]["route"] == "blocked")
-                or (not ir and spec and self.bridge.statuses.get(task_id) == "idle")
-                else "running"
-                if agent_status in {"running", "stopping"}
-                or task_id in self.runtime_running
-                else "stopped"
-                if agent_status == "stopped"
-                else "rejected"
-                if "rejected" in statuses
-                else "failed"
-                if "failed" in statuses
-                else "pending"
+                integrity = "; ".join(e["message"] for e in validation["errors"])
+            known = {b["id"] for b in index["blocks"]}
+            if all(n["block_id"] in known for n in ir["nodes"]):
+                issues = hardware_review_issues(ir, index, environment)
+            changed = bool(active and active["epoch"] > 1) or (
+                not (state / "dsp-review.json").exists()
+                and any((state / "reviews").glob("*.json"))
             )
-            return {
-                "project": project,
-                "status": status,
-                "agent_running": agent_status in {"running", "stopping"},
-                "agent_status": agent_status,
-                "runtime_running": task_id in self.runtime_running,
-                "active_ir": active,
-                "ir": ir,
-                "task_spec": spec,
-                "stages": stages,
-                "validation": validation,
-                "hardware": {
-                    "status": "blocked" if issues else "passed" if ir else "pending",
-                    "issues": issues,
-                },
-                "integrity_error": integrity,
-                "agent_error": self.bridge.errors.get(task_id),
-                "simulation": simulation,
-                "simulation_log": simulation_log,
-                "delivery": delivery,
-                "context": context,
-                "analysis": analysis,
-                "layout": self.repository.layout(task_id, active["flowgraph_ir_id"])
-                if active
-                else None,
-                "runtime_mode": "host_direct",
-            }
+            for s in STAGES[2:]:
+                if changed:
+                    stages[s]["status"] = "invalidated"
+            pointers = [
+                ("original_review", "dsp-review.json", "artifact", "review_id"),
+                ("dsp_core", "dsp-core.json", "artifact", "core_id"),
+                ("core_review", "dsp-core-review.json", None, "core_review_id"),
+                ("experiment", "dsp-experiment.json", "artifact", "experiment_id"),
+                (
+                    "experiment_review",
+                    "dsp-experiment-review.json",
+                    None,
+                    "review_id",
+                ),
+            ]
+            for stage, filename, wrapper, key in pointers:
+                artifact = self.artifacts.optional(task_id, filename)
+                if artifact:
+                    content = artifact.get("document", artifact)
+                    verdict = content.get("verdict")
+                    status = (
+                        "approved"
+                        if verdict in {"approved", "plausible"}
+                        else "blocked"
+                        if verdict == "blocked"
+                        else "rejected"
+                        if verdict
+                        else "passed"
+                    )
+                    stages[stage] = {
+                        "status": status,
+                        "artifact_id": artifact.get(wrapper, artifact).get(key)
+                        if wrapper
+                        else artifact.get(key),
+                    }
+            current_review = self.artifacts.optional(task_id, "dsp-review.json")
+            if current_review:
+                try:
+                    evidence = ReviewContextBuilder().build(
+                        ir, index, environment, spec, active
+                    )
+                    verified = ReviewArtifactStore(
+                        state / "dsp-review.json", state / "reviews"
+                    ).find_for_state(
+                        evidence["review_state_id"],
+                        active["flowgraph_ir_id"],
+                        index["snapshot_id"],
+                        environment["snapshot_id"],
+                    )
+                    if verified is None or verified[0] != current_review:
+                        raise ValueError(
+                            "Original review is not bound to current task evidence"
+                        )
+                    identity = FlowgraphIrRecorder.content_id(
+                        current_review, "dsp-review"
+                    )
+                    if (
+                        self.artifacts.object(task_id, f"reviews/{identity}.json")
+                        != current_review
+                    ):
+                        raise ValueError(
+                            "Original review differs from immutable history"
+                        )
+                except (ValueError, OSError, KeyError, WebError) as error:
+                    integrity = str(error)
+                    stages["original_review"]["status"] = "blocked"
+            if (state / "reviewer-clearance.json").exists():
+                try:
+                    recorded = recorded_results(self.workflow(task_id))
+                    context = recorded["context"]
+                    simulation, delivery, analysis = (recorded[k] for k in ("simulation", "delivery", "analysis"))
+                    if simulation:
+                        base = experiment_path(simulation["experiment_id"])
+                        simulation_log = self.artifacts.read(task_id, str(attempt_directory(state / base / "simulation", simulation).relative_to(state) / "runtime.log"))["content"]
+                        stages["simulation"] = {"status": "passed" if simulation["outcome"] == "passed" else "failed",
+                                                "artifact_id": simulation["report_id"]}
+                    if delivery:
+                        stages["delivery"] = {"status": "passed" if release_ready(delivery, analysis) else "pending", "artifact_id": delivery["compile_report_id"]}
+                except (ValueError, OSError, KeyError) as error:
+                    integrity = str(error)
+            if issues:
+                stages["simulation"]["status"] = "blocked"
+        if task_id in self.runtime_running and task_id not in self.final_running:
+            stages["simulation"]["status"] = "running"
+        for tool in (
+            getattr(self.bridge, "active_tools", {}).get(task_id, {}).values()
+        ):
+            if "experiment_run" in tool or "experiment_execute" in tool:
+                stages["simulation"]["status"] = "running"
+            if "experiment_finalize" in tool:
+                stages["delivery"]["status"] = "running"
+        statuses = {stage["status"] for stage in stages.values()}
+        agent_status = self.bridge.statuses.get(task_id, "idle")
+        status = (
+            "completed"
+            if release_ready(delivery, analysis) and not integrity
+            else "blocked"
+            if issues
+            or integrity
+            or "blocked" in statuses
+            or self.bridge.errors.get(task_id)
+            or (analysis and analysis["document"]["route"] == "blocked")
+            or (not ir and spec and self.bridge.statuses.get(task_id) == "idle")
+            else "running"
+            if agent_status in {"running", "stopping"}
+            or task_id in self.runtime_running
+            else "stopped"
+            if agent_status == "stopped"
+            else "rejected"
+            if "rejected" in statuses
+            else "failed"
+            if "failed" in statuses
+            else "pending"
+        )
+        return {
+            "project": project,
+            "status": status,
+            "agent_running": agent_status in {"running", "stopping"},
+            "agent_status": agent_status,
+            "runtime_running": task_id in self.runtime_running,
+            "active_ir": active,
+            "ir": ir,
+            "task_spec": spec,
+            "stages": stages,
+            "validation": validation,
+            "hardware": {
+                "status": "blocked" if issues else "passed" if ir else "pending",
+                "issues": issues,
+            },
+            "integrity_error": integrity,
+            "agent_error": self.bridge.errors.get(task_id),
+            "simulation": simulation,
+            "simulation_log": simulation_log,
+            "delivery": delivery,
+            "context": context,
+            "analysis": analysis,
+            "layout": self.repository.layout(task_id, active["flowgraph_ir_id"])
+            if active
+            else None,
+            "runtime_mode": "host_direct",
+        }
 
     async def refresh(self, task_id):
         try:

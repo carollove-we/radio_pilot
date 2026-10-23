@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import hashlib
 import codecs
+import hashlib
 import json
 import os
 import resource
@@ -9,96 +9,30 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 import tempfile
+import time
 import wave
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from gnu_radio_artifact_schema import validate_simulation_report
+from gnu_radio_artifacts import read_object as _json
+from gnu_radio_artifacts import report_id
 from gnu_radio_compile import GrcCompiler
 from gnu_radio_flowgraph_ir.current import require_current_ir
+from gnu_radio_flowgraph_ir.paths import absolute_path, project_root
 from gnu_radio_grc.emitter import GrcEmitter
+from gnu_radio_grc.templates import semantic_grc as _semantic_grc
 from gnu_radio_review import ReviewerClearanceResolver
-import yaml
+from gnu_radio_validation import file_digest as _sha256
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def simulation_report_id(report: dict[str, Any]) -> str:
+    return report_id("simulation-report", report, ensure_ascii=True)
 
 
-def _json(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict):
-        raise ValueError(f"expected JSON object: {path}")
-    return value
-
-
-def _report_id(report: dict[str, Any]) -> str:
-    content = {key: value for key, value in report.items() if key != "report_id"}
-    digest = hashlib.sha256(
-        json.dumps(content, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()[:16]
-    return f"simulation-report-{digest}"
-
-
-def _semantic_grc(path: Path) -> dict[str, Any]:
-    graph = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(graph, dict):
-        raise ValueError(f"invalid GRC document: {path}")
-    for block in [graph.get("options"), *graph.get("blocks", [])]:
-        if isinstance(block, dict) and isinstance(block.get("states"), dict):
-            # GRC's editor may save layout without changing the executable graph.
-            block["states"].pop("coordinate", None)
-            block["states"].pop("rotation", None)
-    return graph
-
-
-def _wav_metrics(path: Path) -> dict[str, Any]:
-    with wave.open(str(path), "rb") as stream:
-        channels = stream.getnchannels()
-        sample_width = stream.getsampwidth()
-        rate = stream.getframerate()
-        frames = stream.getnframes()
-        compression = stream.getcomptype()
-        result: dict[str, Any] = {
-            "channels": channels,
-            "sample_rate_hz": rate,
-            "sample_width_bytes": sample_width,
-            "frames": frames,
-            "duration_seconds": frames / rate if rate else None,
-            "compression": compression,
-        }
-        if compression != "NONE" or sample_width != 2 or not frames:
-            return result
-        # GNU Radio depends on NumPy. Measurements are observations, not a DSP verdict.
-        import numpy as np
-
-        count = min(frames, 1_000_000)
-        samples = np.frombuffer(stream.readframes(count), dtype="<i2")
-        if channels > 1:
-            samples = samples.reshape(-1, channels)[:, 0]
-        values = samples.astype(np.float64) / 32768.0
-        result.update({
-            "measured_frames": int(len(values)),
-            "peak_amplitude": float(np.max(np.abs(values))),
-            "rms_amplitude": float(np.sqrt(np.mean(values * values))),
-            "mean_amplitude": float(np.mean(values)),
-            "clipped_samples": int(np.count_nonzero(np.abs(samples) >= 32767)),
-        })
-        if len(values) >= 64:
-            centered = values - np.mean(values)
-            power = np.abs(np.fft.rfft(centered * np.hanning(len(centered))))
-            power[0] = 0
-            result["dominant_frequency_hz"] = float(
-                np.fft.rfftfreq(len(centered), 1 / rate)[int(np.argmax(power))]
-            )
-        return result
+from .observations import wav_metrics as _wav_metrics
 
 
 class SimulationRunner:
@@ -205,7 +139,7 @@ class SimulationRunner:
                 "outputs": outputs, "grc_hash": grc_hash, "run_id": run_id}
 
     @staticmethod
-    def _command(command: list[str], cwd: Path, timeout: int, *,
+    def command(command: list[str], cwd: Path, timeout: int, *,
                  host_direct: bool = False, output_callback=None) -> dict[str, Any]:
         environment = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "TMPDIR": "/tmp",
                        "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
@@ -213,6 +147,7 @@ class SimulationRunner:
             temporary = cwd / "process-tmp"
             temporary.mkdir(exist_ok=True)
             environment.update({"HOME": str(temporary), "TMPDIR": str(temporary)})
+            environment["GRA_ROOT"] = str(project_root())
             for name in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "QT_QPA_PLATFORM"):
                 if os.environ.get(name):
                     environment[name] = os.environ[name]
@@ -274,7 +209,7 @@ class SimulationRunner:
             }
 
     @staticmethod
-    def _host_command(compiled: Path) -> list[str]:
+    def host_command(compiled: Path) -> list[str]:
         if not compiled.is_absolute() or not compiled.is_file() or compiled.is_symlink():
             raise ValueError("compiled flowgraph must be an absolute regular file")
         return [sys.executable, str(compiled)]
@@ -332,7 +267,7 @@ class SimulationRunner:
         compilation = self._compiler().get()
         if compilation["outcome"] != "compiled":
             raise ValueError(f"compilation is not successful: {compilation['outcome']}")
-        compiled = Path(compilation["python_path"])
+        compiled = absolute_path(compilation["python_path"])
         destination = self.state_dir / "simulations" / context["ir"]["artifact"]["ir_id"] / context["run_id"]
         if (destination / "report.json").is_file():
             return self.get()
@@ -346,7 +281,7 @@ class SimulationRunner:
                     parents=True, exist_ok=True)
             if any(_sha256(Path(item["path"])) != item["sha256"] for item in context["inputs"]):
                 raise ValueError("input changed before execution")
-            execution = self._command(
+            execution = self.command(
                 self._sandbox_command(compiled, private_tmp, context["inputs"]),
                 staging, self.timeout_seconds,
             )
@@ -406,7 +341,7 @@ class SimulationRunner:
                 "dsp_correctness": "not_determined",
                 "recorded_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             }
-            report["report_id"] = _report_id(report)
+            report["report_id"] = simulation_report_id(report)
             validate_simulation_report(report)
             (staging / "report.json").write_text(
                 json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -422,7 +357,7 @@ class SimulationRunner:
         destination = self.state_dir / "simulations" / context["ir"]["artifact"]["ir_id"] / context["run_id"]
         report = _json(destination / "report.json")
         validate_simulation_report(report)
-        if report.get("report_id") != _report_id(report):
+        if report.get("report_id") != simulation_report_id(report):
             raise ValueError("simulation report content was modified after recording")
         if (report.get("task_id"), report.get("flowgraph_ir_id"), report.get("grc_sha256"),
             report.get("clearance_id"), report.get("inputs")) != (

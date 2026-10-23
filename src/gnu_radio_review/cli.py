@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from gnu_radio_artifact_schema import validate_clearance_artifact
-from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
+from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock, invalidate_after
 
 from .clearance import ReviewerClearanceRecorder
 from .context import ReviewContextBuilder
@@ -104,9 +104,18 @@ def _write_clearance(
     history_dir.mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     versioned_output = history_dir / f"{clearance_id}.json"
-    serialized = json.dumps(clearance, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    versioned_output.write_text(serialized, encoding="utf-8")
-    output.write_text(serialized, encoding="utf-8")
+    if versioned_output.exists():
+        stored = _read(versioned_output)
+        validate_clearance_artifact(stored)
+        if ReviewerClearanceRecorder.content_id(stored) != clearance_id:
+            raise ValueError("clearance history differs from its content ID")
+        clearance = stored
+    previous = _read(output) if output.exists() else None
+    from gnu_radio_artifacts.storage import write_immutable, write_pointer
+    write_immutable(versioned_output, clearance)
+    write_pointer(output, clearance)
+    if previous != clearance:
+        invalidate_after(output.parent, "clearance")
     return output, versioned_output
 
 
@@ -268,7 +277,10 @@ def _run(args: argparse.Namespace) -> int:
             }
         else:
             result = submitted
+            previous_id = _read(args.output).get("artifact", {}).get("review_id") if args.output.exists() else None
             versioned_output = store.save(result)
+            if previous_id != result["artifact"]["review_id"]:
+                invalidate_after(args.state_dir, "original_review")
             clearance_output: str | None = None
             clearance_versioned_output: str | None = None
             if result["verdict"] == "plausible":

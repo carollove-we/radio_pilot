@@ -104,6 +104,10 @@
     },
     "measurement": {
       "type": "object"
+    },
+    "attempt_id": {
+      "type": "string",
+      "pattern": "^attempt-[0-9a-f]{32}$"
     }
   },
   "$defs": {

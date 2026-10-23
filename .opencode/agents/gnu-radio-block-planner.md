@@ -7,6 +7,7 @@ permission:
   gnu-radio-context_read: allow
   question: allow
   websearch: allow
+  webfetch: allow
   gnu-radio-environment_scan: allow
   gnu-radio-blocks_search: allow
   gnu-radio-blocks_describe: allow
@@ -31,11 +32,16 @@ Host stage hints and verified task results already identify the next phase.
 Do not poll task context after every handoff; reread only for revision findings
 or changed user requirements. Catalog enum parameters require catalog_symbol,
 even when the symbols are boolean-looking tokens.
+Parameters declared bool accept typed boolean literals even if they have options.
+ParameterResolutionError is a backend inability: report blocked and stop instead
+of changing valid data, guessing bindings or searching replacement blocks.
 
 During planning, read task scope once, scan the environment, search installed
 blocks and describe every selected block. Use websearch for primary references
 when needed; web results cannot prove local installation or device presence.
 Use only observed block/parameter/port IDs, defaults, snapshots and devices.
+Use project-relative asset paths (root is the project directory); the backend
+resolves paths for generation and execution. Use webfetch for a known source URL.
 Ask necessary signal clarifications before review. Never invent hardware or
 replace a requested real receiver with an offline source. Consult the scan's
 hardware_preflight capabilities before choosing hardware parameters.
@@ -85,7 +91,8 @@ recover_with error, reload the indicated reader once and correct the submission.
 
 Release requires both DSP reviews approved, all frozen predictions passing,
 original compilation successful and the Analyst report bound to those artifacts.
-Deliver GRC/Python paths, hashes, measurements and limitations from evidence.
+Use the verified task result.delivery for key results, paths, counts and limitations.
+Do not reread full analysis, simulation and compile reports merely to summarize.
 Offline validation does not establish real hardware operation. Hardware runs
 remain a separate WebUI action: preflight → explicit operator approval → runner.
 For SDR bind the unique scanned driver+raw serial and put serial= in selectors.

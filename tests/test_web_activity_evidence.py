@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
-from gnu_radio_dsp_experiment.workflow import _id
+from gnu_radio_artifacts import content_id as _id
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_web.activity import ActivityEvidence, message_activity
 from gnu_radio_web.artifacts import Artifacts

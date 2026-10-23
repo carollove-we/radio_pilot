@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from gnu_radio_flowgraph_ir.current import write_pointer
+from gnu_radio_flowgraph_ir.paths import absolute_path
 
 CHECKS = (
     "driver_installed",
@@ -134,7 +135,7 @@ def probe(request):
         for module in request["modules"]:
             importlib.import_module("gnuradio." + module)
         compile(
-            Path(request["python_path"]).read_text(), request["python_path"], "exec"
+            absolute_path(request["python_path"]).read_text(), request["python_path"], "exec"
         )
         if request["gui"]:
             from PyQt5 import QtWidgets
@@ -144,10 +145,10 @@ def probe(request):
             app = QtWidgets.QApplication([])
             app.processEvents()
         for path in request["inputs"]:
-            with Path(path["path"]).open("rb") as stream:
+            with absolute_path(path["path"]).open("rb") as stream:
                 stream.read(1)
         for path in request["outputs"]:
-            target = Path(path["path"])
+            target = absolute_path(path["path"])
             if not os.access(target if target.exists() else target.parent, os.W_OK):
                 raise PermissionError(f"output is not writable: {target}")
         mark(

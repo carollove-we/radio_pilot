@@ -102,6 +102,7 @@ class Execute(Strict):
     base_ir_id: str
     experiment_id: str
     review_id: str
+    retry: bool = False
 
 
 class FinalExecute(Strict):

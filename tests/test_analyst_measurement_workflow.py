@@ -135,7 +135,8 @@ def measure(captures):
                 / receipt["experiment_id"]
                 / "simulation"
             )
-            measured = state / result["measurement"]["outputs_path"]
+            from gnu_radio_artifacts.attempts import attempt_directory
+            measured = attempt_directory(state, result) / result["measurement"]["outputs_path"]
             content = json.loads(measured.read_text())
             content["test_output"]["envelope_dc"] = 0.6
             measured.write_text(json.dumps(content))

@@ -14,6 +14,7 @@ async function invoke(
   document?: object,
   expected?: { irID: string; experimentID: string; reviewID: string },
   evidenceReceipt?: string,
+  retry = false,
 ): Promise<string> {
   const worktree = context.worktree;
   const args = [
@@ -26,6 +27,14 @@ async function invoke(
     "--task-id",
     taskID,
   ];
+  if (["compile-get", "run-get", "analysis-get"].includes(action))
+    args.push(
+      "--reader-session",
+      context.sessionID,
+      "--reader-agent",
+      context.agent,
+    );
+  if (retry) args.push("--retry");
   if (document !== undefined) args.push("--document", JSON.stringify(document));
   if (["core-review", "review"].includes(action)) {
     if (context.agent !== "dsp-reviewer")
@@ -216,6 +225,8 @@ export const compile = jsonTool("gnu-radio-dsp-experiment_compile", {
       state.stateDir,
       undefined,
       expectation(args),
+      undefined,
+      args.retry ?? false,
     );
   },
 });
@@ -243,6 +254,8 @@ export const run = jsonTool("gnu-radio-dsp-experiment_run", {
       state.stateDir,
       undefined,
       expectation(args),
+      undefined,
+      args.retry ?? false,
     );
   },
 });
@@ -270,6 +283,8 @@ export const finalize = jsonTool("gnu-radio-dsp-experiment_finalize", {
       state.stateDir,
       undefined,
       expectation(args),
+      undefined,
+      args.retry ?? false,
     );
   },
 });
@@ -297,5 +312,14 @@ export const analysis_get = jsonTool("gnu-radio-dsp-experiment_analysis_get", {
   async execute(_args, context) {
     const state = stateForSession(context.worktree, context.sessionID);
     return invoke("analysis-get", context, state.taskID, state.stateDir);
+  },
+});
+
+export const execute = jsonTool("gnu-radio-dsp-experiment_execute", {
+  description: "Execute an approved experiment: generate, compile, simulate, and compile the original only after predictions pass. Stops at the first failure; Analyst must still submit independent attribution or release. retry explicitly starts a new failed-stage attempt while preserving history.",
+  async execute(args, context) {
+    const state = stateForTaskID(context.worktree, args.task_id);
+    return invoke("execute", context, state.taskID, state.stateDir,
+      undefined, expectation(args), undefined, args.retry ?? false);
   },
 });

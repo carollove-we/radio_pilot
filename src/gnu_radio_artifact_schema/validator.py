@@ -40,7 +40,7 @@ DSP_EXPERIMENT_SCHEMA_VERSION = _schema("dsp-experiment-v1.schema.json")["proper
 DSP_EXPERIMENT_REVIEW_SCHEMA_VERSION = _schema("dsp-experiment-review-v1.schema.json")["properties"]["schema_version"]["const"]
 
 
-def _validate(document: Any, filename: str, label: str) -> None:
+def validate_document(document: Any, filename: str, label: str) -> None:
     errors = sorted(
         _validator(filename).iter_errors(document),
         key=lambda error: [str(part) for part in error.absolute_path],
@@ -53,15 +53,15 @@ def _validate(document: Any, filename: str, label: str) -> None:
 
 
 def validate_flowgraph_draft(document: Any) -> None:
-    _validate(document, "flowgraph-ir-v1.schema.json", "flowgraph IR")
+    validate_document(document, "flowgraph-ir-v1.schema.json", "flowgraph IR")
 
 
 def validate_review_draft(document: Any) -> None:
-    _validate(document, "dsp-review-v1.schema.json", "DSP review")
+    validate_document(document, "dsp-review-v1.schema.json", "DSP review")
 
 
 def validate_clearance_artifact(document: Any) -> None:
-    _validate(
+    validate_document(
         document,
         "reviewer-clearance-v1.schema.json",
         "reviewer clearance",
@@ -69,28 +69,28 @@ def validate_clearance_artifact(document: Any) -> None:
 
 
 def validate_simulation_report(document: Any) -> None:
-    _validate(document, "simulation-run-v1.schema.json", "simulation report")
+    validate_document(document, "simulation-run-v1.schema.json", "simulation report")
 
 
 def validate_compile_report(document: Any) -> None:
-    _validate(document, "compile-run-v1.schema.json", "compile report")
+    validate_document(document, "compile-run-v1.schema.json", "compile report")
 
 
 def validate_dsp_experiment(document: Any) -> None:
-    _validate(document, "dsp-experiment-v1.schema.json", "DSP experiment")
+    validate_document(document, "dsp-experiment-v1.schema.json", "DSP experiment")
 
 
 def validate_dsp_experiment_review(document: Any) -> None:
-    _validate(document, "dsp-experiment-review-v1.schema.json", "DSP experiment review")
+    validate_document(document, "dsp-experiment-review-v1.schema.json", "DSP experiment review")
 
 
 def validate_dsp_compile_report(document: Any) -> None:
-    _validate(document, "dsp-compile-run-v1.schema.json", "DSP compilation report")
+    validate_document(document, "dsp-compile-run-v1.schema.json", "DSP compilation report")
 
 
 def validate_dsp_simulation_report(document: Any) -> None:
-    _validate(document, "dsp-simulation-run-v1.schema.json", "DSP simulation report")
+    validate_document(document, "dsp-simulation-run-v1.schema.json", "DSP simulation report")
 
 
 def validate_dsp_analysis(document: Any) -> None:
-    _validate(document, "dsp-analysis-v1.schema.json", "DSP Analyst report")
+    validate_document(document, "dsp-analysis-v1.schema.json", "DSP Analyst report")

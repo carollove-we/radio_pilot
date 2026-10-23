@@ -222,3 +222,59 @@ it("reuses an Analyst session, sends only changed refs and replaces child prose 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it("stops repeated prerequisite failures before native tool execution", async () => {
+  const root = { id: "ses_prerequisite_failures", directory: "/project" };
+  const task_id = taskIDForSession(root.id);
+  const client = {
+    session: {
+      get: vi.fn(async () => ({ data: root })),
+      messages: vi.fn(async () => ({
+        data: [
+          {
+            info: { id: "msg", role: "user" },
+            parts: [{ type: "text", text: "synthetic test" }],
+          },
+        ],
+      })),
+    },
+  };
+  const spawn = vi.fn((args: string[]) => ({
+    stdout: new Response("").body,
+    stderr: new Response(
+      args.includes("gnu_radio_review.planner_stage")
+        ? "requires emit first"
+        : "",
+    ).body,
+    exited: Promise.resolve(
+      args.includes("gnu_radio_review.planner_stage") ? 2 : 0,
+    ),
+    stdin: { write: vi.fn(), end: vi.fn() },
+  }));
+  vi.stubGlobal("Bun", { spawn });
+  const hooks = await TrustedTaskSpec({
+    client,
+    worktree: root.directory,
+  } as any);
+  const input = {
+    tool: "gnu-radio-dsp-experiment_core_submit",
+    sessionID: root.id,
+    callID: "same",
+  };
+  const args = { task_id, document: {} };
+  for (let n = 0; n < 2; n++)
+    await expect(
+      hooks["tool.execute.before"]!(input, { args }),
+    ).rejects.toThrow("requires emit first");
+  await expect(hooks["tool.execute.before"]!(input, { args })).rejects.toThrow(
+    '"route":"blocked"',
+  );
+  await expect(hooks["tool.execute.before"]!(input, { args })).rejects.toThrow(
+    '"route":"blocked"',
+  );
+  expect(
+    spawn.mock.calls.filter(([command]) =>
+      command.includes("gnu_radio_review.planner_stage"),
+    ),
+  ).toHaveLength(3);
+});

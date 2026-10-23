@@ -2,23 +2,99 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gnu-radio-agent.local/schemas/dsp-compile-run-v1.schema.json",
   "title": "Compiled reviewer-approved DSP experiment",
-  "type": "object", "additionalProperties": false,
-  "required": ["schema_version", "task_id", "experiment_id", "experiment_review_id", "grc_sha256", "outcome", "exit_code", "timed_out", "diagnostic_excerpt", "log_sha256", "python_sha256", "python_path", "recorded_at", "report_id"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_id",
+    "experiment_id",
+    "experiment_review_id",
+    "grc_sha256",
+    "outcome",
+    "exit_code",
+    "timed_out",
+    "diagnostic_excerpt",
+    "log_sha256",
+    "python_sha256",
+    "python_path",
+    "recorded_at",
+    "report_id"
+  ],
   "properties": {
-    "schema_version": {"const": "dsp-compile-run/v1"},
-    "task_id": {"type": "string", "pattern": "^task-[0-9a-f]{16}$"},
-    "experiment_id": {"type": "string", "pattern": "^dsp-experiment-[0-9a-f]{16}$"},
-    "experiment_review_id": {"type": "string", "pattern": "^dsp-experiment-review-[0-9a-f]{16}$"},
-    "grc_sha256": {"$ref": "#/$defs/hash"},
-    "outcome": {"enum": ["compiled", "compile_failed", "compile_timed_out"]},
-    "exit_code": {"type": ["integer", "null"]},
-    "timed_out": {"type": "boolean"},
-    "diagnostic_excerpt": {"type": "string", "maxLength": 8192},
-    "log_sha256": {"$ref": "#/$defs/hash"},
-    "python_sha256": {"oneOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]},
-    "python_path": {"type": ["string", "null"]},
-    "recorded_at": {"type": "string", "format": "date-time"},
-    "report_id": {"type": "string", "pattern": "^dsp-compile-report-[0-9a-f]{16}$"}
+    "schema_version": {
+      "const": "dsp-compile-run/v1"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^task-[0-9a-f]{16}$"
+    },
+    "experiment_id": {
+      "type": "string",
+      "pattern": "^dsp-experiment-[0-9a-f]{16}$"
+    },
+    "experiment_review_id": {
+      "type": "string",
+      "pattern": "^dsp-experiment-review-[0-9a-f]{16}$"
+    },
+    "grc_sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "outcome": {
+      "enum": [
+        "compiled",
+        "compile_failed",
+        "compile_timed_out"
+      ]
+    },
+    "exit_code": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "timed_out": {
+      "type": "boolean"
+    },
+    "diagnostic_excerpt": {
+      "type": "string",
+      "maxLength": 8192
+    },
+    "log_sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "python_sha256": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/hash"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "python_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "report_id": {
+      "type": "string",
+      "pattern": "^dsp-compile-report-[0-9a-f]{16}$"
+    },
+    "attempt_id": {
+      "type": "string",
+      "pattern": "^attempt-[0-9a-f]{32}$"
+    }
   },
-  "$defs": {"hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
 }

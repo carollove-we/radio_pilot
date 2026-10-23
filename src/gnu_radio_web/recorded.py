@@ -6,8 +6,9 @@ from gnu_radio_artifact_schema import (
     validate_dsp_compile_report,
     validate_dsp_simulation_report,
 )
-from gnu_radio_compile.compiler import _json, _report_id
-from gnu_radio_dsp_experiment.workflow import _id
+from gnu_radio_artifacts import read_object as _json
+from gnu_radio_compile.compiler import compile_report_id as _report_id
+from gnu_radio_artifacts import content_id as _id
 
 
 def _matches(document, expected):
@@ -21,7 +22,7 @@ def results(workflow):
     simulation = delivery = analysis = None
     if experiment:
         identity = experiment["artifact"]["experiment_id"]
-        base = workflow._stage_dir(experiment)
+        base = workflow.experiment_directory(experiment)
         binding = {"task_id": workflow.task_id, "experiment_id": identity,
                    "experiment_review_id": review["review_id"] if review else None}
 
@@ -44,7 +45,7 @@ def results(workflow):
             delivery = _json(base / "delivery.json")
             if not simulation or simulation["outcome"] != "passed" or not review or review["document"]["verdict"] != "approved":
                 raise ValueError("recorded delivery lacks an approved passing experiment")
-            original, clearance, index, environment = workflow._original()
+            original, clearance, index, environment = workflow.original()
             ir_id = original["artifact"]["ir_id"]
             compiled = None
             for path in (workflow.state_dir / "compilations" / ir_id).glob("*/report.json"):

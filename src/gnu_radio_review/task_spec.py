@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from gnu_radio_flowgraph_ir.current import CURRENT_POINTERS, task_state_lock
+from gnu_radio_flowgraph_ir.current import invalidate_after, task_state_lock
 from gnu_radio_validation import file_digest, read_json
 
 TASK_SPEC_VERSION = "task-spec/v2"
@@ -133,8 +133,7 @@ class TaskSpecStore:
         if previous_id != spec["task_spec_id"]:
             # A changed user request invalidates every mutable downstream
             # authorization pointer. Content-addressed history is preserved.
-            for name in CURRENT_POINTERS:
-                (state_dir / name).unlink(missing_ok=True)
+            invalidate_after(state_dir, "task")
         return spec
 
     def load(self, state_dir: Path) -> dict[str, Any]:

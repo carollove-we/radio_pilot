@@ -10,6 +10,8 @@ export async function readContext(
   contextID?: string,
   cursor?: string,
   artifactID?: string,
+  reread?: boolean,
+  extra: string[] = [],
 ): Promise<string> {
   const state = stateForTaskID(context.worktree, taskID);
   const args = [
@@ -27,6 +29,8 @@ export async function readContext(
   if (contextID) args.push("--context-id", contextID);
   if (cursor) args.push("--cursor", cursor);
   if (artifactID) args.push("--artifact-id", artifactID);
+  if (reread) args.push("--reread");
+  args.push(...extra);
   const child = spawnPython(
     args,
     {

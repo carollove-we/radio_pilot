@@ -43,7 +43,7 @@ export function Properties({
           <label>
             {p.label}
             <small>
-              {p.dtype}
+              {ports?.parameter_types?.[p.id] ?? p.dtype}
               {!p.has_default ? " · required" : ""}
             </small>
           </label>

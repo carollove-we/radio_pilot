@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from gnu_radio_flowgraph_ir.paths import absolute_path, project_root, relative_path
 from gnu_radio_validation import file_digest
 
 
@@ -54,7 +55,10 @@ def _port_snapshot(payload: str, templates: str):
         # Run installed block assertions without requiring connections during
         # port discovery. Full graph validation still occurs at generation.
         block._run_asserts()
-        result[node_id] = {"definition_source": str(Path(block.loaded_from).resolve())}
+        result[node_id] = {
+            "definition_source": str(Path(block.loaded_from).resolve()),
+            "parameter_types": {p.key: p.dtype for p in block.params.values()},
+        }
         for direction, ports in (
             ("inputs", block.active_sinks),
             ("outputs", block.active_sources),
@@ -90,6 +94,9 @@ class GrcEmitter:
 
     TASK_ID = re.compile(r"task-[0-9a-f]{16}\Z")
 
+    def __init__(self, *, capture_outputs: bool = False):
+        self.capture_outputs = capture_outputs
+
     @classmethod
     def _graph_id(cls, task_id: str) -> str:
         if not cls.TASK_ID.fullmatch(task_id):
@@ -112,6 +119,7 @@ class GrcEmitter:
         assets: dict[str, dict[str, Any]],
         variables: dict[str, dict[str, Any]],
         dtype: str | None = None,
+        capture_outputs: bool = False,
     ) -> str:
         kind = binding["kind"]
         if dtype == "gui_hint":
@@ -135,7 +143,11 @@ class GrcEmitter:
             asset_id = binding["asset_id"]
             if asset_id not in assets:
                 raise ValueError(f"unknown asset: {asset_id}")
-            return _python_value(os.path.expanduser(assets[asset_id]["path"]))
+            asset = assets[asset_id]
+            value = asset["path"]
+            if not value.startswith("fixture://") and not (capture_outputs and asset["direction"] == "output"):
+                value = str(absolute_path(value))
+            return _python_value(value)
         if kind == "catalog_symbol":
             return binding["value"]
         raise ValueError(f"unsupported parameter binding: {kind}")
@@ -202,7 +214,8 @@ class GrcEmitter:
                     )
                 block.params[parameter_id].set_value(
                     self._binding(
-                        binding, assets, variables, block.params[parameter_id].dtype
+                        binding, assets, variables, block.params[parameter_id].dtype,
+                        self.capture_outputs,
                     )
                 )
             nodes[node["id"]] = block
@@ -231,11 +244,12 @@ class GrcEmitter:
     def resolve_ports(flowgraph_ir: dict[str, Any], block_index: dict[str, Any]):
         # Reuse the existing template fingerprint: cache entries cannot outlive
         # changed installed definitions, implicit variable/options blocks or lowering.
-        from gnu_radio_compile.compiler import _template_fingerprint
+        from .templates import template_fingerprint
 
         payload = {
             k: flowgraph_ir[k] for k in ("target", "assets", "variables", "nodes")
         }
+        payload["path_root"] = str(project_root())
         node_ids = {n["id"] for n in flowgraph_ir["nodes"]}
         payload["connections"] = [
             e
@@ -245,7 +259,7 @@ class GrcEmitter:
         result = copy.deepcopy(
             _port_snapshot(
                 json.dumps(payload, sort_keys=True, separators=(",", ":")),
-                _template_fingerprint(block_index),
+                template_fingerprint(block_index),
             )
         )
         definitions = {b["id"]: b for b in block_index["blocks"]}
@@ -274,7 +288,7 @@ class GrcEmitter:
         self, flowgraph_ir: dict[str, Any], task_id: str, output: Path
     ) -> dict[str, Any]:
         platform, graph = self.build(flowgraph_ir, task_id)
-        output = Path(output)
+        output = absolute_path(output)
         if output.name != f"{task_id}.grc":
             raise ValueError(
                 f"GRC filename must match conversation task ID: {task_id}.grc"
@@ -316,7 +330,7 @@ class GrcEmitter:
             "status": "grc_generated_uncompiled",
             "task_id": task_id,
             "flowgraph_ir_id": flowgraph_ir["artifact"]["ir_id"],
-            "grc_output": str(output),
+            "grc_output": relative_path(output),
             "grc_sha256": hashlib.sha256(generated).hexdigest(),
             "generate_options": self._generate_options(flowgraph_ir),
             "checks": ["grc_object_validation", "grc_yaml_schema", "grc_round_trip"],

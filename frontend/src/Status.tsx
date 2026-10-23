@@ -38,6 +38,7 @@ export function Workflow({ state }: { state: State }) {
 export function GateNotice({ state }: { state: State }) {
   return (
     <>
+      {state.snapshot_stale && <p className="notice">Task is busy. Showing the last available state; it will refresh when the current operation finishes.</p>}
       {state.analysis?.document.route === "blocked" && (
         <div className="notice error">
           Analyst blocked this workflow:

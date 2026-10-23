@@ -89,6 +89,45 @@ def sum_graph(count=4):
     _installed_grc_matches_fixture(), "requires installed GNU Radio/GRC"
 )
 class DynamicPortTests(unittest.TestCase):
+    def test_conditional_parameter_dtype_and_vector_ports_share_grc_resolution(self):
+        for variable in (False, True):
+            binding = {"kind": "literal", "value_type": "number_array", "value": [1, -2, 0.5, 4]}
+            variables = []
+            if variable:
+                variables = [{"id": "coefficients", "value_type": "number_array", "value": binding["value"]}]
+                binding = {"kind": "variable_ref", "variable_id": "coefficients"}
+            document, index = graph([
+                node("source", "blocks_vector_source_x", type=symbol("float"), repeat=symbol("False"),
+                     vector={"kind": "literal", "value_type": "number_array", "value": list(range(8))}),
+                node("pack", "blocks_stream_to_vector", type=symbol("float"), num_items=literal(4)),
+                node("gain", "blocks_multiply_const_vxx", type=symbol("float"), vlen=literal(4), const=binding),
+                node("unpack", "blocks_vector_to_stream", type=symbol("float"), num_items=literal(4)),
+                node("sink", "blocks_null_sink", type=symbol("float")),
+            ], [edge("source", "pack"), edge("pack", "gain"), edge("gain", "unpack"), edge("unpack", "sink")], variables)
+            ports = {}
+            FlowgraphReferenceValidator().validate(document, index, ENVIRONMENT, resolved_ports=ports)
+            self.assertEqual("real_vector", ports["gain"]["parameter_types"]["const"])
+            self.assertEqual(4, ports["gain"]["inputs"][0]["vlen"])
+            bad = copy.deepcopy(document)
+            gain = next(n for n in bad["nodes"] if n["id"] == "gain")
+            gain["parameters"]["const"] = {"kind": "literal", "value_type": "number_array", "value": [1, 2, 3]}
+            with self.assertRaises(ValueError):
+                FlowgraphReferenceValidator().validate(bad, index, ENVIRONMENT)
+
+    def test_bool_options_accept_boolean_data_but_enum_still_requires_symbol(self):
+        document, index = graph([
+            node("source", "blocks_vector_source_x", type=symbol("float"), repeat=symbol("False"),
+                 vector={"kind": "literal", "value_type": "number_array", "value": [1, 2, 3]}),
+            node("sink", "blocks_file_sink", type=symbol("float"),
+                 file={"kind": "asset_ref", "asset_id": "result"},
+                 unbuffered={"kind": "literal", "value_type": "boolean", "value": False}),
+        ], [edge("source", "sink")])
+        document["assets"] = [{"id": "result", "kind": "file", "direction": "output", "path": "outputs/result.f32"}]
+        FlowgraphReferenceValidator().validate(document, index, ENVIRONMENT)
+        document["nodes"][0]["parameters"]["repeat"] = {"kind": "literal", "value_type": "boolean", "value": False}
+        with self.assertRaisesRegex(ValueError, "catalog_symbol"):
+            FlowgraphReferenceValidator().validate(document, index, ENVIRONMENT)
+
     def test_parameter_multiplicity_expands_real_ids_and_is_read_only(self):
         document, index = sum_graph()
         before = copy.deepcopy((document, index))

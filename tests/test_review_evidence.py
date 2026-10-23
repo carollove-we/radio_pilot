@@ -11,14 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 from gnu_radio_dsp_experiment.cli import main as experiment_main
-from gnu_radio_review.evidence import (
-    MAX_OUTPUT_BYTES,
-    EvidenceError,
-    EvidenceReader,
-    load_reader,
-    main,
-    page_reader,
-)
+from gnu_radio_review.evidence import MAX_OUTPUT_BYTES, EvidenceError, EvidenceReader, main
+from gnu_radio_review.reader import load_reader, page_reader
 from gnu_radio_review.task_spec import TaskSpecStore
 
 from . import test_dsp_experiment as dsp_tests
@@ -161,7 +155,7 @@ class EvidenceProtocolTests(unittest.TestCase):
         reader = page_reader(self.state, "task", self.index, self.environment)
         index = reader.read("reviewer", "dsp-reviewer")
         with mock.patch(
-            "gnu_radio_review.evidence.load_reader",
+            "gnu_radio_review.reader.load_reader",
             side_effect=AssertionError("rebuilding"),
         ):
             cached = page_reader(
@@ -376,7 +370,7 @@ class EvidenceProtocolTests(unittest.TestCase):
                 with self.assertRaises(EvidenceError):
                     reader.approve("analyst", "fake")
 
-    def test_transport_budget_changes_require_new_coverage(self):
+    def test_transport_budget_changes_preserve_complete_evidence_coverage(self):
         with mock.patch("gnu_radio_review.evidence.output_budget", return_value=4096):
             reader = EvidenceReader(
                 self.state, "original", {"source": "x" * 10000}, self.spec
@@ -394,9 +388,42 @@ class EvidenceProtocolTests(unittest.TestCase):
         changed = EvidenceReader(
             self.state, "original", {"source": "x" * 10000}, self.spec
         )
-        self.assertNotEqual(reader.context_id, changed.context_id)
+        self.assertEqual(reader.context_id, changed.context_id)
+        changed.approve(args["reviewer_session"], args["evidence_receipt"])
+        with mock.patch("gnu_radio_review.evidence.output_budget", return_value=3072):
+            smaller = EvidenceReader(self.state, "original", {"source": "x" * 10000}, self.spec)
+            smaller.approve(args["reviewer_session"], args["evidence_receipt"])
+
+    def test_larger_transport_budget_cannot_approve_an_unread_manifest(self):
+        with mock.patch("gnu_radio_review.evidence.output_budget", return_value=4096):
+            reader = EvidenceReader(self.state, "original", {"source": "x" * 10000}, self.spec)
+            response = reader.read("partial-reviewer", "dsp-reviewer")
+            self.assertFalse(response["complete"])
+            _, record = reader._progress("partial-reviewer", "dsp-reviewer")
+        larger = EvidenceReader(self.state, "original", {"source": "x" * 10000}, self.spec)
+        self.assertEqual(reader.context_id, larger.context_id)
         with self.assertRaises(EvidenceError):
-            changed.approve(args["reviewer_session"], args["evidence_receipt"])
+            larger.approve("partial-reviewer", record["receipt"])
+        self.assertFalse(larger.coverage(record)["complete"])
+
+    def test_cache_tracks_referenced_history_and_ignores_unrelated_history(self):
+        from gnu_radio_artifacts.storage import write_pointer
+        from gnu_radio_validation import read_json
+        history = self.state / "reviews/referenced.json"
+        write_pointer(history, {"source": "original"})
+
+        def build(*_args, **_kwargs):
+            return EvidenceReader(self.state, "original", read_json(history), self.spec)
+
+        with mock.patch("gnu_radio_review.reader.load_reader", side_effect=build) as assemble:
+            reader = page_reader(self.state, "original", self.index, self.environment)
+            write_pointer(self.state / "reviews/unrelated.json", {"source": "other"})
+            page_reader(self.state, "original", self.index, self.environment, reader.context_id)
+            self.assertEqual(1, assemble.call_count)
+            write_pointer(history, {"source": "changed"})
+            with self.assertRaisesRegex(EvidenceError, "inputs changed"):
+                page_reader(self.state, "original", self.index, self.environment, reader.context_id)
+            self.assertEqual(2, assemble.call_count)
 
     def test_context_id_routes_without_scope_and_wrong_scope_keeps_exact_recovery_id(
         self,
@@ -440,7 +467,7 @@ class EvidenceProtocolTests(unittest.TestCase):
                 state, scope, {"source": "full evidence"}, self.spec, stage=stage
             )
 
-        with mock.patch("gnu_radio_review.evidence.load_reader", side_effect=build):
+        with mock.patch("gnu_radio_review.reader.load_reader", side_effect=build):
             analyst = page_reader(
                 self.state, "core", self.index, self.environment, stage="core_selection"
             )
@@ -558,7 +585,7 @@ class ReviewEvidenceIntegrationTests(unittest.TestCase):
             before = load_reader(
                 workflow.state_dir, "core", workflow.block_index, workflow.environment
             )
-            review = copy.deepcopy(workflow._core_review()["document"])
+            review = copy.deepcopy(workflow.core_review_artifact()["document"])
             review.update(
                 verdict="revise_analyst",
                 findings=[

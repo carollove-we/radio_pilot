@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from gnu_radio_flowgraph_ir.current import task_state_lock
-from gnu_radio_review.evidence import require_approval
+from gnu_radio_review.reader import require_approval
 
 from .workflow import DspExperimentWorkflow
 
@@ -16,21 +16,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("action", choices=("core-submit", "core-context", "core-review",
                                            "submit", "context", "review", "generate",
                                            "compile", "compile-get", "run", "run-get",
-                                           "finalize", "report", "analysis-get"))
+                                           "finalize", "execute", "report", "analysis-get"))
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--index", type=Path, default=Path(".cache/gnu-radio-blocks/index.json"))
     parser.add_argument("--environment", type=Path, default=Path(".cache/gnu-radio-environment/snapshot.json"))
     parser.add_argument("--timeout", type=int, default=30)
+    parser.add_argument("--retry", action="store_true", help="Explicitly retry a failed execution attempt")
     parser.add_argument("--document")
     parser.add_argument("--expect-ir-id")
     parser.add_argument("--expect-experiment-id")
     parser.add_argument("--expect-review-id")
     parser.add_argument("--reviewer-session")
     parser.add_argument("--evidence-receipt")
+    parser.add_argument("--reader-session")
+    parser.add_argument("--reader-agent")
     args = parser.parse_args(argv)
     try:
-        if args.action in {"generate", "compile", "run", "finalize"} and not all((
+        if args.action in {"generate", "compile", "run", "finalize", "execute"} and not all((
             args.expect_ir_id, args.expect_experiment_id, args.expect_review_id,
         )):
             raise ValueError("execution stages require expected IR, experiment, and review IDs")
@@ -42,11 +45,11 @@ def main(argv: list[str] | None = None) -> int:
                 expected_review_id=args.expect_review_id,
             )
             if args.action in {"core-submit", "submit"}:
-                clearance = workflow._original()[1]
+                clearance = workflow.original()[1]
                 require_approval(args.state_dir, "original", clearance["review_id"],
                                  args.index, args.environment)
             if args.action == "submit":
-                require_approval(args.state_dir, "core", workflow._approved_core()[1]["core_review_id"],
+                require_approval(args.state_dir, "core", workflow.approved_core()[1]["core_review_id"],
                                  args.index, args.environment)
             if args.action in {"core-submit", "core-review", "submit", "review", "report"}:
                 if not args.document:
@@ -66,10 +69,14 @@ def main(argv: list[str] | None = None) -> int:
                     "context": workflow.context, "generate": workflow.generate,
                     "compile": workflow.compile, "compile-get": workflow.compile_get,
                     "run": workflow.run, "run-get": workflow.run_get,
-                    "finalize": workflow.finalize,
+                    "finalize": workflow.finalize, "execute": workflow.execute,
                     "analysis-get": workflow.analysis_get,
-                }[args.action]()
-        json.dump(result, sys.stdout, indent=2, sort_keys=True, ensure_ascii=False)
+                }[args.action](**({"retry": args.retry} if args.action in {"compile", "run", "finalize", "execute"} else {}))
+            if args.reader_session and args.action in {"compile-get", "run-get", "analysis-get"}:
+                from gnu_radio_review.reads import read_report
+                result = {"task_id": args.task_id, **read_report(args.state_dir, args.reader_session,
+                          args.reader_agent, result)}
+        json.dump(result, sys.stdout, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
         sys.stdout.write("\n")
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, ImportError,

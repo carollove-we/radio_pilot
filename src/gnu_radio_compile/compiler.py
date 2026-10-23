@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import os
 import resource
@@ -14,64 +13,28 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from gnu_radio_artifact_schema import validate_compile_report
+from gnu_radio_artifacts import read_object as _json
+from gnu_radio_artifacts import report_id
+from gnu_radio_artifacts.attempts import attempt_directory, new_attempt, publish_attempt
 from gnu_radio_flowgraph_ir.current import require_current_ir
+from gnu_radio_flowgraph_ir.paths import absolute_path, relative_path
 from gnu_radio_grc.emitter import GrcEmitter
+from gnu_radio_grc.templates import semantic_grc as _semantic_grc
+from gnu_radio_grc.templates import template_fingerprint as _template_fingerprint
 from gnu_radio_review import ReviewerClearanceResolver
 from gnu_radio_validation import (
-    depend,
     file_digest,
-    read_json,
-    read_text,
     temporary_evidence,
     verified,
 )
 
-
-def _sha256(path: Path) -> str:
-    return file_digest(path)
+_sha256 = file_digest
 
 
-def _json(path: Path) -> dict[str, Any]:
-    value = read_json(path)
-    if not isinstance(value, dict):
-        raise ValueError(f"expected JSON object: {path}")
-    return value
-
-
-def _semantic_grc(path: Path) -> dict[str, Any]:
-    graph = yaml.safe_load(read_text(path))
-    if not isinstance(graph, dict):
-        raise ValueError(f"invalid GRC document: {path}")
-    for block in [graph.get("options"), *graph.get("blocks", [])]:
-        if isinstance(block, dict) and isinstance(block.get("states"), dict):
-            block["states"].pop("coordinate", None)
-            block["states"].pop("rotation", None)
-    return graph
-
-
-def _report_id(report: dict[str, Any]) -> str:
-    content = {key: value for key, value in report.items() if key != "report_id"}
-    digest = hashlib.sha256(
-        json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()[:16]
-    return f"compile-report-{digest}"
-
-
-def _template_fingerprint(index: dict[str, Any]) -> str:
-    """Bind cached lowering to the installed template bytes, including implicit blocks."""
-    sources = {Path(block["source"]) for block in index["blocks"] if block.get("source")}
-    for directory in {path.parent for path in sources}:
-        depend(directory)
-        sources.update(directory.glob("*.block.yml"))
-    digest = hashlib.sha256()
-    digest.update(_sha256(Path(inspect.getfile(GrcEmitter))).encode())
-    for path in sorted(sources):
-        digest.update(str(path).encode())
-        digest.update(_sha256(path).encode() if path.is_file() else b"missing")
-    return digest.hexdigest()
+def compile_report_id(report):
+    # Preserve v1 report identities, including the original ASCII escaping.
+    return report_id("compile-report", report, ensure_ascii=True)
 
 
 @lru_cache(maxsize=32)
@@ -149,7 +112,7 @@ class GrcCompiler:
                 "grc_hash": grc_hash, "compile_id": compile_id}
 
     @staticmethod
-    def _command(command: list[str], cwd: Path, timeout: int) -> dict[str, Any]:
+    def command(command: list[str], cwd: Path, timeout: int) -> dict[str, Any]:
         temporary = cwd / "process-tmp"
         temporary.mkdir(exist_ok=True)
         environment = {"PATH": "/usr/bin:/bin", "HOME": str(temporary), "TMPDIR": str(temporary),
@@ -189,7 +152,7 @@ class GrcCompiler:
             }
 
     @staticmethod
-    def _compile_command(grc: Path, compiled_dir: Path) -> list[str]:
+    def compile_command(grc: Path, compiled_dir: Path) -> list[str]:
         grcc = shutil.which("grcc")
         if grcc is None:
             raise RuntimeError("grcc is required for compilation")
@@ -199,19 +162,22 @@ class GrcCompiler:
             raise ValueError("compiled output must be an existing absolute directory")
         return [grcc, "-o", str(compiled_dir), str(grc)]
 
-    def run(self) -> dict[str, Any]:
+    def run(self, *, retry: bool = False) -> dict[str, Any]:
         context = self._prepare()
         destination = (self.state_dir / "compilations" / context["ir"]["artifact"]["ir_id"]
                        / context["compile_id"])
-        if (destination / "report.json").is_file():
-            return self.get()
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        stage = destination
+        if (stage / "report.json").is_file():
+            previous = self.get()
+            if not retry or previous["outcome"] == "compiled":
+                return previous
+        attempt_id, destination = new_attempt(stage)
         with tempfile.TemporaryDirectory(prefix=".compile-", dir=destination.parent) as directory:
             staging = Path(directory)
             compiled_dir = staging / "compiled"
             compiled_dir.mkdir()
-            result = self._command(
-                self._compile_command(context["grc"], compiled_dir), staging,
+            result = self.command(
+                self.compile_command(context["grc"], compiled_dir), staging,
                 self.timeout_seconds,
             )
             log = staging / "compile.log"
@@ -222,7 +188,7 @@ class GrcCompiler:
             outcome = ("compile_timed_out" if result["timed_out"] else
                        "compiled" if success else "compile_failed")
             report: dict[str, Any] = {
-                "schema_version": "compile-run/v1",
+                "schema_version": "compile-run/v1", "attempt_id": attempt_id,
                 "compile_id": context["compile_id"],
                 "task_id": self.task_id,
                 "flowgraph_ir_id": context["ir"]["artifact"]["ir_id"],
@@ -231,22 +197,22 @@ class GrcCompiler:
                 "block_snapshot_id": context["ir"]["provenance"]["block_snapshot_id"],
                 "environment_snapshot_id": context["ir"]["provenance"]["environment_snapshot_id"],
                 "grc_sha256": context["grc_hash"],
-                "grc_path": str(context["grc"]),
-                "python_path": str(destination / "compiled" / compiled.name) if success else None,
+                "grc_path": relative_path(context["grc"]),
+                "python_path": relative_path(destination / "compiled" / compiled.name) if success else None,
                 "python_sha256": _sha256(compiled) if success else None,
                 "stage": {
                     "exit_code": result["exit_code"],
                     "timed_out": result["timed_out"],
                     "log_truncated": result["log_truncated"],
                     "isolation": "host_direct: no filesystem or network namespace; process time and resource limits only",
-                    "log": str(destination / "compile.log"),
+                    "log": relative_path(destination / "compile.log"),
                     "log_sha256": _sha256(log),
                 },
                 "diagnostic_excerpt": (result["stderr"] or result["stdout"])[:8192],
                 "outcome": outcome,
                 "recorded_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             }
-            report["report_id"] = _report_id(report)
+            report["report_id"] = compile_report_id(report)
             validate_compile_report(report)
             (staging / "report.json").write_text(
                 json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -255,6 +221,7 @@ class GrcCompiler:
             if destination.exists():
                 raise ValueError(f"refusing to overwrite existing compilation: {destination}")
             os.replace(staging, destination)
+        publish_attempt(stage, report)
         return report
 
     @verified
@@ -263,8 +230,9 @@ class GrcCompiler:
         destination = (self.state_dir / "compilations" / context["ir"]["artifact"]["ir_id"]
                        / context["compile_id"])
         report = _json(destination / "report.json")
+        destination = attempt_directory(destination, report)
         validate_compile_report(report)
-        if report["report_id"] != _report_id(report):
+        if report["report_id"] != compile_report_id(report):
             raise ValueError("compile report content was modified after recording")
         expected = (
             context["compile_id"], self.task_id, context["ir"]["artifact"]["ir_id"],
@@ -276,17 +244,17 @@ class GrcCompiler:
         actual = (
             report["compile_id"], report["task_id"], report["flowgraph_ir_id"],
             report["review_id"], report["clearance_id"], report["block_snapshot_id"],
-            report["environment_snapshot_id"], report["grc_path"], report["grc_sha256"],
+            report["environment_snapshot_id"], str(absolute_path(report["grc_path"])), report["grc_sha256"],
         )
         if actual != expected:
             raise ValueError("compile report does not match current cleared task")
         log = destination / "compile.log"
-        if report["stage"]["log"] != str(log) or not log.is_file() or _sha256(log) != report["stage"]["log_sha256"]:
+        if absolute_path(report["stage"]["log"]) != log or not log.is_file() or _sha256(log) != report["stage"]["log_sha256"]:
             raise ValueError("compile log was modified after recording")
         compiled = destination / "compiled" / f"{self.task_id.replace('-', '_')}.py"
         if report["outcome"] == "compiled":
             if (report["stage"]["exit_code"] != 0 or report["stage"]["timed_out"] or
-                report["python_path"] != str(compiled) or not compiled.is_file() or
+                absolute_path(report["python_path"]) != compiled or not compiled.is_file() or
                 compiled.is_symlink() or _sha256(compiled) != report["python_sha256"]):
                 raise ValueError("compiled Python was modified or compile outcome is inconsistent")
         elif report["python_path"] is not None or report["python_sha256"] is not None:

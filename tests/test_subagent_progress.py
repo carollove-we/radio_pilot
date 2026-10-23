@@ -1,14 +1,17 @@
-import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
+from gnu_radio_review.reader import page_reader
+from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_web.agents import invocation_messages, public_events, snapshot
 from gnu_radio_web.errors import WebError
 from gnu_radio_web.opencode import OpenCode
 from gnu_radio_web.settings import Settings
+
+from .review_evidence import read_all
 
 
 class ChildProgressTests(unittest.IsolatedAsyncioTestCase):
@@ -149,20 +152,11 @@ class ChildProgressTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         with tempfile.TemporaryDirectory() as directory:
-            state = Path(directory)
-            key = hashlib.sha256(b"child").hexdigest()
-            path = state / "review-evidence" / key / "experiment.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(
-                json.dumps(
-                    {
-                        "session_id": "child",
-                        "offset": 6000,
-                        "total_bytes": 24000,
-                        "complete": False,
-                    }
-                )
-            )
+            state = Path(directory) / TaskSpecStore.task_id_for_session("root")
+            TaskSpecStore().record(state, "root", [{"message_id": "prompt", "text": "x" * 20000}])
+            with patch("gnu_radio_review.evidence.output_budget", return_value=4096):
+                reader = page_reader(state, "task", state / "index.json", state / "environment.json")
+                reader.read("child", "simulation-analyst")
             item = {
                 "info": {
                     "role": "assistant",
@@ -181,8 +175,15 @@ class ChildProgressTests(unittest.IsolatedAsyncioTestCase):
             result = snapshot({"id": "child"}, [item], {}, state)
             self.assertEqual("interrupted", result["status"])
             self.assertIn("output limit", result["error"])
-            self.assertEqual(6000, result["evidence"][0]["read_bytes"])
-            self.assertEqual(24000, result["evidence"][0]["total_bytes"])
+            self.assertGreater(result["evidence"][0]["read_bytes"], 0)
+            self.assertFalse(result["evidence"][0]["complete"])
+            with patch("gnu_radio_review.evidence.output_budget", return_value=4096):
+                read_all(reader, "child", "simulation-analyst")
+                before = {p: p.read_bytes() for p in state.rglob("*") if p.is_file()}
+                complete = snapshot({"id": "child"}, [item], {}, state)["evidence"][0]
+                self.assertTrue(complete["complete"])
+                self.assertEqual(complete["total_bytes"], complete["read_bytes"])
+                self.assertEqual(before, {p: p.read_bytes() for p in state.rglob("*") if p.is_file()})
             self.assertNotIn("PRIVATE", json.dumps(result))
             item["info"]["error"] = {"name": "MessageAbortedError"}
             self.assertEqual(

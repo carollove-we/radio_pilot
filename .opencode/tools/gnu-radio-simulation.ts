@@ -22,6 +22,14 @@ async function invoke(
       stateDir,
       "--task-id",
       taskID,
+      ...(action === "get"
+        ? [
+            "--reader-session",
+            context.sessionID,
+            "--reader-agent",
+            context.agent,
+          ]
+        : []),
     ],
     {
       cwd: worktree,

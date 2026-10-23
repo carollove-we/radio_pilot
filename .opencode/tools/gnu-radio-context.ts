@@ -15,6 +15,7 @@ export const read = jsonTool("gnu-radio-context_read", {
       args.context_id,
       args.cursor,
       args.artifact_id,
+      args.reread,
     );
   },
 });

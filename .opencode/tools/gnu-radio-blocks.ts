@@ -2,6 +2,8 @@ import { jsonTool } from "../lib/json-schema";
 import path from "node:path";
 import type { ToolContext } from "@opencode-ai/plugin";
 import { spawnPython } from "../lib/agent-process";
+import { readContext } from "../lib/context-reader";
+import { stateForToolSession } from "../lib/task-state";
 
 async function runBlockTool(
   args: string[],
@@ -57,6 +59,16 @@ export const describe = jsonTool("gnu-radio-blocks_describe", {
     "Return the complete normalized parameter, port, documentation, semantic, and provenance record for one installed GNU Radio block ID.",
 
   async execute(args, context) {
-    return runBlockTool(["describe", args.block_id], context);
+    const state = stateForToolSession(context.worktree, context.sessionID);
+    return readContext(
+      state.taskID,
+      undefined,
+      context,
+      undefined,
+      undefined,
+      undefined,
+      args.reread,
+      ["--block-id", args.block_id],
+    );
   },
 });

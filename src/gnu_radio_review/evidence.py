@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from gnu_radio_flowgraph_ir.current import write_pointer
-from gnu_radio_validation import depend, file_digest, read_json, read_text, validated
+from gnu_radio_validation import depend, file_digest, read_json, read_text
 
 # OpenCode 1.18.31 Truncate.MAX_BYTES; compact output is one physical line.
 MAX_OUTPUT_BYTES = 51200
@@ -45,6 +45,30 @@ class EvidenceError(ValueError):
     def __init__(self, message: str, **details):
         super().__init__(message)
         self.details = {"recover_with": "gnu-radio-context_read", **details}
+
+
+def chunk_response(data: bytes, base: dict, start: int, limit: int, reserve=256) -> dict:
+    result = {**base, "start_byte": start, "content": json.loads(data),
+              "end_byte": len(data), "artifact_complete": True, "next_cursor": None}
+    if start or len(encoded(result)) + reserve > limit:
+        remaining = data[start:].decode()
+        low, high = 0, len(remaining)
+        while low < high:
+            size = (low + high + 1) // 2
+            probe = {**base, "start_byte": start, "content": remaining[:size],
+                     "encoding": "json-text", "end_byte": start + len(remaining[:size].encode()),
+                     "artifact_complete": False, "next_cursor": "0" * 32}
+            if len(encoded(probe)) + reserve <= limit:
+                low = size
+            else:
+                high = size - 1
+        if low == 0 and remaining:
+            raise EvidenceError("artifact metadata exceeds output budget")
+        complete = low == len(remaining)
+        result = {**base, "start_byte": start, "content": remaining[:low], "encoding": "json-text",
+                  "end_byte": start + len(remaining[:low].encode()), "artifact_complete": complete,
+                  "next_cursor": None if complete else secrets.token_hex(16)}
+    return result
 
 
 def reference_index(spec: dict) -> dict:
@@ -268,13 +292,17 @@ def bundle(scope: str, context: dict, spec: dict, stage: str | None = None) -> d
             content["block_descriptions"] = list(
                 {b["id"]: b for b in blocks if b["id"] in needed}.values()
             )
-    from .planner_stage import STAGES, assignment
+    from .stages import STAGES, assignment
 
     definition = (
         assignment(stage)
         if stage in STAGES and scope != "task"
         else {"role": "gnu-radio-block-planner", "reader_scope": "task"}
     )
+    if scope in {"task", "original"}:
+        from gnu_radio_hardware.capabilities import overview
+
+        content["runtime_capabilities"] = overview()
     return _deduplicate(
         {
             **content,
@@ -285,6 +313,26 @@ def bundle(scope: str, context: dict, spec: dict, stage: str | None = None) -> d
             "task_spec": spec,
         }
     )
+
+
+def read_coverage(state_dir: Path, session: str, scope: str) -> dict:
+    """Read the reader's frozen version without refreshing facts or writing a ledger."""
+    key = hashlib.sha256(session.encode()).hexdigest()
+    record = read_json(state_dir / "review-evidence" / key / f"{scope}.json")
+    context_id = record.get("context_id", "")
+    if record.get("session_id") != session or not re.fullmatch(r"[a-f0-9]{64}", context_id):
+        raise EvidenceError("invalid read coverage record", scope=scope)
+    base = state_dir / "review-evidence" / "contexts"
+    saved = read_json(base / f"{context_id}.json")
+    content = saved["content"]
+    if digest(content) != context_id:
+        raise EvidenceError("read coverage context changed", scope=scope)
+    reader = EvidenceReader(state_dir, scope, content, content["task_spec"], assembled=True)
+    result = reader.coverage(record)
+    current = base / f"current-{record['stage'] if scope != 'task' else 'task'}.json"
+    if current.exists() and read_json(current).get("context_id") != context_id:
+        result.update(complete=False, missing=["context_version"])
+    return result
 
 
 class EvidenceReader:
@@ -300,18 +348,21 @@ class EvidenceReader:
     ):
         self.state_dir, self.scope, self.spec = state_dir, scope, spec
         self.limit = output_budget()
+        if not assembled:
+            from .sources import source_evidence
+
+            external = source_evidence(state_dir, scope)
+            if external:
+                context = {**context, "external_evidence": external}
         self.content = (
             context
             if assembled
-            else {
-                **bundle(scope, context, spec, stage),
-                "output_budget_bytes": self.limit,
-            }
+            else bundle(scope, context, spec, stage)
         )
         self.data = encoded(self.content)
         self.context_id = hashlib.sha256(self.data).hexdigest()
         self.stage = self.content["stage"]
-        from .planner_stage import STAGES
+        from .stages import STAGES
 
         produced = STAGES[self.stage][3] if self.stage in STAGES else None
         self.unavailable = _missing_sources(self.content) + [
@@ -369,6 +420,8 @@ class EvidenceReader:
         return self.state_dir / "review-evidence" / key / f"{self.scope}.json"
 
     def _progress(self, session: str, agent: str) -> tuple[Path, dict]:
+        from .reads import ledger
+
         path = self._path(session)
         depend(path)
         record = read_json(path) if path.exists() else {}
@@ -383,18 +436,62 @@ class EvidenceReader:
                 "objects": {},
                 "receipt": secrets.token_hex(16),
             }
+        acquired = ledger(self.state_dir, session, agent)["items"]
+        available = self.limit - len(encoded(self._response(self.root, self.objects))) - 256
+        for key, data in self.objects.items():
+            if record["objects"].get(key, {}).get("cursor") is not None:
+                continue  # An explicit/partial read must keep its next cursor.
+            members = []
+            complete = acquired.get(key, {}).get("complete")
+            value = json.loads(data)
+            if not complete and isinstance(value, list) and value:
+                members = ["evidence-" + digest(item) for item in value]
+                complete = all(acquired.get(member, {}).get("complete") for member in members)
+                if len(encoded(members)) > available:
+                    complete = False
+                elif complete:
+                    available -= len(encoded(members))
+            if complete:
+                record["objects"][key] = {"offset": len(data), "cursor": None, "members": members}
         return path, record
 
     def _missing(self, record) -> list[str]:
+        # A complete read attests to semantic content, independent of pagination.
+        if record.get("complete_evidence_id") == self.context_id:
+            return self.unavailable
         return (
             self.unavailable
-            + (["context"] if not record.get("root") else [])
+            + (["context"] if record.get("root_id") != digest(self.root) else [])
             + [
                 key
                 for key, data in self.objects.items()
                 if record.get("objects", {}).get(key, {}).get("offset") != len(data)
             ]
         )
+
+    def coverage(self, record: dict) -> dict:
+        """Display retrieval of this immutable version; never issue approval here."""
+        # Display the layout actually delivered, even when the transport budget
+        # changed since that read. A larger budget must not imply unread bytes.
+        root_bytes = record.get("root_bytes", len(encoded(self.root)))
+        objects = record.get("required_objects", {k: len(v) for k, v in self.objects.items()})
+        total = root_bytes + sum(objects.values())
+        current = record.get("context_id") == self.context_id
+        read = (root_bytes if record.get("root") else 0) + sum(
+            min(size, record.get("objects", {}).get(key, {}).get("offset", 0))
+            for key, size in objects.items()
+        ) if current else 0
+        missing = (self.unavailable + (["context"] if not record.get("root") else []) + [
+            key for key, size in objects.items()
+            if record.get("objects", {}).get(key, {}).get("offset") != size
+        ]) if current else ["context_version"]
+        if current and record.get("complete_evidence_id") == self.context_id:
+            missing = self.unavailable
+        if not missing:
+            read = total
+        return {"scope": self.scope, "context_id": self.context_id,
+                "read_bytes": read, "total_bytes": total, "complete": not missing,
+                "missing": missing}
 
     def read(
         self,
@@ -403,6 +500,7 @@ class EvidenceReader:
         context_id: str | None = None,
         cursor: str | None = None,
         artifact_id: str | None = None,
+        reread: bool = False,
     ) -> dict:
         if context_id is not None and context_id != self.context_id:
             raise EvidenceError(
@@ -417,16 +515,27 @@ class EvidenceReader:
                     "chunk cursor requires artifact_id", scope=self.scope
                 )
             # A known context only avoids transport after THIS session retrieved it.
-            content = None if context_id and not self._missing(record) else self.root
+            content = None if not reread and not self._missing(record) else self.root
             result = self._response(content, self.objects)
+            if not reread:
+                reused = [ref for ref in result["required_artifacts"]
+                          if record["objects"].get(ref["artifact_id"], {}).get("offset") == ref["bytes"]]
+                if reused:
+                    result["required_artifacts"] = [ref for ref in result["required_artifacts"] if ref not in reused]
+                    result["reused_artifacts"] = [{**ref, "members": record["objects"][ref["artifact_id"]].get("members", [])}
+                                                  for ref in reused]
             record["root"] = True
+            if content is not None:
+                record["root_id"] = digest(self.root)
+                record["root_bytes"] = len(encoded(self.root))
+                record["required_objects"] = {key: len(data) for key, data in self.objects.items()}
             if content is None:
                 result["unchanged"] = True
         else:
             if (
                 not context_id
                 or artifact_id not in self.objects
-                or not record.get("root")
+                or record.get("root_id") != digest(self.root)
             ):
                 raise EvidenceError(
                     "read current context before its required artifact",
@@ -434,6 +543,8 @@ class EvidenceReader:
                 )
             data = self.objects[artifact_id]
             progress = record["objects"].get(artifact_id, {"offset": 0, "cursor": None})
+            if reread:
+                progress = {"offset": 0, "cursor": None}
             if cursor != progress["cursor"]:
                 raise EvidenceError(
                     "cursor is not this session's next chunk", scope=self.scope
@@ -448,46 +559,14 @@ class EvidenceReader:
                 "start_byte": start,
             }
             reserve = len(encoded([*self.objects, *self.unavailable])) + 192
-            result = {
-                **base,
-                "content": json.loads(data),
-                "end_byte": len(data),
-                "artifact_complete": True,
-            }
-            # Fit by escaped JSON output bytes, not source bytes or line count.
-            if start or len(encoded(result)) + reserve > self.limit:
-                remaining = data[start:].decode()
-                low, high = 0, len(remaining)
-                while low < high:
-                    size = (low + high + 1) // 2
-                    probe = {
-                        **base,
-                        "content": remaining[:size],
-                        "encoding": "json-text",
-                        "end_byte": start + len(remaining[:size].encode()),
-                        "artifact_complete": False,
-                        "next_cursor": "0" * 32,
-                    }
-                    if len(encoded(probe)) + reserve <= self.limit:
-                        low = size
-                    else:
-                        high = size - 1
-                if low == 0 and remaining:
-                    raise EvidenceError(
-                        "artifact metadata exceeds output budget", scope=self.scope
-                    )
-                result = {
-                    **base,
-                    "content": remaining[:low],
-                    "encoding": "json-text",
-                    "end_byte": start + len(remaining[:low].encode()),
-                    "artifact_complete": low == len(remaining),
-                }
-            next_cursor = None if result["artifact_complete"] else secrets.token_hex(16)
-            result["next_cursor"] = next_cursor
+            if start == len(data) and not reread:
+                result = {**base, "unchanged": True, "artifact_complete": True,
+                          "end_byte": start, "next_cursor": None}
+            else:
+                result = chunk_response(data, base, start, self.limit, reserve)
             record["objects"][artifact_id] = {
                 "offset": result["end_byte"],
-                "cursor": next_cursor,
+                "cursor": result["next_cursor"],
             }
         missing = self._missing(record)
         result["complete"] = not missing
@@ -498,7 +577,17 @@ class EvidenceReader:
             result["evidence_receipt"] = record["receipt"]
         if len(encoded(result)) + 1 > self.limit:
             raise EvidenceError("response exceeds output budget", scope=self.scope)
+        if not missing:
+            record["complete_evidence_id"] = self.context_id
         write_pointer(path, record)
+        from .reads import remember_context
+
+        if not result.get("unchanged"):
+            remember_context(self, session, agent, record)
+        if artifact_id and result.get("artifact_complete"):
+            from .reads import remember
+            remember(self.state_dir, session, agent, json.loads(self.objects[artifact_id]),
+                     {"context_id": self.context_id, "artifact_id": artifact_id})
         return result
 
     def approve(self, session: str | None, receipt: str | None) -> dict:
@@ -568,248 +657,10 @@ class EvidenceReader:
             return False
 
 
-def load_reader(
-    state_dir: Path,
-    scope: str,
-    index: Path,
-    environment: Path,
-    stage: str | None = None,
-) -> EvidenceReader:
-    from .task_spec import TaskSpecStore
-
-    spec = TaskSpecStore().load(state_dir)
-    if scope == "task":
-        from .planner_stage import stage_context
-
-        workflow = stage_context(state_dir)
-        context = {
-            "workflow": {
-                k: v
-                for k, v in workflow.items()
-                if k not in {"instruction", "active_ir", "recorded", "handoff"}
-            }
-        }
-    elif scope == "original":
-        from gnu_radio_flowgraph_ir.current import read_active_ir
-
-        from .context import ReviewContextBuilder
-
-        context = ReviewContextBuilder().build(
-            read_json(state_dir / "flowgraph-ir.json"),
-            read_json(index),
-            read_json(environment),
-            spec,
-            read_active_ir(state_dir),
-        )
-    else:
-        from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
-
-        workflow = DspExperimentWorkflow(state_dir, spec["task_id"], index, environment)
-        context = workflow.core_context() if scope == "core" else workflow.context()
-    if stage in {"core_selection", "experiment_design"}:
-        from .planner_stage import stage_context
-
-        current = stage_context(state_dir)
-        if current.get("phase") == stage and current.get("feedback"):
-            feedback = current["feedback"]
-            context["revision"] = {
-                k: v
-                for k, v in feedback.items()
-                if k in {"summary", "findings", "route", "stage", "self_check"}
-            }
-    if stage == "experiment_execution":
-        experiment = context.get("experiment")
-        if experiment:
-            base = (
-                state_dir / "dsp-experiments" / experiment["artifact"]["experiment_id"]
-            )
-            context["execution_evidence"] = {
-                name: read_json(base / name / "report.json")
-                for name in ("compilation", "simulation")
-                if (base / name / "report.json").exists()
-            }
-    return EvidenceReader(state_dir, scope, context, spec, stage=stage)
-
-
-@validated
-def require_approval(
-    state_dir: Path, scope: str, review_id: str, index: Path, environment: Path
-) -> None:
-    if not load_reader(state_dir, scope, index, environment).covered(review_id):
-        raise EvidenceError(
-            "current approval needs a complete-evidence review",
-            scope=scope,
-            review_id=review_id,
-        )
-
-
-def _pins(state_dir: Path, index: Path, environment: Path) -> str:
-    fingerprint = hashlib.sha256(encoded(output_budget()))
-    # Include immutable histories and asset stamps; cached parsing never licenses
-    # ignoring edited evidence. Approval still revalidates actual business data.
-    paths = [
-        p
-        for p in state_dir.rglob("*")
-        if p.is_file() and "review-evidence" not in p.relative_to(state_dir).parts
-    ]
-    if index.exists():
-        paths.extend(
-            Path(source["path"])
-            for block in read_json(index).get("blocks", [])
-            for source in block.get("implementation", {}).get("python_sources", [])
-            if source.get("truncated") and source.get("path")
-        )
-    for path in [*sorted(set(paths)), index, environment]:
-        if not path.exists():
-            continue
-        if path.suffix == ".json":
-            data = path.read_bytes()
-            if path == environment:
-                value = json.loads(data)
-                value.pop("captured_at", None)
-                data = encoded(value)
-        else:
-            stat = path.stat()
-            data = encoded([stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
-        fingerprint.update(str(path).encode())
-        fingerprint.update(hashlib.sha256(data).digest())
-    return fingerprint.hexdigest()
-
-
-@validated
-def page_reader(
-    state_dir: Path,
-    scope: str | None,
-    index: Path,
-    environment: Path,
-    context_id: str | None = None,
-    *,
-    stage: str | None = None,
-) -> EvidenceReader:
-    if context_id is not None and not re.fullmatch(r"[a-f0-9]{64}", context_id):
-        raise EvidenceError("invalid context ID", scope=scope)
-    if context_id is None and stage is None and scope != "task":
-        stage = {
-            "original": "original_review",
-            "core": "core_review",
-            "experiment": "experiment_review",
-        }.get(scope)
-    pins = _pins(state_dir, index, environment)
-    base = state_dir / "review-evidence" / "contexts"
-    pointer = base / f"current-{stage or scope}.json"
-    path = base / f"{context_id}.json" if context_id else pointer
-    cached = read_json(path) if path.exists() else {}
-    if context_id and cached.get("content"):
-        if digest(cached["content"]) != context_id:
-            raise EvidenceError("cached context content changed", scope=scope)
-        assigned = cached["content"]["scope"]
-        if scope is not None and scope != assigned:
-            raise EvidenceError(
-                "Use the scope bound to this context_id; keep its ID unchanged",
-                scope=assigned,
-                current_context_id=context_id,
-                retry_with={"task_id": state_dir.name, "context_id": context_id},
-            )
-        scope = assigned
-    if scope is None:
-        raise EvidenceError("Provide a known context_id or an explicit scope")
-    if (
-        cached.get("pins") == pins
-        and cached.get("content", {}).get("scope") == scope
-        and cached.get("context_id")
-    ):
-        if digest(cached["content"]) != cached["context_id"]:
-            raise EvidenceError("cached context content changed", scope=scope)
-        reader = EvidenceReader(
-            state_dir,
-            scope,
-            cached["content"],
-            cached["content"]["task_spec"],
-            assembled=True,
-        )
-    else:
-        reader = load_reader(
-            state_dir,
-            scope,
-            index,
-            environment,
-            stage=stage
-            or (cached.get("content", {}).get("stage") if scope != "task" else None),
-        )
-    if cached.get("pins") != pins or not cached.get("context_id"):
-        value = {
-            "pins": pins,
-            "context_id": reader.context_id,
-            "content": reader.content,
-        }
-        write_pointer(base / f"{reader.context_id}.json", value)
-        write_pointer(
-            base / f"current-{reader.stage if scope != 'task' else 'task'}.json", value
-        )
-    if context_id and reader.context_id != context_id:
-        raise EvidenceError(
-            "context inputs changed; reload context",
-            scope=scope,
-            current_context_id=reader.context_id,
-            retry_with={"task_id": state_dir.name, "context_id": reader.context_id},
-        )
-    return reader
-
-
 def main(argv=None):
-    import argparse
-    import sys
-
-    from gnu_radio_flowgraph_ir.current import task_state_lock
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state-dir", type=Path, required=True)
-    parser.add_argument("--scope", choices=("task", "original", "core", "experiment"))
-    parser.add_argument("--session-id", required=True)
-    parser.add_argument("--agent", required=True)
-    parser.add_argument("--context-id")
-    parser.add_argument("--cursor")
-    parser.add_argument("--artifact-id")
-    parser.add_argument(
-        "--index", type=Path, default=Path(".cache/gnu-radio-blocks/index.json")
-    )
-    parser.add_argument(
-        "--environment",
-        type=Path,
-        default=Path(".cache/gnu-radio-environment/snapshot.json"),
-    )
-    args = parser.parse_args(argv)
-    try:
-        with task_state_lock(args.state_dir):
-            stage = None
-            if not args.context_id and args.agent == "simulation-analyst":
-                from .planner_stage import STAGES, stage_context
-
-                phase = stage_context(args.state_dir).get("phase")
-                if phase in STAGES and STAGES[phase][1] == args.scope:
-                    stage = phase
-            result = page_reader(
-                args.state_dir,
-                args.scope,
-                args.index,
-                args.environment,
-                args.context_id,
-                stage=stage,
-            ).read(
-                args.session_id,
-                args.agent,
-                args.context_id,
-                args.cursor,
-                args.artifact_id,
-            )
-        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-        return 0
-    except (OSError, ValueError, KeyError) as error:
-        print(
-            encoded({"message": str(error), **getattr(error, "details", {})}).decode(),
-            file=sys.stderr,
-        )
-        return 2
+    # Preserve the existing python -m gnu_radio_review.evidence entry point.
+    from .reader import main as serve
+    return serve(argv)
 
 
 if __name__ == "__main__":

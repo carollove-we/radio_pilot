@@ -76,6 +76,9 @@ IR 参数和变量支持一维整数、实数及复数数组，例如 FIR taps�
 [数值参数数组](docs/array-parameters.md)。
 参数驱动的端口数量、类型、向量长度与可见性由安装版 GRC 统一解析，详见
 [动态端口](docs/dynamic-ports.md)。
+参数的条件 dtype 同样取自该实例解析结果；带选项的 bool 允许布尔字面量，真正的
+enum 使用目录符号。业务资产相对项目根目录解析；部署与 GNU Radio 位置见
+[最小部署方案](docs/quick-deploy.md)。
 
 测试包括原 IR 与 Review 身份、DSP 核心原样投影及边界、核心与测试方案两道审批门禁、
 运行前预测匹配、原流图后置编译与产物防篡改。当前 DSP 主路径的真实编译及运行
@@ -105,14 +108,23 @@ dsp-experiments/<experiment-id>/
   reviews/<review-id>.json            不可变测试方案审批
   analyses/<analysis-id>.json         不可变 Analyst 交付判断
   generated/<task-id>.grc             仅仿真用图
-  compilation/report.json            DSP 图编译证据和 Python 哈希
-  simulation/report.json             输入、输出、预测比较及日志证据
+  compilation/report.json            当前 DSP 编译报告指针
+  compilation/attempts/<attempt-id>/  不可变报告、日志及编译 Python
+  simulation/report.json             当前仿真报告指针
+  simulation/attempts/<attempt-id>/   不可变报告、输入输出引用、测量及运行日志
   delivery.json                       全部通过后的完整图交付索引
 generated/<original-ir-id>/<task-id>.grc  原 IR 的完整 GRC
 compilations/<original-ir-id>/<compile-id>/  原 IR 的 Python 与编译证据
 execution.json                        最近一次完整流图执行报告
 executions/<execution-id>/             独立执行报告、stdout/stderr 和生命周期
 ```
+
+正常执行使用 `gnu-radio-dsp-experiment_execute`，一次完成生成、DSP 编译、仿真和原图编译；任一步失败即停止，Analyst 仍需另行提交归因或放行报告。三个独立审核环节和硬件显式审批保持不变。
+
+确认瞬时故障已恢复后，可显式传 `retry: true`（CLI 为 `--retry`，Web 执行 API 为 `retry`）。默认复用已记录结果；显式重试只重跑失败阶段，成功阶段继续复用。每次重试保存独立 attempt，旧报告和日志保留。原图编译同样使用 `compilations/<ir-id>/<compile-id>/attempts/<attempt-id>/`。旧目录仍可读取，首次替换旧报告时会归档到 `legacy-reports/`。
+
+结构调整、状态失效规则和兼容性说明见 [工作流结构重构](docs/2026-10-23-workflow-refactor.md)。
+
 
 `.cache/` 不进入 Git。Agent 提交的文档由 `src/gnu_radio_artifact_schema/schemas/`
 约束；物化核心与仿真图会被重新从获批原 IR 和实验计划计算并核对，不能以可变指针冒充
@@ -140,18 +152,23 @@ Planner、Reviewer 和 Analyst 的权限定义分别位于 `.opencode/agents/`�
 `gnu-radio-simulation_run` 入口仍保留作兼容和单独诊断，但不属于 Agent 当前主工作流；
 Agent 权限不允许跳过核心、测试方案审批和预测门禁。
 
-Planner 和 Reviewer 可按需使用 OpenCode 的 `websearch` 查询外部资料；本地安装的
+Planner 和 Reviewer 可按需使用 OpenCode 的 `websearch` 定位外部资料，并用
+项目的 `webfetch` 读取并保存已知精确版本 URL 的完整响应。后续阶段复用不可变源码，
+各 Reviewer 仍须在自己的会话中完整阅读；显式 `refresh` 才重新获取网络版本。本地安装的
 块、参数和硬件仍以环境扫描及块目录为准。`make opencode` 已设置
 `OPENCODE_ENABLE_EXA=1`，使当前配置的模型能够使用此搜索工具。
 
 OpenCode 当前仅允许一层子 Agent：Analyst 提交核心后先将核心 ID 交还顶层 Planner，
-由 Planner 发起 Reviewer 核心审批。核心获批后，Planner 向 Analyst 交接已知信息，
-并标明原 prompt、追问答复及 Planner 推断各自来源；Analyst 从工具上下文直接读取
+由 Planner 发起 Reviewer 核心审批。Planner 只提供一句话目标，宿主按现有阶段定义生成
+任务、阶段、context_id 和产物引用，并校验提交后的持久化结果。Analyst 从工具上下文直接读取
 可信 `TaskSpec`，不能将 Planner 转述当作原始用户回答。Analyst 提交并冻结测试方案后
 再将实验 ID 交回 Planner，由 Planner 发起 Reviewer 测试方案审批；获批后 Analyst
 继续编译、仿真和完整图交付。若核心审批后又取得新的用户答复，TaskSpec 更新会使
 相关许可失效，须按新任务信息重新审查。两次等待独立审批都是中间交接，不能代替
 持久化审查产物。
+
+上下文、块描述和报告的会话内覆盖去重、显式重读及对比结果见
+[上下文读取重构](docs/2026-10-21-context-read-refactor.md)。
 
 一次旧版外部 IQ 文件回放验证的输入、门禁、指标、产物与限制记录在
 [`docs/2026-09-25-iq-to-wav-e2e-report.md`](docs/2026-09-25-iq-to-wav-e2e-report.md)。

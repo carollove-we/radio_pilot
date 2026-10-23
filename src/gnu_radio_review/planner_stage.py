@@ -12,63 +12,9 @@ import re
 import sys
 from pathlib import Path
 
-from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
+from gnu_radio_flowgraph_ir.current import POINTERS, read_active_ir, task_state_lock
 
-POINTERS = {
-    "original_review": "dsp-review.json",
-    "clearance": "reviewer-clearance.json",
-    "core": "dsp-core.json",
-    "core_review": "dsp-core-review.json",
-    "experiment": "dsp-experiment.json",
-    "experiment_review": "dsp-experiment-review.json",
-    "analysis": "dsp-analysis.json",
-}
-
-# One stage definition supplies role, reader scope, submit tool and result pointer.
-STAGES = {
-    "original_review": (
-        "dsp-reviewer",
-        "original",
-        "gnu-radio-dsp-review_submit",
-        "original_review",
-    ),
-    "core_selection": (
-        "simulation-analyst",
-        "core",
-        "gnu-radio-dsp-experiment_core_submit",
-        "core",
-    ),
-    "core_review": (
-        "dsp-reviewer",
-        "core",
-        "gnu-radio-dsp-experiment_core_review",
-        "core_review",
-    ),
-    "experiment_design": (
-        "simulation-analyst",
-        "experiment",
-        "gnu-radio-dsp-experiment_submit",
-        "experiment",
-    ),
-    "experiment_review": (
-        "dsp-reviewer",
-        "experiment",
-        "gnu-radio-dsp-experiment_review",
-        "experiment_review",
-    ),
-    "experiment_execution": (
-        "simulation-analyst",
-        "experiment",
-        "gnu-radio-dsp-experiment_report",
-        "analysis",
-    ),
-}
-
-
-def assignment(stage):
-    role, scope, submit, _ = STAGES[stage]
-    return {"role": role, "reader_scope": scope, "submit_tool": submit}
-
+from .stages import STAGES, assignment
 
 PLANNING_INSTRUCTION = (
     "No active IR has been recorded. Start planning from trusted TaskSpec: scan the "
@@ -92,6 +38,9 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         for key, filename in POINTERS.items()
         if (state_dir / filename).is_file()
     }
+
+    from .stages import current_artifacts
+    values = current_artifacts(values, active["flowgraph_ir_id"])
 
     def verdict(key):
         value = values.get(key, {})
@@ -151,7 +100,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
     # Old/partial approvals return to their own review phase; lightweight stage
     # hints and ordinary tool calls do not rebuild experiment evidence.
     if verify_evidence:
-        from .evidence import load_reader
+        from .reader import load_reader
 
         for review_scope, pointer, id_key, positive, review_tool in (
             (
@@ -282,6 +231,7 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
     if action in {
         "review",
         "generate",
+        "execute",
         "compile",
         "compile_get",
         "run",
@@ -290,7 +240,7 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
         "report",
     }:
         require(POINTERS["experiment"], "record a DSP experiment first")
-    if action in {"generate", "compile", "compile_get", "run", "run_get", "finalize"}:
+    if action in {"generate", "execute", "compile", "compile_get", "run", "run_get", "finalize"}:
         require(
             POINTERS["experiment_review"], "obtain independent experiment review first"
         )
@@ -332,7 +282,7 @@ def persisted_result(
     """Verify persisted business artifacts; child prose never establishes success."""
     from gnu_radio_validation import read_json, validation_scope
 
-    from .evidence import load_reader
+    from .reader import load_reader
     from .task_spec import TaskSpecStore
 
     result = {
@@ -343,7 +293,7 @@ def persisted_result(
     }
     try:
         with validation_scope():
-            role, scope, _, pointer = STAGES[stage]
+            role, scope, _, pointer, *_ = STAGES[stage]
             path = state_dir / POINTERS[pointer]
             if not path.exists():
                 raise ValueError(f"Missing persisted {pointer}")
@@ -371,10 +321,10 @@ def persisted_result(
                     environment,
                 )
                 value = {
-                    "core_selection": workflow._core,
-                    "core_review": workflow._core_review,
-                    "experiment_design": workflow._experiment,
-                    "experiment_review": workflow._review,
+                    "core_selection": workflow.core,
+                    "core_review": workflow.core_review_artifact,
+                    "experiment_design": workflow.experiment,
+                    "experiment_review": workflow.experiment_review_artifact,
                     "experiment_execution": workflow.analysis_get,
                 }[stage]()
             metadata = value.get("artifact", value)
@@ -399,6 +349,31 @@ def persisted_result(
             elif stage == "experiment_design":
                 route = "awaiting_experiment_review"
             result.update(status="recorded", artifact_refs=refs, route=route)
+            if stage == "experiment_execution" and route == "release":
+                # analysis_get already verified these reports, IDs and delivery.
+                simulation = workflow.run_get()
+                from gnu_radio_compile.compiler import GrcCompiler
+
+                compilation = GrcCompiler(state_dir, workflow.task_id, index, environment).get()
+                checks = simulation["prediction_checks"]
+                result["artifact_refs"].update(
+                    simulation_report_id=simulation["report_id"],
+                    original_compile_report_id=compilation["report_id"],
+                )
+                result["delivery"] = {
+                    "simulation": simulation["outcome"],
+                    "predictions_passed": sum(c["passed"] for c in checks),
+                    "predictions_total": len(checks),
+                    "outputs": [{"asset_id": o["asset_id"], "bytes": o["bytes"],
+                                 "sample_count": o.get("metrics", {}).get("sample_count"),
+                                 "sha256": o["sha256"]} for o in simulation["outputs"]],
+                    "compile": compilation["outcome"],
+                    "python_path": compilation["python_path"],
+                    "python_sha256": compilation["python_sha256"],
+                    "grc_path": compilation["grc_path"],
+                    "grc_sha256": compilation["grc_sha256"],
+                    "remaining_uncertainty": document["remaining_uncertainty"],
+                }
     except (OSError, ValueError, KeyError) as error:
         result["error"] = str(error)[:240]
     return result
@@ -429,7 +404,7 @@ def main(argv=None):
                 require_tool_prerequisites(args.state_dir, args.tool, args.subagent)
             context = stage_context(args.state_dir, verify_evidence=args.tool == "task")
             if args.tool == "task" and context.get("handoff"):
-                from .evidence import page_reader
+                from .reader import page_reader
 
                 reader = page_reader(
                     args.state_dir,
