@@ -1,0 +1,311 @@
+"""Explicit requirement updates and bounded recovery, with no execution side effects."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+
+from gnu_radio_artifacts import content_id, read_object
+from gnu_radio_artifacts.attempts import execution_lease
+from gnu_radio_artifacts.storage import write_immutable, write_pointer
+from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
+from gnu_radio_validation import file_digest
+from .task_spec import TaskSpecStore
+
+
+def block(state):
+    for filename, key, stage in (
+        ("dsp-analysis.json", "analysis_id", "experiment_execution"),
+        ("dsp-experiment-review.json", "review_id", "experiment_review"),
+        ("dsp-core-review.json", "core_review_id", "experiment_design"),
+        ("dsp-review.json", "review_id", "original_review"),
+    ):
+        path = state / filename
+        if path.exists():
+            value = read_object(path)
+            doc = value.get("document", value)
+            if doc.get("route", doc.get("verdict")) == "blocked":
+                return value.get(key, value.get("artifact", {}).get(key)), doc, stage
+    raise ValueError("No current blocked report")
+
+
+def verify_block(state, block_id, document):
+    """Readable history and a current blocker are separate requirements."""
+    from gnu_radio_artifact_schema.validator import validate_document
+    from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+
+    if block_id.startswith("dsp-analysis-"):
+        filename, schema = "dsp-analysis.json", "dsp-analysis-v1.schema.json"
+        history = (
+            state
+            / "dsp-experiments"
+            / document["experiment_id"]
+            / "analyses"
+            / f"{block_id}.json"
+        )
+        expected = content_id("dsp-analysis", document)
+    elif block_id.startswith("dsp-experiment-review-"):
+        filename, schema = (
+            "dsp-experiment-review.json",
+            "dsp-experiment-review-v1.schema.json",
+        )
+        history = (
+            state
+            / "dsp-experiments"
+            / document["experiment_id"]
+            / "reviews"
+            / f"{block_id}.json"
+        )
+        expected = content_id("dsp-experiment-review", document)
+    elif block_id.startswith("dsp-core-review-"):
+        filename, schema = "dsp-core-review.json", "dsp-core-review-v1.schema.json"
+        history = (
+            state / "dsp-cores" / document["core_id"] / "reviews" / f"{block_id}.json"
+        )
+        expected = content_id("dsp-core-review", document)
+    else:
+        filename, schema = "dsp-review.json", "dsp-review-v1.schema.json"
+        history = state / "reviews" / f"{block_id}.json"
+        expected = FlowgraphIrRecorder.content_id(
+            read_object(state / filename), "dsp-review"
+        )
+    draft = {
+        k: v for k, v in document.items() if k not in {"artifact", "review_state_id"}
+    }
+    validate_document(draft, schema, "blocked report")
+    if block_id != expected or read_object(history) != read_object(state / filename):
+        raise ValueError("Blocked report differs from immutable history")
+    versions = identity(state)
+    if document.get("flowgraph_ir_id") != versions["flowgraph_ir_id"]:
+        raise ValueError("Blocked report refers to a stale original design")
+    if (
+        "experiment_id" in document
+        and document["experiment_id"] != versions["experiment_id"]
+    ):
+        raise ValueError("Blocked report refers to a stale experiment")
+    if (
+        document.get("task_spec_id", versions["task_spec_id"])
+        != versions["task_spec_id"]
+    ):
+        raise ValueError("Blocked report refers to stale requirements")
+    if versions["experiment_id"]:
+        experiment = read_object(state / "dsp-experiment.json")
+        basis = experiment["document"]["simulation_plan"]["input_basis"]
+        if basis["task_spec_id"] != versions["task_spec_id"]:
+            raise ValueError("Blocked experiment refers to stale requirements")
+
+
+def identity(state):
+    spec = TaskSpecStore().load(state)
+    active = read_active_ir(state)
+    experiment = state / "dsp-experiment.json"
+    return {
+        "task_spec_id": spec["task_spec_id"],
+        "flowgraph_ir_id": active["flowgraph_ir_id"] if active else None,
+        "experiment_id": read_object(experiment)["artifact"]["experiment_id"]
+        if experiment.exists()
+        else None,
+    }
+
+
+def check_conditions(state, blockage):
+    failures = []
+    for condition in blockage.get("conditions", []):
+        kind, value = condition["kind"], condition["value"]
+        if kind == "executable":
+            if shutil.which(value) is None:
+                failures.append(f"Executable unavailable: {value}")
+        elif kind == "file":
+            from gnu_radio_flowgraph_ir.paths import absolute_path
+
+            path = absolute_path(value)
+            if not path.is_file() or (
+                condition.get("sha256") and file_digest(path) != condition["sha256"]
+            ):
+                failures.append(f"Required file unavailable or changed: {value}")
+        elif kind != "user_fact":
+            failures.append(f"Unsupported recovery condition: {kind}")
+    return failures
+
+
+def recovery_phase(state):
+    path = state / "workflow-recovery.json"
+    if not path.exists():
+        return None
+    value = read_object(path)
+    block_id, doc, _ = block(state)
+    verify_block(state, block_id, doc)
+    if value.get("block_id") != block_id or value.get("versions") != identity(state):
+        return None
+    history = state / "recoveries" / f"{value['recovery_id']}.json"
+    if (
+        read_object(history) != value
+        or content_id(
+            "recovery", {k: v for k, v in value.items() if k != "recovery_id"}
+        )
+        != value["recovery_id"]
+    ):
+        raise ValueError("Recovery record differs from immutable history")
+    if check_conditions(state, doc.get("blockage", {})):
+        return None
+    return value["resume_phase"]
+
+
+def resume(state, expected_block_id, source_message_ids=None, *, index, environment):
+    block_id, doc, phase = block(state)
+    if block_id != expected_block_id:
+        raise ValueError("Stale blocked report; read current status")
+    verify_block(state, block_id, doc)
+    conversation = TaskSpecStore().conversation(state)
+    trusted = {m["message_id"] for m in conversation["messages"]}
+    sources = source_message_ids or []
+    if set(sources) - trusted:
+        raise ValueError("Recovery source is not a trusted user message in this task")
+    blockage = doc.get("blockage", {})
+    failures = check_conditions(state, blockage)
+    if failures:
+        return {"status": "blocked", "reasons": failures, "retry": False}
+    user_facts = any(c["kind"] == "user_fact" for c in blockage.get("conditions", []))
+    if not blockage.get("conditions") or user_facts:
+        # User facts require independent evaluation. A fresh control message is
+        # evidence of a request, never proof that a physical condition is true.
+        prior = set(doc.get("blockage", {}).get("observed_message_ids", [])) or {
+            m["message_id"] for m in TaskSpecStore().load(state)["messages"]
+        }
+        if not set(sources) - prior:
+            return {
+                "status": "blocked",
+                "reasons": ["Fresh trusted user evidence is required"],
+                "retry": False,
+            }
+        phase = "original_review" if phase == "original_review" else "experiment_review"
+    if phase == "experiment_execution":
+        from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
+
+        workflow = DspExperimentWorkflow(state, state.name, index, environment)
+        workflow._resuming = True
+        try:
+            workflow.approved(for_execution=True)
+            base = workflow.experiment_directory(workflow.experiment())
+            if (base / "compilation/report.json").exists():
+                workflow.compile_get()
+            if (base / "simulation/report.json").exists():
+                workflow.run_get()
+        except (OSError, ValueError, KeyError) as error:
+            # Pick the earliest approval whose actual dependencies changed.
+            phase = "original_review"
+            try:
+                workflow.original()
+                if workflow.evidence_reader("original").covered(
+                    workflow.original()[1]["review_id"]
+                ):
+                    phase = "experiment_review"
+            except (OSError, ValueError, KeyError):
+                pass
+            reason = str(error)
+        else:
+            reason = "Current approvals and execution dependencies verified"
+    else:
+        reason = "Independent review required before execution"
+    value = {
+        "block_id": block_id,
+        "versions": identity(state),
+        "resume_phase": phase,
+        "source_message_ids": sources,
+        "reason": reason,
+    }
+    value["recovery_id"] = content_id("recovery", value)
+    write_immutable(state / "recoveries" / f"{value['recovery_id']}.json", value)
+    write_pointer(state / "workflow-recovery.json", value)
+    return {
+        "status": "resumable" if phase == "experiment_execution" else "needs_review",
+        **value,
+        "execution_authorized": False,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("status", "update-requirements", "resume"))
+    parser.add_argument("--state-dir", required=True, type=Path)
+    parser.add_argument(
+        "--index", type=Path, default=Path(".cache/gnu-radio-blocks/index.json")
+    )
+    parser.add_argument(
+        "--environment",
+        type=Path,
+        default=Path(".cache/gnu-radio-environment/snapshot.json"),
+    )
+    args = parser.parse_args(argv)
+    try:
+        if args.action == "status":
+            from .planner_stage import stage_context
+
+            print(json.dumps(stage_context(args.state_dir), ensure_ascii=False))
+            return 0
+        with (
+            execution_lease(args.state_dir),
+            task_state_lock(args.state_dir, blocking=False),
+        ):
+            document = json.load(sys.stdin)
+            if args.action == "update-requirements":
+                value = TaskSpecStore().update(args.state_dir, **document)
+            else:
+                value = resume(
+                    args.state_dir,
+                    **document,
+                    index=args.index,
+                    environment=args.environment,
+                )
+        print(json.dumps(value, ensure_ascii=False))
+        return 0
+    except (OSError, ValueError, KeyError) as error:
+        print(
+            json.dumps({"status": "blocked", "error": str(error), "retry": False}),
+            file=sys.stderr,
+        )
+        return 2
+
+
+def recovery_evidence(state, scope):
+    """Keep verified recovery sources in the review basis, including after approval."""
+    path = state / "workflow-recovery.json"
+    if not path.exists():
+        return {}
+    value = read_object(path)
+    if value.get("resume_phase") not in {"original_review", "experiment_review"}:
+        return {}
+    expected_scope = (
+        "original" if value.get("resume_phase") == "original_review" else "experiment"
+    )
+    if scope != expected_scope or value.get("versions") != identity(state):
+        return {}
+    identity_value = value.get("recovery_id", "")
+    if (
+        content_id("recovery", {k: v for k, v in value.items() if k != "recovery_id"})
+        != identity_value
+    ):
+        raise ValueError("Recovery evidence content changed")
+    history = state / "recoveries" / f"{identity_value}.json"
+    if read_object(history) != value:
+        raise ValueError("Recovery evidence differs from history")
+    conversation = TaskSpecStore().conversation(state)
+    selected = set(value["source_message_ids"])
+    return {
+        "recovery_evidence": {
+            "block_id": value["block_id"],
+            "recovery_id": identity_value,
+            "reason": value["reason"],
+            "trusted_user_messages": [
+                m for m in conversation["messages"] if m["message_id"] in selected
+            ],
+            "instruction": "Independently evaluate these user facts; resume did not approve them or authorize execution.",
+        }
+    }
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

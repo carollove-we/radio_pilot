@@ -61,6 +61,62 @@
           }
         }
       }
+    },
+    "blockage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason_code",
+        "reason",
+        "conditions"
+      ],
+      "properties": {
+        "reason_code": {
+          "enum": [
+            "execution_environment",
+            "evidence",
+            "user_input"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "value"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "executable",
+                  "file",
+                  "user_fact"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "observed_message_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     }
   },
   "allOf": [

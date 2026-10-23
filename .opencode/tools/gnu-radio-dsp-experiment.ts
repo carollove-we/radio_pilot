@@ -77,7 +77,7 @@ async function invoke(
 
 export const core_submit = jsonTool("gnu-radio-dsp-experiment_core_submit", {
   description:
-    "Select DSP computation nodes from the cleared original IR. The tool projects the exact core and records it for independent core review; it does not create simulation input or GRC.",
+    "Select DSP computation nodes from the cleared original IR. The tool projects the exact core and records it for complete experiment design and review; it does not create simulation input or GRC.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
@@ -103,7 +103,7 @@ export const core_context = jsonTool("gnu-radio-dsp-experiment_core_context", {
 
 export const core_review = jsonTool("gnu-radio-dsp-experiment_core_review", {
   description:
-    "Reviewer records an independent decision on DSP core selection and boundary coverage, before any simulation input is generated.",
+    "Reviewer optionally records an independent decision on DSP core selection and boundary coverage. Complete experiment review always checks these facts.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);

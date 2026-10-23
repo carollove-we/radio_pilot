@@ -1,5 +1,6 @@
-from gnu_radio_artifacts.attempts import attempt_directory
+from gnu_radio_artifacts.attempts import attempt_directory, execution_lease
 import asyncio
+from uuid import uuid4
 
 from gnu_radio_execution import FinalFlowgraphExecutor
 from gnu_radio_flowgraph_ir.current import task_state_lock
@@ -13,6 +14,36 @@ class Runtime:
         self.tasks = tasks
         self.executors = {}
         self.hardware_executors = {}
+        self.reservations = {}
+        self.reservation_locks = {}
+
+    async def reserve(self, task_id, *, final=False):
+        async with self.reservation_locks.setdefault(task_id, asyncio.Lock()):
+            await self.hardware_idle(task_id)
+            token = uuid4().hex
+            self.reservations[task_id] = token
+            self.tasks.runtime_running.add(task_id)
+            if final:
+                self.tasks.final_running.add(task_id)
+            return token
+
+    @staticmethod
+    async def validate(check):
+        job = asyncio.create_task(asyncio.to_thread(check))
+        try:
+            return await asyncio.shield(job)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(job)
+            finally:
+                raise
+
+    def release(self, task_id, token):
+        if self.reservations.get(task_id) == token:
+            self.reservations.pop(task_id)
+            self.tasks.runtime_running.discard(task_id)
+            self.tasks.final_running.discard(task_id)
+
 
     def hardware(self, task_id, request):
         return HardwareExecution(
@@ -48,9 +79,7 @@ class Runtime:
         )
 
     async def preflight(self, task_id, request):
-        await self.hardware_idle(task_id)
-        self.tasks.runtime_running.add(task_id)
-        self.tasks.final_running.add(task_id)
+        token = await self.reserve(task_id, final=True)
         try:
             report = await asyncio.to_thread(self.hardware(task_id, request).preflight)
             self.tasks.repository.run(
@@ -62,8 +91,7 @@ class Runtime:
             self.tasks.events.publish(task_id, "hardware_preflight", report=report)
             return report
         finally:
-            self.tasks.runtime_running.discard(task_id)
-            self.tasks.final_running.discard(task_id)
+            self.release(task_id, token)
 
     async def approve_hardware(self, task_id, request):
         await self.hardware_idle(task_id)
@@ -83,14 +111,18 @@ class Runtime:
         return approval
 
     async def start_hardware(self, task_id, request):
-        await self.hardware_idle(task_id)
-        executor = self.hardware(task_id, request)
+        token = await self.reserve(task_id, final=True)
+        try:
+            executor = self.hardware(task_id, request)
 
-        def check():
-            with task_state_lock(executor.state):
-                executor.check_approval(request.preflight_id, request.approval_id)
+            def check():
+                with task_state_lock(executor.state):
+                    executor.check_approval(request.preflight_id, request.approval_id)
 
-        await asyncio.to_thread(check)
+            await self.validate(check)
+        except BaseException:
+            self.release(task_id, token)
+            raise
         self.hardware_executors[task_id] = executor
         self.tasks.runtime_running.add(task_id)
         self.tasks.final_running.add(task_id)
@@ -116,8 +148,7 @@ class Runtime:
                 raise
             finally:
                 self.hardware_executors.pop(task_id, None)
-                self.tasks.runtime_running.discard(task_id)
-                self.tasks.final_running.discard(task_id)
+                self.release(task_id, token)
                 await self.tasks.refresh(task_id)
 
         return run()
@@ -140,29 +171,29 @@ class Runtime:
 
     async def start_final(self, task_id, request):
         tasks = self.tasks
-        project = tasks.project(task_id)
-        if task_id in tasks.runtime_running or await tasks.bridge.busy(
-            task_id, project["session_id"]
-        ):
-            raise WebError("TASK_BUSY", "Task is already running", 409)
-        executor = FinalFlowgraphExecutor(
-            tasks.artifacts.state(task_id),
-            task_id,
-            tasks.settings.index,
-            tasks.settings.environment,
-            expected_ir_id=request.base_ir_id,
-            expected_experiment_id=request.experiment_id,
-            expected_review_id=request.review_id,
-            output_callback=lambda stream, text: tasks.events.publish(
-                task_id, "execution_" + stream, text=text
-            ),
-        )
+        token = await self.reserve(task_id, final=True)
+        try:
+            executor = FinalFlowgraphExecutor(
+                tasks.artifacts.state(task_id),
+                task_id,
+                tasks.settings.index,
+                tasks.settings.environment,
+                expected_ir_id=request.base_ir_id,
+                expected_experiment_id=request.experiment_id,
+                expected_review_id=request.review_id,
+                output_callback=lambda stream, text: tasks.events.publish(
+                    task_id, "execution_" + stream, text=text
+                ),
+            )
 
-        def check():
-            with task_state_lock(tasks.artifacts.state(task_id)):
-                executor.prepare()
+            def check():
+                with task_state_lock(tasks.artifacts.state(task_id)):
+                    executor.prepare()
 
-        await asyncio.to_thread(check)
+            await self.validate(check)
+        except BaseException:
+            self.release(task_id, token)
+            raise
         self.executors[task_id] = executor
         tasks.runtime_running.add(task_id)
         tasks.final_running.add(task_id)
@@ -187,8 +218,7 @@ class Runtime:
                 raise
             finally:
                 self.executors.pop(task_id, None)
-                tasks.runtime_running.discard(task_id)
-                tasks.final_running.discard(task_id)
+                self.release(task_id, token)
                 await tasks.refresh(task_id)
 
         return run()
@@ -202,7 +232,7 @@ class Runtime:
 
     def execute(self, task_id, request):
         tasks = self.tasks
-        with task_state_lock(tasks.artifacts.state(task_id)):
+        with execution_lease(tasks.artifacts.state(task_id)), task_state_lock(tasks.artifacts.state(task_id)):
             workflow = tasks.workflow(
                 task_id,
                 expected_ir_id=request.base_ir_id,
@@ -226,23 +256,22 @@ class Runtime:
 
     async def start(self, task_id, request):
         tasks = self.tasks
-        project = tasks.project(task_id)
-        if task_id in tasks.runtime_running or await tasks.bridge.busy(
-            task_id, project["session_id"]
-        ):
-            raise WebError("TASK_BUSY", "Task is already running", 409)
+        token = await self.reserve(task_id)
+        try:
+            # Validate gates synchronously before accepting a background job.
+            def check():
+                with task_state_lock(tasks.artifacts.state(task_id)):
+                    tasks.workflow(
+                        task_id,
+                        expected_ir_id=request.base_ir_id,
+                        expected_experiment_id=request.experiment_id,
+                        expected_review_id=request.review_id,
+                    ).approved()
 
-        # Validate gates synchronously before accepting a background job.
-        def check():
-            with task_state_lock(tasks.artifacts.state(task_id)):
-                tasks.workflow(
-                    task_id,
-                    expected_ir_id=request.base_ir_id,
-                    expected_experiment_id=request.experiment_id,
-                    expected_review_id=request.review_id,
-                ).approved()
-
-        await asyncio.to_thread(check)
+            await self.validate(check)
+        except BaseException:
+            self.release(task_id, token)
+            raise
         tasks.runtime_running.add(task_id)
         tasks.events.publish(
             task_id,
@@ -250,8 +279,9 @@ class Runtime:
         )
 
         async def run():
+            job = asyncio.create_task(asyncio.to_thread(self.execute, task_id, request))
             try:
-                result = await asyncio.to_thread(self.execute, task_id, request)
+                result = await asyncio.shield(job)
                 tasks.repository.run(
                     task_id,
                     request.action,
@@ -284,13 +314,19 @@ class Runtime:
                         )
                     except WebError:
                         pass
+            except asyncio.CancelledError:
+                # The thread still owns the reservation until it has stopped.
+                try:
+                    await asyncio.shield(job)
+                finally:
+                    raise
             except (ValueError, OSError, RuntimeError, WebError) as error:
                 tasks.repository.run(
                     task_id, request.action, "blocked", {"message": str(error)}
                 )
                 tasks.events.publish(task_id, "blocked", error=str(error))
             finally:
-                tasks.runtime_running.discard(task_id)
+                self.release(task_id, token)
                 await tasks.refresh(task_id)
 
         return run()

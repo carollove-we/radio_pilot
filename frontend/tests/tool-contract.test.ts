@@ -195,3 +195,18 @@ print(json.dumps([Draft202012Validator(v['schemas'][c['name']]).is_valid(c['args
     expect(execute).toHaveBeenCalledTimes(c.valid ? 1 : 0);
   }
 });
+
+it("allows v2 experiments without core review and confines requirement updates to Planner references", async () => {
+  const experiment = structuredClone(fixtures.experiment);
+  experiment.schema_version = "dsp-experiment/v2";
+  experiment.core_review_id = null;
+  const execute = vi.fn(() => "recorded");
+  const submit = jsonTool("gnu-radio-dsp-experiment_submit", {description:"submit",execute});
+  await submit.execute({task_id, document:experiment} as never, {...ctx,agent:"simulation-analyst"});
+  expect(execute).toHaveBeenCalledTimes(1);
+  const update = jsonTool("gnu-radio-workflow_update_requirements", {description:"update",execute});
+  const args = {task_id,expected_task_spec_id:"task-spec-"+"a".repeat(16),source_message_ids:["trusted-message"]};
+  await expect(update.execute(args as never,ctx)).rejects.toThrow("restricted");
+  await update.execute(args as never,{...ctx,agent:"gnu-radio-block-planner"});
+  await expect(update.execute({...args,text:"invented request"} as never,{...ctx,agent:"gnu-radio-block-planner"})).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
+});

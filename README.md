@@ -1,50 +1,36 @@
 # GNU Radio Open Agent Experiment
 
-本分支的主工作流把 OpenCode 主会话中的原始用户消息和追问问答分别记录在任务级
-`TaskSpec`。Planner 编写完整 `flowgraph-ir/v1`，Reviewer 先根据可信任务目标审查原设计。
-Analyst 从获批原 IR 选择并**原样投影 DSP 核心**，Reviewer 单独审批核心及其边界。
-核心获批后，Planner 将原始 prompt、追问问答及自己的已知设计信息交给 Analyst；
-Analyst 同时读取可信 `TaskSpec`、原 IR 和获批核心，设计确定性仿真输入源、输出采集
-与运行前解析预测，并在 `input_basis` 中记录输入条件的来源及未证实假设。Reviewer 再
-单独审批测试方案；获批后才生成、编译和运行仿真图。
-仿真通过后才生成和编译**原** IR，交付完整 `.grc` 与 `.py`。
+本项目使用 **项目级工作流 skill + OpenCode 插件／工具 + 后端可信门禁**。
+顶层 Planner 结合用户意图决定解释、汇报、委派、需求更新或恢复；后端提供版本、
+独立审核、执行依赖、并发控制和不可变产物记录。
 
 ```text
-TaskSpec: 原始 prompt + 独立追问问答
-             │
-Planner: 原 IR ──> Reviewer: 原设计许可
-             │
-Analyst: DSP 核心投影 ──> Reviewer: 核心审批
-             │ 已批准
-Planner: 可信任务信息 + 已知设计信息 ──> Analyst: 仿真输入源 + SimulationPlan + 冻结预测
-                                               │
-                                     Reviewer: 测试方案审批
-                                               │ 已批准
-                                DSP 仿真 GRC / Python → 主机运行与预测比较
-                                                           │ 通过
-                                                           ▼
-                                             原 IR → 完整 GRC → 完整 Python
+Planner 完整原图 → Reviewer 原图审核
+ → Analyst 原样选核心并设计完整实验 → Reviewer 完整实验审核
+ → Analyst 执行、分析与放行 → Planner 交付完整 GRC / Python
 ```
 
-可信 TaskSpec 分开保存真正的用户消息与 Planner 追问后的用户回答，并记录两者的
-交互顺序；后续更正不会被较早的答案在审查文本中盖住。
+默认两次独立审核；单独核心审核可按复杂度或成本选用。完整实验审核同时覆盖核心
+功能、原图关联、边界、代表性输入、测量程序及冻结预测。未经有效审核的实验无法执行；
+旧报告不能放行新设计，子代理总结不能代替持久化结果。
 
-当前严格硬件门禁要求：原 IR 若声明使用硬件，必须绑定本机最新扫描确认的兼容设备；
-没有所需设备时直接停止，不以离线 DSP 实验放行未绑定的硬件图。设备已确认、原 IR
-获批后，硬件源/汇仍可留在 DSP 核心边界外；核心审批检查这一边界。随后实验图使用
-Analyst 根据任务信息声明、由工具生成并冻结哈希的确定性测试信号适配输入，再捕获输出。
-**这只验证被截取的 DSP 运算及该测试条件，不验证 SDR 驱动、时序、射频链路或 QT 窗口。**
-当前 DSP 编译和运行直接在主机执行，保留超时与进程资源限制，但**没有文件系统或
-网络隔离**。Analyst 声明的 `/tmp` 输出逻辑路径会映射到任务私有工作目录，避免覆写
-宿主同名文件。DSP 实验图仍只允许已批准的无硬件、无 GUI 核心及适配器；完整原图
-仍只编译，不自动启动硬件或 QT 窗口。实际 QT 频谱窗口可用独立冒烟验证检查。
+所有聊天与问答按真实来源、顺序保存在 `conversation.json`；保存消息不修改需求。
+第一条设计请求建立 TaskSpec，后续只有 Planner 的显式需求更新工具能创建新版本。
+“为什么失败”读取解释；“继续”检查恢复；“继续但改为 96 kHz”先更新需求。
+恢复核验当前阻塞、审批和真实执行依赖，不改变预测、不代替放行。
 
-解析预测可以从 DSP-IR 的函数和已知输入推导。系统记录并在运行前冻结预测及容差；
-仿真一致说明执行与这份设计的推导一致，不能单凭它证明原设计满足用户需求。Reviewer
-还需检查目标与设计是否相符。失败时按原因分流：核心切取或边界问题由 Analyst 修订核心
-并重新送核心审批；输入源、适配器或预测问题由 Analyst 修订实验并重新送测试方案审批；
-证实的原 IR 设计问题由 Planner 重写完整 IR；环境、输入、显示会话
-或无法归因的问题报告 `blocked`。成功结果不再回 Planner 重新设计。
+项目 skill 位于 [gnu-radio-workflow](.opencode/skills/gnu-radio-workflow/SKILL.md)，
+Planner 通过原生 skill 工具加载。职责、工具、迁移和可复验宿主测试见
+[工作流重构](docs/2026-10-23-workflow-refactor.md)。
+
+本轮已完成真实 DeepSeek／OpenCode 两次独立审核的软件实验：六项预测通过，正式
+原图输出 2,048 个 float32 样本，与 y=2x 逐字节一致。测试、宿主验证和实验产物见
+[验证记录](docs/2026-10-23-workflow-validation.md)。
+
+严格硬件门禁保持：原图使用硬件须绑定本机扫描确认的兼容设备；离线 DSP 实验只
+验证所选计算和测试条件，不能证明 SDR、射频、GUI 或音频输出已工作。
+实际硬件执行仍需独立 preflight 与用户显式批准。DSP 在主机运行，有超时和资源
+限制，没有文件系统或网络隔离；捕获映射到任务私有目录。原图只在 DSP 通过后编译。
 
 ## 本地检查
 
@@ -80,7 +66,7 @@ IR 参数和变量支持一维整数、实数及复数数组，例如 FIR taps�
 enum 使用目录符号。业务资产相对项目根目录解析；部署与 GNU Radio 位置见
 [最小部署方案](docs/quick-deploy.md)。
 
-测试包括原 IR 与 Review 身份、DSP 核心原样投影及边界、核心与测试方案两道审批门禁、
+测试包括原 IR 与 Review 身份、DSP 核心原样投影及边界、完整实验审批门禁及可选核心审批兼容、
 运行前预测匹配、原流图后置编译与产物防篡改。当前 DSP 主路径的真实编译及运行
 集成测试无需 Bubblewrap；旧兼容 Runner 的 Bubblewrap 集成测试在不允许创建
 network namespace 的环境中仍会跳过，不能将其误报为旧路径已通过。
@@ -90,13 +76,16 @@ network namespace 的环境中仍会跳过，不能将其误报为旧路径已�
 OpenCode 主会话映射到 `.cache/gnu-radio-agent/runs/task-<hash>/`。关键产物是：
 
 ```text
-task-spec.json                       宿主记录的原始用户消息、独立追问问答与内容 ID
+conversation.json                    宿主完整聊天与问答，保存本身不改需求
+task-spec.json                       当前有效需求及可信来源、父版本 ID
+task-specs/<task-spec-id>.json        不可变需求版本
+workflow-recovery.json               当前显式恢复结果（历史在 recoveries/）
 active-ir.json                       当前原 IR ID 与任务内版本
 flowgraph-ir.json                     Planner 当前 IR
 dsp-review.json                       原设计 Review
 reviewer-clearance.json               原设计薄许可
 dsp-core.json                        Analyst 的核心选择及原样投影
-dsp-core-review.json                 Reviewer 对核心和边界的独立审批
+dsp-core-review.json                 Reviewer 可选核心和边界审批
 dsp-cores/<core-id>/core.json         不可变核心版本
 dsp-cores/<core-id>/reviews/<review-id>.json  不可变核心审批
 dsp-experiment.json                   Analyst 测试源、适配器、实验计划与预测
@@ -119,7 +108,7 @@ execution.json                        最近一次完整流图执行报告
 executions/<execution-id>/             独立执行报告、stdout/stderr 和生命周期
 ```
 
-正常执行使用 `gnu-radio-dsp-experiment_execute`，一次完成生成、DSP 编译、仿真和原图编译；任一步失败即停止，Analyst 仍需另行提交归因或放行报告。三个独立审核环节和硬件显式审批保持不变。
+正常执行使用 `gnu-radio-dsp-experiment_execute`，一次完成生成、DSP 编译、仿真和原图编译；任一步失败即停止，Analyst 仍需另行提交归因或放行报告。默认原图与完整实验两次独立审核；硬件显式审批保持不变。
 
 确认瞬时故障已恢复后，可显式传 `retry: true`（CLI 为 `--retry`，Web 执行 API 为 `retry`）。默认复用已记录结果；显式重试只重跑失败阶段，成功阶段继续复用。每次重试保存独立 attempt，旧报告和日志保留。原图编译同样使用 `compilations/<ir-id>/<compile-id>/attempts/<attempt-id>/`。旧目录仍可读取，首次替换旧报告时会归档到 `legacy-reports/`。
 
@@ -150,7 +139,7 @@ Planner、Reviewer 和 Analyst 的权限定义分别位于 `.opencode/agents/`�
 项目内工具交接正式产物；任务返回的自然语言文本不能替代持久化报告。代码中旧的
 `gnu-radio-grc_generate`、`gnu-radio-compile_run` 与
 `gnu-radio-simulation_run` 入口仍保留作兼容和单独诊断，但不属于 Agent 当前主工作流；
-Agent 权限不允许跳过核心、测试方案审批和预测门禁。
+Agent 权限不允许跳过实验审批和预测门禁。
 
 Planner 和 Reviewer 可按需使用 OpenCode 的 `websearch` 定位外部资料，并用
 项目的 `webfetch` 读取并保存已知精确版本 URL 的完整响应。后续阶段复用不可变源码，
@@ -158,14 +147,14 @@ Planner 和 Reviewer 可按需使用 OpenCode 的 `websearch` 定位外部资料
 块、参数和硬件仍以环境扫描及块目录为准。`make opencode` 已设置
 `OPENCODE_ENABLE_EXA=1`，使当前配置的模型能够使用此搜索工具。
 
-OpenCode 当前仅允许一层子 Agent：Analyst 提交核心后先将核心 ID 交还顶层 Planner，
-由 Planner 发起 Reviewer 核心审批。Planner 只提供一句话目标，宿主按现有阶段定义生成
-任务、阶段、context_id 和产物引用，并校验提交后的持久化结果。Analyst 从工具上下文直接读取
-可信 `TaskSpec`，不能将 Planner 转述当作原始用户回答。Analyst 提交并冻结测试方案后
-再将实验 ID 交回 Planner，由 Planner 发起 Reviewer 测试方案审批；获批后 Analyst
-继续编译、仿真和完整图交付。若核心审批后又取得新的用户答复，TaskSpec 更新会使
-相关许可失效，须按新任务信息重新审查。两次等待独立审批都是中间交接，不能代替
-持久化审查产物。
+OpenCode 当前仅允许一层子 Agent。Planner 的 skill 是调度规则的入口；宿主状态只给建议。
+正式委派由宿主补充 task/context/refs，校验持久化结果。Analyst 可连续选核心并设计实验；
+Reviewer 独立审核完整实验。diagnostic 委派只读，不推进产物状态。需求更新只引用可信
+用户消息／回答；恢复入口检查实际条件，具体接口见工作流文档。
+
+修改 skill、agents 或插件后需要重启 `make opencode`。可运行
+`.venv/bin/python scripts/verify_workflow_host.py` 验证真实宿主发现及原生加载；该脚本
+使用本地确定性假模型服务，不是付费模型端到端验收。
 
 上下文、块描述和报告的会话内覆盖去重、显式重读及对比结果见
 [上下文读取重构](docs/2026-10-21-context-read-refactor.md)。

@@ -474,8 +474,9 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(project["session_id"], spec["source_session_id"])
         self.assertEqual(
             ["Test DSP", "Continue with a 2 kHz tone"],
-            [m["text"] for m in spec["messages"]],
+            [m["text"] for m in TaskSpecStore().conversation(self.state)["messages"]],
         )
+        self.assertEqual(before, (self.state / "task-spec.json").read_bytes())
         self.assertEqual(ir_before, (self.state / "flowgraph-ir.json").read_bytes())
 
     def test_workspace_updates_merge_without_touching_ir(self):
@@ -766,7 +767,7 @@ class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertIn("Start planning", text)
                     self.assertIn("No active IR has been recorded", text)
-                    self.assertIn("Do not probe review", text)
+                    self.assertIn("Diagnostic delegation", text)
                     self.assertNotIn("Continue the existing", text)
             finally:
                 await bridge.close()

@@ -22,7 +22,7 @@ DEPENDENTS = {
     "task": ("original_review", "clearance"),
     "original_review": ("clearance",),
     "clearance": ("core",),
-    "core": ("core_review",),
+    "core": ("core_review", "experiment"),
     "core_review": ("experiment",),
     "experiment": ("experiment_review",),
     "experiment_review": ("analysis",),

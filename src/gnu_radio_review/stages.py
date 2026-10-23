@@ -33,7 +33,7 @@ STAGES = {
         "experiment",
         "gnu-radio-dsp-experiment_review",
         "experiment_review",
-        "Independently verify the complete input plan, measurement source, typed predictions and the block behavior those derivations depend on. Required source or semantic evidence unavailable means blocked, never approval by assumption.",
+        "Check core coverage, exact original projection and boundaries together with the complete input plan, measurement source, typed predictions and the block behavior those derivations depend on. Required source or semantic evidence unavailable means blocked, never approval by assumption.",
     ),
     "experiment_execution": (
         "simulation-analyst",
@@ -66,7 +66,7 @@ def current_artifacts(values, ir_id):
             values.pop(key)
     for child, parent, field, identity in (
         ("core_review", "core", "core_id", "core_id"),
-        ("experiment", "core_review", "core_review_id", "core_review_id"),
+        ("experiment", "core", "core_id", "core_id"),
         ("experiment_review", "experiment", "experiment_id", "experiment_id"),
         ("analysis", "experiment", "experiment_id", "experiment_id"),
         ("analysis", "experiment_review", "experiment_review_id", "review_id"),

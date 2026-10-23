@@ -145,7 +145,7 @@ class Tasks:
                     "user-message",
                     event_key=f"user-message:{spec['messages'][-1]['message_id']}",
                 )
-            self.events.publish(task_id, "task_spec_updated", invalidated=True)
+            self.events.publish(task_id, "conversation_updated", invalidated=False)
             await self.bridge.continue_task(task_id, project["session_id"])
 
     async def continue_task(self, task_id, *, review_only=False):
@@ -222,6 +222,7 @@ class Tasks:
             else {"schema": "pending", "semantic": "pending", "errors": []}
         )
         stages = {s: {"status": "pending", "artifact_id": None} for s in STAGES}
+        stages["core_review"] = {"status": "optional", "artifact_id": None}
         stages["task_spec"] = {
             "status": "passed" if spec else "pending",
             "artifact_id": spec["task_spec_id"] if spec else None,
@@ -375,6 +376,7 @@ class Tasks:
             "runtime_running": task_id in self.runtime_running,
             "active_ir": active,
             "ir": ir,
+            "artifact_diagnostics": self.activity_evidence.diagnostics.get(task_id, []),
             "task_spec": spec,
             "stages": stages,
             "validation": validation,

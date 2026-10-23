@@ -32,7 +32,27 @@ def load_reader(
         from .planner_stage import stage_context
 
         workflow = stage_context(state_dir)
+        from gnu_radio_flowgraph_ir.current import POINTERS
+        diagnostic = {}
+        for filename in POINTERS.values():
+            path = state_dir / filename
+            if path.exists():
+                try:
+                    diagnostic[filename] = read_json(path)
+                except (OSError, ValueError) as error:
+                    diagnostic[filename] = {"unavailable": str(error)}
+        experiment = diagnostic.get("dsp-experiment.json", {}).get("artifact", {}).get("experiment_id")
+        if isinstance(experiment, str) and re.fullmatch(r"dsp-experiment-[0-9a-f]{16}", experiment):
+            for name in ("compilation", "simulation"):
+                path = state_dir / "dsp-experiments" / experiment / name / "report.json"
+                if path.exists():
+                    try:
+                        diagnostic[name] = read_json(path)
+                    except (OSError, ValueError) as error:
+                        diagnostic[name] = {"unavailable": str(error)}
         context = {
+            "diagnostic_artifacts": diagnostic,
+            "conversation": TaskSpecStore().conversation(state_dir),
             "workflow": {
                 k: v
                 for k, v in workflow.items()
@@ -56,11 +76,14 @@ def load_reader(
 
         workflow = DspExperimentWorkflow(state_dir, spec["task_id"], index, environment)
         context = workflow.core_context() if scope == "core" else workflow.context()
+    if scope == "original":
+        from .workflow_control import recovery_evidence
+        context.update(recovery_evidence(state_dir, scope))
     if stage in {"core_selection", "experiment_design"}:
         from .planner_stage import stage_context
 
         current = stage_context(state_dir)
-        if current.get("phase") == stage and current.get("feedback"):
+        if (current.get("phase") == stage or stage == "core_selection" and current.get("phase") == "experiment_design") and current.get("feedback"):
             feedback = current["feedback"]
             context["revision"] = {
                 k: v
@@ -104,6 +127,7 @@ def _pins(state_dir: Path, index: Path, environment: Path, dependencies=()) -> s
         state_dir / name
         for name in (
             "task-spec.json",
+            "workflow-recovery.json",
             "active-ir.json",
             "flowgraph-ir.json",
             *CURRENT_POINTERS,
@@ -169,6 +193,8 @@ def page_reader(
     path = base / f"{context_id}.json" if context_id else pointer
     cached = read_json(path) if path.exists() else {}
     dependencies = cached.get("dependencies", [])
+    if scope == "task" or cached.get("content", {}).get("scope") == "task":
+        dependencies = [*dependencies, str(state_dir / "conversation.json")]
     pins = _pins(state_dir, index, environment, dependencies)
     if context_id and cached.get("content"):
         if digest(cached["content"]) != context_id:
@@ -213,6 +239,8 @@ def page_reader(
                 ),
             )
         dependencies = sorted(str(p) for p in observed)
+        if scope == "task":
+            dependencies = [*dependencies, str(state_dir / "conversation.json")]
         pins = _pins(state_dir, index, environment, dependencies)
     if cached.get("pins") != pins or not cached.get("context_id"):
         value = {

@@ -4,8 +4,9 @@ import math
 import re
 from datetime import datetime, timezone
 
-from gnu_radio_artifact_schema.validator import validate_document
+from gnu_radio_artifact_schema.validator import validate_document, validate_dsp_experiment
 from gnu_radio_compile.compiler import compile_report_id
+from gnu_radio_artifacts.reports import validate_report
 from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
 from gnu_radio_artifacts import content_id as _id
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
@@ -18,6 +19,7 @@ from .models import GraphOperations
 from .repository import activity_time
 
 _HEX = "[0-9a-f]{16}"
+_ATTEMPT = r"(?:attempts/attempt-[0-9a-f]{32}/)?"
 _POINTERS = {
     "flowgraph-ir.json": "ir",
     "dsp-review.json": "review",
@@ -41,10 +43,10 @@ _HISTORY = {
     "experiment": rf"dsp-experiments/dsp-experiment-{_HEX}/experiment\.json",
     "experiment_review": rf"dsp-experiments/dsp-experiment-{_HEX}/reviews/dsp-experiment-review-{_HEX}\.json",
     "analysis": rf"dsp-experiments/dsp-experiment-{_HEX}/analyses/dsp-analysis-{_HEX}\.json",
-    "compile": rf"compilations/flowgraph-ir-{_HEX}/compile-{_HEX}/report\.json",
-    "simulation": rf"simulations/flowgraph-ir-{_HEX}/simulation-{_HEX}/report\.json",
-    "dsp_compile": rf"dsp-experiments/dsp-experiment-{_HEX}/compilation/report\.json",
-    "dsp_simulation": rf"dsp-experiments/dsp-experiment-{_HEX}/simulation/report\.json",
+    "compile": rf"compilations/flowgraph-ir-{_HEX}/compile-{_HEX}/{_ATTEMPT}report\.json",
+    "simulation": rf"simulations/flowgraph-ir-{_HEX}/simulation-{_HEX}/{_ATTEMPT}report\.json",
+    "dsp_compile": rf"dsp-experiments/dsp-experiment-{_HEX}/compilation/{_ATTEMPT}report\.json",
+    "dsp_simulation": rf"dsp-experiments/dsp-experiment-{_HEX}/simulation/{_ATTEMPT}report\.json",
     "execution": rf"executions/execution-{_HEX}/report\.json",
     "hardware_preflight": rf"hardware-preflights/preflight-{_HEX}/report\.json",
     "hardware_approval": rf"hardware-approvals/approval-{_HEX}\.json",
@@ -71,6 +73,10 @@ _GLOBS = (
     "hardware-approvals/*.json",
     "hardware-runs/*/report.json",
     "graph-operations/*.json",
+    "dsp-experiments/*/compilation/attempts/*/report.json",
+    "dsp-experiments/*/simulation/attempts/*/report.json",
+    "compilations/*/*/attempts/*/report.json",
+    "simulations/*/*/attempts/*/report.json",
 )
 _DOCUMENTS = {
     "core_review": (
@@ -137,6 +143,7 @@ def message_activity(info):
 class ActivityEvidence:
     def __init__(self, artifacts):
         self.artifacts = artifacts
+        self.diagnostics = {}
 
     @staticmethod
     def _kind(name):
@@ -177,6 +184,7 @@ class ActivityEvidence:
     def collect(self, task_id):
         state, paths = self._paths(task_id)
         cache, records = {}, {}
+        diagnostics = []
 
         def read(name):
             if name not in cache:
@@ -217,9 +225,9 @@ class ActivityEvidence:
                 elif name != history:
                     continue
                 records.setdefault(f"artifact:{identity}", timestamp)
-            except (OSError, ValueError, TypeError, KeyError, WebError):
-                # Invalid or partially written evidence is not activity.
-                continue
+            except (OSError, ValueError, TypeError, KeyError, WebError) as error:
+                diagnostics.append({"path": name, "error": str(error)})
+        self.diagnostics[task_id] = diagnostics
         return sorted(records.items())
 
     @staticmethod
@@ -232,7 +240,7 @@ class ActivityEvidence:
             raise ValueError("invalid TaskSpec identity")
         spec = read(f"task-specs/{identity}.json")
         if (
-            spec.get("schema_version") not in {"task-spec/v1", "task-spec/v2"}
+            spec.get("schema_version") not in {"task-spec/v1", "task-spec/v2", "task-spec/v3"}
             or spec.get("task_id") != task_id
             or TaskSpecStore.task_id_for_session(spec.get("source_session_id"))
             != task_id
@@ -289,7 +297,7 @@ class ActivityEvidence:
                 f"dsp-cores/{identity}/core.json",
             )
         elif kind == "experiment":
-            validate_document(document, "dsp-experiment-v1.schema.json", "activity experiment")
+            validate_dsp_experiment(document)
             identity = metadata["experiment_id"]
             expected = _id(
                 "dsp-experiment",
@@ -320,7 +328,7 @@ class ActivityEvidence:
             ):
                 raise ValueError("invalid report schema or task")
             if kind in {"compile", "simulation", "dsp_compile", "dsp_simulation"}:
-                validate_document(value, schema + "-v1.schema.json", "activity report")
+                validate_report(value, task_id=task_id)
             else:
                 self._runtime_shape(kind, value)
             identity = value["report_id"]
@@ -359,7 +367,7 @@ class ActivityEvidence:
                 history = f"{directory}/{value[field]}/report.json"
         else:
             raise ValueError("unrecognized activity source")
-        if kind in {"compile", "dsp_compile", "dsp_simulation"} and value.get("attempt_id"):
+        if kind in {"compile", "simulation", "dsp_compile", "dsp_simulation"} and value.get("attempt_id"):
             attempt = value["attempt_id"]
             if not re.fullmatch(r"attempt-[0-9a-f]{32}", attempt):
                 raise ValueError("invalid attempt identity")

@@ -1,5 +1,7 @@
 """Execute the exact delivered original graph after all DSP gates have passed."""
 
+from gnu_radio_artifacts.attempts import execution_exclusive
+
 import codecs
 import os
 import re
@@ -54,9 +56,17 @@ def host_process(command, cwd, timeout, stop, callback=None):
         (cwd / "stdout.log").open("w+b") as out,
         (cwd / "stderr.log").open("w+b") as err,
     ):
-        process = subprocess.Popen(
-            command, cwd=cwd, env=env, stdout=out, stderr=err, start_new_session=True
-        )
+        try:
+            process = subprocess.Popen(
+                command, cwd=cwd, env=env, stdout=out, stderr=err, start_new_session=True
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            err.write(f"{type(error).__name__}: {error}".encode())
+            return {"exit_code": None, "timed_out": False, "stopped": False,
+                    "failure_kind": "startup_failed", "elapsed_seconds": time.monotonic() - started,
+                    "execution_mode": "host_direct", "python_executable": sys.executable,
+                    "stdout_log": str(cwd / "stdout.log"), "stderr_log": str(cwd / "stderr.log")}
+
 
         def publish(final=False):
             if not callback:
@@ -234,6 +244,7 @@ class FinalFlowgraphExecutor:
             "hardware": hardware,
         }
 
+    @execution_exclusive
     def run(self):
         with task_state_lock(self.state):
             context = self.prepare()

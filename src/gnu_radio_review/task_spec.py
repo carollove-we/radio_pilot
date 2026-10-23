@@ -14,7 +14,8 @@ from typing import Any
 from gnu_radio_flowgraph_ir.current import invalidate_after, task_state_lock
 from gnu_radio_validation import file_digest, read_json
 
-TASK_SPEC_VERSION = "task-spec/v2"
+TASK_SPEC_VERSION = "task-spec/v3"
+PREVIOUS_TASK_SPEC_VERSION = "task-spec/v2"
 LEGACY_TASK_SPEC_VERSION = "task-spec/v1"
 TASK_SPEC_SOURCE = "opencode_root_user_messages_and_question_answers"
 LEGACY_TASK_SPEC_SOURCE = "opencode_root_user_messages"
@@ -28,7 +29,7 @@ def _canonical(document: dict[str, Any]) -> bytes:
 
 
 class TaskSpecStore:
-    """Persist root user messages and host-recorded question answers.
+    """Capture trusted conversation; explicitly publish immutable requirements.
 
     The OpenCode plugin obtains the root session's messages using the host SDK.
     No Planner or Reviewer tool accepts a replacement request as an argument.
@@ -95,45 +96,117 @@ class TaskSpecStore:
             normalized, normalized_clarifications,
         )
 
-        spec = {
-            "schema_version": TASK_SPEC_VERSION,
-            "task_id": task_id,
+        conversation = {
+            "schema_version": "task-conversation/v1", "task_id": task_id,
             "source_session_id": source_session_id,
-            "source": TASK_SPEC_SOURCE,
-            "messages": normalized,
-            "clarifications": normalized_clarifications,
+            "messages": normalized, "clarifications": normalized_clarifications,
             "event_order": normalized_order,
         }
-        spec["task_spec_id"] = self.content_id(spec)
         state_dir.mkdir(parents=True, exist_ok=True)
-        history_dir = state_dir / "task-specs"
-        history_dir.mkdir(exist_ok=True)
         current = state_dir / "task-spec.json"
-        history = history_dir / f"{spec['task_spec_id']}.json"
+        log = state_dir / "conversation.json"
+        previous = self.load(state_dir) if current.exists() else None
+        baseline = read_json(log) if log.exists() else previous
+        if log.is_symlink():
+            raise ValueError("conversation must not be a symlink")
+        if baseline:
+            for key in ("messages", "clarifications", "event_order"):
+                old = baseline.get(key, [])
+                if conversation[key][:len(old)] != old:
+                    raise ValueError(f"trusted {dict(messages='user-message history', clarifications='question-answer history', event_order='interaction order')[key]} changed or was truncated")
+        self._atomic_write(log, json.dumps(conversation, ensure_ascii=False, indent=2) + "\n")
+        if previous is not None:
+            # Migration uses the immutable old spec as baseline; capture alone
+            # never revokes an approval or reinterprets historical conversation.
+            return previous
+        spec = {
+            "schema_version": TASK_SPEC_VERSION, "task_id": task_id,
+            "source_session_id": source_session_id, "source": TASK_SPEC_SOURCE,
+            "messages": normalized[:1], "clarifications": [],
+            "event_order": [{"kind": "user_message", "message_id": normalized[0]["message_id"]}],
+            "parent_task_spec_id": None,
+            "source_message_ids": [normalized[0]["message_id"]],
+            "source_answer_refs": [], "superseded_sources": [],
+        }
+        return self._publish(state_dir, spec)
+
+    def conversation(self, state_dir: Path) -> dict[str, Any]:
+        path = state_dir / "conversation.json"
+        if path.is_symlink():
+            raise ValueError("conversation must not be a symlink")
+        value = read_json(path) if path.exists() else self.load(state_dir)
+        if (value.get("task_id") != state_dir.name or
+                self.task_id_for_session(value.get("source_session_id")) != state_dir.name):
+            raise ValueError("conversation belongs to another task")
+        return value
+
+    def update(self, state_dir: Path, expected_task_spec_id: str,
+               source_message_ids: list[str], source_answer_refs: list[str] | None = None,
+               superseded_sources: list[str] | None = None) -> dict[str, Any]:
+        """Called under the task lock, with references only, never Planner prose."""
+        current = self.load(state_dir)
+        source_answer_refs = source_answer_refs or []
+        superseded_sources = superseded_sources or []
+        for refs in (source_message_ids, source_answer_refs, superseded_sources):
+            if (not isinstance(refs, list) or any(not isinstance(x, str) for x in refs)
+                    or len(set(refs)) != len(refs)):
+                raise ValueError("requirement source references must be unique strings")
+        if not source_message_ids and not source_answer_refs:
+            raise ValueError("requirement update needs trusted sources")
+        # A retried identical transaction is idempotent even with its old expected ID.
+        same = (current.get("parent_task_spec_id") == expected_task_spec_id and
+                current.get("source_message_ids") == source_message_ids and
+                current.get("source_answer_refs") == source_answer_refs and
+                current.get("superseded_sources") == superseded_sources)
+        if same:
+            return current
+        if current["task_spec_id"] != expected_task_spec_id:
+            raise ValueError("stale expected_task_spec_id")
+        conversation = self.conversation(state_dir)
+        messages = {x["message_id"]: x for x in conversation["messages"]}
+        answers = {f"{x['message_id']}:{x['call_id']}": x for x in conversation.get("clarifications", [])}
+        if set(source_message_ids) - messages.keys() or set(source_answer_refs) - answers.keys():
+            raise ValueError("unknown trusted source or source belongs to another task")
+        existing = {x["message_id"] for x in current["messages"]} | {
+            f"{x['message_id']}:{x['call_id']}" for x in current.get("clarifications", [])}
+        if set(superseded_sources) - existing:
+            raise ValueError("superseded source is not an active requirement")
+        if set(superseded_sources) & set(source_message_ids + source_answer_refs):
+            raise ValueError("new sources cannot supersede themselves")
+        selected = (existing - set(superseded_sources)) | set(source_message_ids + source_answer_refs)
+        if selected == existing:
+            return current
+        spec = {
+            "schema_version": TASK_SPEC_VERSION, "task_id": current["task_id"],
+            "source_session_id": current["source_session_id"], "source": TASK_SPEC_SOURCE,
+            "messages": [x for x in conversation["messages"] if x["message_id"] in selected],
+            "clarifications": [x for k, x in answers.items() if k in selected],
+            "event_order": [x for x in conversation["event_order"] if
+                (x["message_id"] if x["kind"] == "user_message" else
+                 f"{x['message_id']}:{x['call_id']}") in selected],
+            "parent_task_spec_id": current["task_spec_id"],
+            "source_message_ids": source_message_ids, "source_answer_refs": source_answer_refs,
+            "superseded_sources": superseded_sources,
+        }
+        if not spec["messages"]:
+            raise ValueError("retain at least one user design request")
+        return self._publish(state_dir, spec)
+
+    def _publish(self, state_dir: Path, spec: dict[str, Any]) -> dict[str, Any]:
+        spec["task_spec_id"] = self.content_id(spec)
+        history = state_dir / "task-specs" / f"{spec['task_spec_id']}.json"
+        history.parent.mkdir(exist_ok=True)
+        current = state_dir / "task-spec.json"
         if current.is_symlink() or history.is_symlink():
             raise ValueError("TaskSpec pointers must not be symlinks")
         serialized = json.dumps(spec, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-        previous = self.load(state_dir) if current.exists() else None
-        previous_id = previous["task_spec_id"] if previous else None
-        if previous is not None and normalized[:len(previous["messages"])] != previous["messages"]:
-            raise ValueError("trusted user-message history changed or was truncated")
-        previous_clarifications = previous.get("clarifications", []) if previous else []
-        if normalized_clarifications[:len(previous_clarifications)] != previous_clarifications:
-            raise ValueError("trusted question-answer history changed or was truncated")
-        if previous is not None and "event_order" in previous and (
-            normalized_order[:len(previous["event_order"])] != previous["event_order"]
-        ):
-            raise ValueError("trusted interaction order changed or was truncated")
-        if history.exists() and history.read_text(encoding="utf-8") != serialized:
+        if history.exists() and history.read_text() != serialized:
             raise ValueError("TaskSpec history content collision")
         if not history.exists():
             self._atomic_write(history, serialized)
-        if not current.exists() or current.read_text(encoding="utf-8") != serialized:
-            self._atomic_write(current, serialized)
-        if previous_id != spec["task_spec_id"]:
-            # A changed user request invalidates every mutable downstream
-            # authorization pointer. Content-addressed history is preserved.
-            invalidate_after(state_dir, "task")
+        # Invalidating before publishing makes interrupted transitions fail closed.
+        invalidate_after(state_dir, "task")
+        self._atomic_write(current, serialized)
         return spec
 
     def load(self, state_dir: Path) -> dict[str, Any]:
@@ -142,11 +215,11 @@ class TaskSpecStore:
             raise ValueError("current TaskSpec pointer must not be a symlink")
         spec = read_json(current)
         if not isinstance(spec, dict) or spec.get("schema_version") not in {
-            TASK_SPEC_VERSION, LEGACY_TASK_SPEC_VERSION,
+            TASK_SPEC_VERSION, PREVIOUS_TASK_SPEC_VERSION, LEGACY_TASK_SPEC_VERSION,
         }:
             raise ValueError("current TaskSpec has an invalid schema version")
         expected_source = (
-            TASK_SPEC_SOURCE if spec["schema_version"] == TASK_SPEC_VERSION
+            TASK_SPEC_SOURCE if spec["schema_version"] != LEGACY_TASK_SPEC_VERSION
             else LEGACY_TASK_SPEC_SOURCE
         )
         if spec.get("source") != expected_source:
@@ -160,7 +233,7 @@ class TaskSpecStore:
         messages = spec.get("messages")
         if not isinstance(messages, list) or not messages:
             raise ValueError("current TaskSpec has no user messages")
-        if spec["schema_version"] == TASK_SPEC_VERSION:
+        if spec["schema_version"] != LEGACY_TASK_SPEC_VERSION:
             clarifications = spec.get("clarifications")
             if clarifications != self._normalize_clarifications(clarifications):
                 raise ValueError("current TaskSpec has malformed question answers")

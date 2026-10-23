@@ -10,7 +10,7 @@ const labels: Record<string, string> = {
   original_ir: "Original IR",
   original_review: "Original review",
   dsp_core: "DSP core",
-  core_review: "Core review",
+  core_review: "Core review (optional)",
   experiment: "Experiment",
   experiment_review: "Experiment review",
   simulation: "Simulation",
@@ -38,6 +38,7 @@ export function Workflow({ state }: { state: State }) {
 export function GateNotice({ state }: { state: State }) {
   return (
     <>
+      {state.artifact_diagnostics?.map(d => <p className="notice error" key={d.path}>Artifact unavailable: {d.path}: {d.error}</p>)}
       {state.snapshot_stale && <p className="notice">Task is busy. Showing the last available state; it will refresh when the current operation finishes.</p>}
       {state.analysis?.document.route === "blocked" && (
         <div className="notice error">

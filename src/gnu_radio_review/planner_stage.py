@@ -19,16 +19,42 @@ from .stages import STAGES, assignment
 PLANNING_INSTRUCTION = (
     "No active IR has been recorded. Start planning from trusted TaskSpec: scan the "
     "environment, describe selected blocks, clarify requirements and emit a complete IR. "
-    "Do not probe review/downstream tools or delegate before a valid emit. "
+    "Diagnostic delegation remains available before design. "
     "Missing required hardware is blocked."
 )
 
 
 def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
+    from gnu_radio_artifacts.attempts import execution_lease, attempt_status
+    try:
+        with execution_lease(state_dir):
+            execution_status = "idle"
+    except BlockingIOError:
+        execution_status = "running"
+    attempts = []
+    experiment_path = state_dir / "dsp-experiment.json"
+    if experiment_path.exists():
+        experiment_id = json.loads(experiment_path.read_text()).get("artifact", {}).get("experiment_id", "")
+        if re.fullmatch(r"dsp-experiment-[0-9a-f]{16}", experiment_id):
+            base = state_dir / "dsp-experiments" / experiment_id
+            for marker in base.glob("*/attempts/*.lifecycle.json"):
+                try:
+                    attempts.append(attempt_status(marker))
+                except (OSError, ValueError, KeyError) as error:
+                    attempts.append({"status": "unavailable", "path": str(marker), "reason": str(error)})
+    spec_path = state_dir / "task-spec.json"
+    task_spec_id = json.loads(spec_path.read_text())["task_spec_id"] if spec_path.exists() else None
     active = read_active_ir(state_dir)
     if active is None:
         return {
+            "execution_status": execution_status,
+            "execution_attempts": attempts,
             "stage": "planning",
+            "task_spec_id": task_spec_id,
+            "artifact_refs": {"task_spec_id": task_spec_id},
+            "recommended_next_step": "planning",
+            "approval_status": {},
+            "blocked_reason": None,
             "active_ir": None,
             "recorded": [],
             "instruction": PLANNING_INSTRUCTION,
@@ -63,12 +89,9 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         feedback = values["original_review"]
     elif "clearance" in values:
         if "core" not in values or verdict("core_review") == "revise_analyst":
-            phase = "core_selection"
+            phase = "experiment_design"
             agent = STAGES[phase][0]
             feedback = values.get("core_review")
-        elif "core_review" not in values:
-            phase = "core_review"
-            agent = STAGES[phase][0]
         elif verdict("core_review") in {"blocked", "revise_planner"}:
             phase, agent = verdict("core_review"), None
             feedback = values["core_review"]
@@ -162,6 +185,11 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
                 if pointer == "experiment_review"
                 else field
             ] = identity
+    if phase == "blocked":
+        from .workflow_control import recovery_phase
+        recovered = recovery_phase(state_dir)
+        if recovered in STAGES:
+            phase, agent = recovered, STAGES[recovered][0]
     definition = assignment(phase) if agent else None
     handoff = (
         {
@@ -175,15 +203,21 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         else None
     )
     return {
+        "execution_status": execution_status,
+        "execution_attempts": attempts,
         "stage": "original_review" if "clearance" not in values else "downstream",
         "phase": phase,
+        "task_spec_id": task_spec_id,
         "active_ir": active,
         "recorded": list(values),
         "artifact_refs": references,
         "assignment": definition,
         "handoff": handoff,
         "feedback": feedback.get("document", feedback) if feedback else None,
-        "instruction": f"Stage={phase}; delegate={agent or 'Planner'}; refs={json.dumps(references, separators=(',', ':'))}. Reuse the current IR; do not regenerate without a proven fault or changed request. Missing downstream artifacts are expected. Persisted results govern routing; execution approval is unchanged.",
+        "recommended_next_step": phase,
+        "approval_status": {key: verdict(key) for key in ("original_review", "core_review", "experiment_review")},
+        "blocked_reason": feedback.get("document", feedback) if phase == "blocked" and feedback else None,
+        "instruction": f"Recommended stage={phase}; suggested role={agent or 'Planner'}; refs={json.dumps(references, separators=(',', ':'))}. Reuse the current IR; do not regenerate without a proven fault or changed request. Missing downstream artifacts are expected. Persisted results govern routing; execution approval is unchanged.",
     }
 
 
@@ -193,7 +227,7 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
     runtime = tool.startswith(
         ("gnu-radio-compile_", "gnu-radio-simulation_", "gnu-radio-grc_")
     )
-    delegate = tool == "task" and subagent in {"dsp-reviewer", "simulation-analyst"}
+    delegate = False  # Delegation is advice; submitted artifacts retain their own gates.
     if not (review or experiment or runtime or delegate):
         return
     active = read_active_ir(state_dir)
@@ -224,10 +258,6 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
         require(POINTERS["core"], "record the DSP core selection first")
     if action == "submit":
         require(POINTERS["core"], "record the DSP core selection first")
-        require(POINTERS["core_review"], "obtain independent core review first")
-        core_review = json.loads((state_dir / POINTERS["core_review"]).read_text())
-        if core_review["document"]["verdict"] != "approved":
-            raise ValueError(f"{tool} is unavailable: core review must be approved")
     if action in {
         "review",
         "generate",
@@ -345,7 +375,7 @@ def persisted_result(
                     )
             route = document.get("route", verdict)
             if stage == "core_selection":
-                route = "awaiting_core_review"
+                route = "ready_for_experiment_design"
             elif stage == "experiment_design":
                 route = "awaiting_experiment_review"
             result.update(status="recorded", artifact_refs=refs, route=route)
@@ -384,6 +414,7 @@ def main(argv=None):
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--tool")
     parser.add_argument("--subagent")
+    parser.add_argument("--stage", choices=[*STAGES, "diagnostic"])
     parser.add_argument("--goal", default="Complete the assigned stage.")
     parser.add_argument("--result-stage", choices=STAGES)
     parser.add_argument("--reviewer-session")
@@ -402,20 +433,27 @@ def main(argv=None):
                 return 0
             if args.tool:
                 require_tool_prerequisites(args.state_dir, args.tool, args.subagent)
-            context = stage_context(args.state_dir, verify_evidence=args.tool == "task")
-            if args.tool == "task" and context.get("handoff"):
+            context = stage_context(args.state_dir)
+            if args.tool == "task":
                 from .reader import page_reader
 
+                chosen = args.stage or context.get("phase")
+                if chosen not in STAGES or STAGES[chosen][0] != args.subagent:
+                    if args.stage and args.stage != "diagnostic":
+                        raise ValueError("Chosen stage does not belong to this role")
+                    chosen = "diagnostic"
+                definition = assignment(chosen) if chosen != "diagnostic" else {
+                    "role": args.subagent, "reader_scope": "task", "submit_tool": None}
                 reader = page_reader(
-                    args.state_dir,
-                    context["assignment"]["reader_scope"],
+                    args.state_dir, definition["reader_scope"],
                     Path(".cache/gnu-radio-blocks/index.json"),
-                    Path(".cache/gnu-radio-environment/snapshot.json"),
-                    stage=context["phase"],
-                )
-                context["handoff"].update(
-                    context_id=reader.context_id, goal=" ".join(args.goal.split())[:240]
-                )
+                    Path(".cache/gnu-radio-environment/snapshot.json"), stage=chosen)
+                context.update(phase=chosen, assignment=definition, handoff={
+                    "artifact_task_id": args.state_dir.name, "stage": chosen,
+                    "context_id": reader.context_id,
+                    "artifact_refs": context.get("artifact_refs", {}),
+                    "goal": " ".join(args.goal.split())[:240],
+                })
         print(json.dumps(context))
         return 0
     except (OSError, ValueError, KeyError) as error:

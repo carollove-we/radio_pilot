@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from gnu_radio_artifacts.attempts import attempt_workspace, process_result
+
 import copy
 import hashlib
 import inspect
@@ -7,6 +9,8 @@ import json
 import math
 import os
 import struct
+import sys
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -222,7 +226,7 @@ class DspExperimentWorkflow:
             invalidate_after(self.state_dir, "core")
         return {"task_id": self.task_id, "flowgraph_ir_id": document["flowgraph_ir_id"],
                 "core_id": selection_id, "artifact_path": relative_path(history),
-                "status": "awaiting_core_review"}
+                "status": "ready_for_experiment_design"}
 
     @verified
     def core(self) -> dict[str, Any]:
@@ -268,14 +272,25 @@ class DspExperimentWorkflow:
             raise ValueError("DSP core review history was modified")
         return review
 
+    def execution_dependencies(self):
+        paths = {"python": Path(sys.executable).resolve()}
+        compiler = shutil.which("grcc")
+        if compiler:
+            paths["grcc"] = Path(compiler).resolve()
+        paths["measurement_worker"] = Path(__file__).with_name("measurements.py")
+        return {name: {"path": str(path), "sha256": _sha256(path)} for name, path in paths.items()}
+
     @verified
     def core_context(self) -> dict[str, Any]:
         depend(self.state_dir / "dsp-core.json")
         original, clearance, index, _ = self.original()
         task_spec = TaskSpecStore().load(self.state_dir)
         selected = {node['block_id'] for node in original['nodes']}
+        from gnu_radio_review.workflow_control import recovery_evidence
         evidence = {
+            **recovery_evidence(self.state_dir, "experiment"),
             "original_approval": clearance,
+            "execution_dependencies": self.execution_dependencies(),
             "resolved_ports": FlowgraphReferenceValidator().resolve_ports(original, index),
             "block_descriptions": [block for block in index['blocks'] if block['id'] in selected],
             "fixture_contract": {
@@ -303,7 +318,7 @@ class DspExperimentWorkflow:
         review = self.core_review_artifact(optional=True)
         return {**evidence, "task_id": self.task_id, "original_ir": original,
                 "task_spec": task_spec, "core": core,
-                "core_review_required": review is None, "core_review": review}
+                "core_review_required": False, "core_review": review}
 
     @validated
     def core_review(self, document: dict[str, Any], *, reviewer_session: str | None = None,
@@ -349,6 +364,16 @@ class DspExperimentWorkflow:
         return core, review
 
 
+
+    def experiment_core(self, document):
+        if document.get("schema_version") == "dsp-experiment/v1":
+            return self.approved_core()  # Legacy authorization contract is unchanged.
+        core = self.core()  # Reprojects and verifies every node, edge and boundary.
+        review = self.core_review_artifact(optional=True) if document.get("core_review_id") else None
+        if review and (review["document"]["verdict"] != "approved" or
+                       document["core_review_id"] != review["core_review_id"]):
+            raise ValueError("DSP experiment refers to a stale core review")
+        return core, review
 
     def _experiment_id(self, document: dict[str, Any], clearance_id: str) -> str:
         return _id("dsp-experiment", {"document": document,
@@ -408,12 +433,12 @@ class DspExperimentWorkflow:
     @validated
     def submit(self, document: dict[str, Any]) -> dict[str, Any]:
         original, clearance, index, environment = self.original()
-        approved_core, core_review = self.approved_core()
+        approved_core, core_review = self.experiment_core(document)
         validate_dsp_experiment(document)
         if not document["simulation_plan"].get("measurement_program"):
             raise ValueError("new experiments require an Analyst-defined measurement_program; legacy measurements are only supported when reading existing artifacts")
         validate_predictions(document)
-        if document["core_review_id"] != core_review["core_review_id"]:
+        if document["core_review_id"] != (core_review["core_review_id"] if core_review else None):
             raise ValueError("DSP experiment must cite the current approved core review")
         task_spec = TaskSpecStore().load(self.state_dir)
         core, graph = materialize(document, original, index, environment,
@@ -453,8 +478,8 @@ class DspExperimentWorkflow:
         artifact = _json(self.state_dir / "dsp-experiment.json")
         document = artifact["document"]
         original, clearance, index, environment = self.original()
-        approved_core, core_review = self.approved_core()
-        if document["core_review_id"] != core_review["core_review_id"]:
+        approved_core, core_review = self.experiment_core(document)
+        if document["core_review_id"] != (core_review["core_review_id"] if core_review else None):
             raise ValueError("DSP experiment refers to a stale core review")
         task_spec = TaskSpecStore().load(self.state_dir)
         core, graph = materialize(document, original, index, environment,
@@ -538,13 +563,13 @@ class DspExperimentWorkflow:
         document = experiment["document"]
         validate_dsp_experiment(document)
         original, clearance, _, _ = self.original()
-        core, core_review = self.approved_core()
+        core, core_review = self.experiment_core(document)
         check_input_basis(document, original, base["task_spec"])
         identity = self._experiment_id(document, clearance["artifact"]["clearance_id"])
         if (experiment["artifact"]["experiment_id"] != identity or
                 document["flowgraph_ir_id"] != original["artifact"]["ir_id"] or
                 document["core_id"] != core["artifact"]["core_id"] or
-                document["core_review_id"] != core_review["core_review_id"] or
+                document["core_review_id"] != (core_review["core_review_id"] if core_review else None) or
                 document["core_node_ids"] != core["document"]["core_node_ids"] or
                 experiment["core"] != core["core"] or
                 experiment["artifact"]["original_clearance_id"] != clearance["artifact"]["clearance_id"] or
@@ -578,7 +603,10 @@ class DspExperimentWorkflow:
         pointer = self.state_dir / "dsp-experiment-review.json"
         previous_id = _json(pointer)["review_id"] if pointer.exists() else None
         _write_pointer(pointer, review)
-        if previous_id != review["review_id"]:
+        proof_path = self.state_dir / "review-evidence" / "approvals" / f"{review['review_id']}.json"
+        prior_context = _json(proof_path).get("context_id") if proof_path.exists() else None
+        basis_changed = proof is not None and prior_context != proof["context_id"]
+        if previous_id != review["review_id"] or basis_changed:
             invalidate_after(self.state_dir, "experiment_review")
             clear_report(self.experiment_directory(experiment) / "compilation")
             self._invalidate_execution("compile", experiment)
@@ -601,6 +629,16 @@ class DspExperimentWorkflow:
 
     @verified
     def approved(self, *, for_execution: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+        if for_execution and not getattr(self, "_resuming", False):
+            from gnu_radio_review.workflow_control import block, recovery_phase
+            try:
+                block(self.state_dir)
+            except ValueError as error:
+                if str(error) != "No current blocked report":
+                    raise
+            else:
+                if recovery_phase(self.state_dir) != "experiment_execution":
+                    raise ValueError("Current task is blocked; Planner must verify recovery first")
         experiment, review = self.experiment(), self.experiment_review_artifact()
         validate_predictions(experiment['document'])
         assert review is not None
@@ -608,8 +646,9 @@ class DspExperimentWorkflow:
             raise ValueError("DSP experiment has not been approved by Reviewer")
         if for_execution:
             ids = {"original": self.original()[1]["review_id"],
-                   "core": self.approved_core()[1]["core_review_id"],
                    "experiment": review["review_id"]}
+            if experiment["document"].get("core_review_id"):
+                ids["core"] = self.approved_core()[1]["core_review_id"]
             for scope, review_id in ids.items():
                 if not self.evidence_reader(scope).covered(review_id):
                     from gnu_radio_review.evidence import EvidenceError
@@ -690,11 +729,11 @@ class DspExperimentWorkflow:
                 return previous
         attempt_id, destination = new_attempt(stage)
         self._invalidate_execution("compile", experiment)
-        with tempfile.TemporaryDirectory(prefix=".dsp-compile-", dir=destination.parent) as directory:
+        with attempt_workspace(destination, prefix=".dsp-compile-") as directory:
             staging = Path(directory)
             compiled = staging / "compiled"
             compiled.mkdir()
-            result = GrcCompiler.command(GrcCompiler.compile_command(grc, compiled),
+            result = process_result(GrcCompiler.command, GrcCompiler.compile_command(grc, compiled),
                                           staging, self.timeout_seconds)
             log = staging / "compile.log"
             log.write_text(result["stdout"] + result["stderr"], encoding="utf-8")
@@ -706,6 +745,7 @@ class DspExperimentWorkflow:
                 "experiment_review_id": review["review_id"], "grc_sha256": _sha256(grc),
                 "outcome": "compiled" if success else "compile_timed_out" if result["timed_out"] else "compile_failed",
                 "exit_code": result["exit_code"], "timed_out": result["timed_out"],
+                **({"failure_kind": result["failure_kind"]} if result.get("failure_kind") else {}),
                 "diagnostic_excerpt": (result["stderr"] or result["stdout"])[:8192],
                 "log_sha256": _sha256(log), "python_sha256": _sha256(python) if success else None,
                 "python_path": relative_path(destination / "compiled" / python.name) if success else None,
@@ -788,12 +828,12 @@ class DspExperimentWorkflow:
                 return previous
         attempt_id, destination = new_attempt(stage)
         self._invalidate_execution("run", experiment)
-        with tempfile.TemporaryDirectory(prefix=".dsp-simulation-", dir=destination.parent) as directory:
+        with attempt_workspace(destination, prefix=".dsp-simulation-") as directory:
             staging = Path(directory)
             for output in outputs:
                 (staging / output["path"]).parent.mkdir(parents=True, exist_ok=True)
             command = SimulationRunner.host_command(absolute_path(compilation["python_path"]))
-            result = SimulationRunner.command(command, staging, self.timeout_seconds,
+            result = process_result(SimulationRunner.command, command, staging, self.timeout_seconds,
                                                 host_direct=True,
                                                 **({"output_callback": self.output_callback} if self.output_callback else {}))
             log = staging / "runtime.log"
@@ -837,7 +877,8 @@ class DspExperimentWorkflow:
                 "compile_report_id": compilation["report_id"],
                 "inputs": inputs, "outputs": observed, "prediction_checks": checks,
                 "runtime": {"exit_code": result["exit_code"], "timed_out": result["timed_out"],
-                            "log_sha256": _sha256(log), "execution_mode": "host_direct"},
+                            "log_sha256": _sha256(log), "execution_mode": "host_direct",
+                            **({"failure_kind": result["failure_kind"]} if result.get("failure_kind") else {})},
                 "outcome": outcome, "recorded_at": _now(),
             }
             if measurement is not None:
@@ -1005,11 +1046,30 @@ class DspExperimentWorkflow:
     @validated
     def report(self, document: dict[str, Any]) -> dict[str, Any]:
         document = copy.deepcopy(document)
+        experiment = self.experiment()
+        review = self.experiment_review_artifact(optional=True)
+        document.setdefault("flowgraph_ir_id", experiment["document"]["flowgraph_ir_id"])
+        document.setdefault("experiment_id", experiment["artifact"]["experiment_id"])
+        document.setdefault("experiment_review_id", review["review_id"] if review else None)
+        base = self.experiment_directory(experiment)
+        for field, stage, reader in (
+            ("dsp_compile_report_id", "compilation", self.compile_get),
+            ("simulation_report_id", "simulation", self.run_get),
+        ):
+            if field not in document:
+                document[field] = reader()["report_id"] if (base / stage / "report.json").exists() else None
+        if "original_compile_report_id" not in document:
+            delivery = base / "delivery.json"
+            document["original_compile_report_id"] = _json(delivery)["compile_report_id"] if delivery.exists() else None
         if document.get("simulation_report_id") is not None and "prediction_results" not in document:
             simulation = self.run_get()
             if document["simulation_report_id"] != simulation["report_id"]:
                 raise ValueError("Analyst simulation report ID does not match verified evidence")
             document["prediction_results"] = copy.deepcopy(simulation["prediction_checks"])
+        if document.get("route") == "blocked":
+            if not document.get("blockage"):
+                raise ValueError("New blocked reports require reason_code, reason and recovery conditions")
+            document["blockage"]["observed_message_ids"] = [m["message_id"] for m in TaskSpecStore().conversation(self.state_dir)["messages"]]
         self._check_analysis(document)
         experiment_id = document["experiment_id"]
         artifact = {"document": copy.deepcopy(document),

@@ -3,6 +3,30 @@ import { TrustedTaskSpec } from "../../.opencode/plugins/trusted-task-spec";
 import { taskIDForSession } from "../../.opencode/lib/task-state";
 
 afterEach(() => vi.unstubAllGlobals());
+it("exposes the verified task ID before the Planner has created an IR", async () => {
+  const root = { id: "ses_initial", directory: "/project" };
+  const client = {
+    session: { get: vi.fn(async () => ({ data: root })) },
+  };
+  vi.stubGlobal("Bun", {
+    file: () => ({ exists: async () => true }),
+    spawn: () => ({
+      stdout: new Response(JSON.stringify({ instruction: "Start planning" })).body,
+      stderr: new Response("").body,
+      exited: Promise.resolve(0),
+    }),
+  });
+  const hooks = await TrustedTaskSpec({ client, worktree: "/project" } as any);
+  const output = { system: [] as string[] };
+  await hooks["experimental.chat.system.transform"]!(
+    { sessionID: root.id, model: {} as any },
+    output,
+  );
+  expect(output.system.join("\n")).toContain(
+    `Verified artifact_task_id=${taskIDForSession(root.id)}`,
+  );
+});
+
 it("sends only a host-authored assignment and refreshes user history only when facts change", async () => {
   const root = { id: "ses_root", directory: "/project" };
   const task_id = taskIDForSession(root.id);
@@ -277,4 +301,24 @@ it("stops repeated prerequisite failures before native tool execution", async ()
       command.includes("gnu_radio_review.planner_stage"),
     ),
   ).toHaveLength(3);
+});
+
+it("keeps a chosen diagnostic assignment read-only and does not treat its prose as authorization", async () => {
+  const root = { id: "ses_diagnostic", directory: "/project" };
+  const task_id = taskIDForSession(root.id);
+  const client = {session: {
+    get: vi.fn(async ({path}: any) => ({data: path.id === root.id ? root : {id:path.id,parentID:root.id,directory:root.directory}})),
+    messages: vi.fn(async () => ({data:[{info:{id:"msg",role:"user"},parts:[{type:"text",text:"为什么失败？"}]}]})),
+  }};
+  vi.stubGlobal("Bun", {spawn: vi.fn((args: string[]) => ({
+    stdout: new Response(args.includes("gnu_radio_review.planner_stage") ? JSON.stringify({
+      phase: "diagnostic", assignment: {role:"simulation-analyst",reader_scope:"task"},
+      handoff:{artifact_task_id:task_id,stage:"diagnostic",context_id:"d".repeat(64),artifact_refs:{},goal:"Explain failure"},
+    }) : "").body, stderr:new Response("").body, exited:Promise.resolve(0), stdin:{write:vi.fn(),end:vi.fn()},
+  }))});
+  const hooks = await TrustedTaskSpec({client,worktree:root.directory} as any);
+  const out = {args:{subagent_type:"simulation-analyst",prompt:JSON.stringify({stage:"diagnostic",goal:"Explain failure"})}};
+  await hooks["tool.execute.before"]!({tool:"task",sessionID:root.id,callID:"diagnostic"},out);
+  expect(JSON.parse(out.args.prompt).stage).toBe("diagnostic");
+  await expect(hooks["tool.execute.before"]!({tool:"gnu-radio-dsp-experiment_execute",sessionID:"ses_child",callID:"execute"},{args:{task_id}})).rejects.toThrow("read-only");
 });

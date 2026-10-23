@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
+from gnu_radio_artifacts.attempts import execution_lease
+
 import argparse
 import json
 import sys
@@ -37,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
             args.expect_ir_id, args.expect_experiment_id, args.expect_review_id,
         )):
             raise ValueError("execution stages require expected IR, experiment, and review IDs")
-        with task_state_lock(args.state_dir):
+        with execution_lease(args.state_dir) if args.action in {"execute", "compile", "run", "finalize"} else nullcontext(), task_state_lock(args.state_dir):
             workflow = DspExperimentWorkflow(
                 args.state_dir, args.task_id, args.index, args.environment, args.timeout,
                 expected_ir_id=args.expect_ir_id,
@@ -47,9 +50,6 @@ def main(argv: list[str] | None = None) -> int:
             if args.action in {"core-submit", "submit"}:
                 clearance = workflow.original()[1]
                 require_approval(args.state_dir, "original", clearance["review_id"],
-                                 args.index, args.environment)
-            if args.action == "submit":
-                require_approval(args.state_dir, "core", workflow.approved_core()[1]["core_review_id"],
                                  args.index, args.environment)
             if args.action in {"core-submit", "core-review", "submit", "review", "report"}:
                 if not args.document:

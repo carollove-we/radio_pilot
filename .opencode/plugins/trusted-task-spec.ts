@@ -37,6 +37,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     string,
     {
       state: TaskState;
+      parentSession: string;
       role: string;
       assignment: Assignment;
       before: any;
@@ -44,6 +45,8 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     }
   >();
   const analysts = new Map<string, string>();
+  const diagnosticSessions = new Set<string>();
+
   const bindingPath = (state: TaskState, session: string) =>
     path.join(
       state.stateDir,
@@ -328,6 +331,18 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
   }
 
   return {
+    event: async ({ event }) => {
+      if (event.type !== "session.created") return;
+      const info = event.properties.info;
+      const calls = [...pending.values()].filter(p => p.parentSession === info.parentID);
+      if (calls.some(p => p.assignment.stage === "diagnostic")) {
+        diagnosticSessions.add(info.id);
+        const call = calls.find(p => p.assignment.stage === "diagnostic")!;
+        const file = bindingPath(call.state, info.id);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, JSON.stringify({role: call.role, assignment: call.assignment}));
+      }
+    },
     tool: {
       webfetch: jsonTool("webfetch", {
         description:
@@ -373,7 +388,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         return;
       const stage = await plannerStage(state);
       output.system.push(
-        `GNU Radio host-observed workflow stage: ${stage.instruction}`,
+        `Verified artifact_task_id=${state.taskID}. Use this task ID for workflow and context tools. Load skill gnu-radio-workflow before organizing this task. Host status is advisory: ${stage.instruction}`,
       );
     },
     "chat.message": async (input, output) => {
@@ -392,6 +407,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       );
       if (
         !guardedTools.has(input.tool) &&
+        !input.tool.startsWith("gnu-radio-workflow_") &&
         !input.tool.startsWith("gnu-radio-blocks_") &&
         !input.tool.startsWith("gnu-radio-dsp-experiment_") &&
         !input.tool.startsWith("gnu-radio-compile_") &&
@@ -401,6 +417,14 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       )
         return;
       const root = await rootSession(input.sessionID);
+      if (root.id !== input.sessionID) {
+        let diagnostic = diagnosticSessions.has(input.sessionID) || [...pending.values()].some(p => p.parentSession === root.id && p.assignment.stage === "diagnostic");
+        if (!diagnostic) {
+          try { diagnostic = (await binding(stateForSession(worktree, root.id), input.sessionID)).assignment.stage === "diagnostic"; } catch { /* normal new formal child */ }
+        }
+        const readOnly = input.tool === "gnu-radio-context_read" || /_(get|search|describe|status)$/.test(input.tool);
+        if (diagnostic && !readOnly) throw new Error("Diagnostic delegation is read-only; submit formal work in a separate assignment");
+      }
       bindSessionState(input.sessionID, stateForSession(worktree, root.id));
       const preflight = failureAttempt(input.tool, output.args, {
         worktree,
@@ -425,9 +449,13 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
           delegation
             ? [
                 "--goal",
-                goalSentence(
-                  output.args.description ?? output.args.prompt ?? "",
-                ),
+                goalSentence((() => { try { return JSON.parse(output.args.prompt).goal; } catch { return output.args.prompt; } })() ?? output.args.description ?? ""),
+                ...(() => {
+                  try {
+                    const chosen = JSON.parse(output.args.prompt);
+                    return chosen.stage ? ["--stage", String(chosen.stage)] : [];
+                  } catch { return []; }
+                })(),
               ]
             : [],
         );
@@ -439,7 +467,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
           }
           const resume =
             output.args.task_id ??
-            (subagent === "simulation-analyst"
+            (subagent === "simulation-analyst" && stage.handoff.stage !== "diagnostic"
               ? analysts.get(state.taskID)
               : undefined);
           let refs = stage.handoff.artifact_refs;
@@ -470,6 +498,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
           attempt.check();
           pending.set(input.callID, {
             state,
+            parentSession: input.sessionID,
             role: subagent,
             assignment: stage.handoff,
             before: stage.handoff.artifact_refs,
@@ -517,8 +546,12 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
           assignment: delegated.assignment,
         }),
       );
-      if (delegated.role === "simulation-analyst")
+      if (delegated.role === "simulation-analyst" && delegated.assignment.stage !== "diagnostic")
         analysts.set(delegated.state.taskID, session);
+      if (delegated.assignment.stage === "diagnostic") {
+        output.output = JSON.stringify({stage: "diagnostic", status: "diagnostic_only", route: "report", conclusion: output.output, authorization: false});
+        return;
+      }
       const result: any = await plannerStage(
         delegated.state,
         undefined,

@@ -270,6 +270,7 @@ class ReviewLoopCliTests(unittest.TestCase):
                 {"message_id": "msg-original", "text": "User's original DSP request"},
                 {"message_id": "msg-followup", "text": "Also require a different output format"},
             ])
+            next_spec = TaskSpecStore().update(state_dir, spec["task_spec_id"], ["msg-followup"])
             stdout = io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
                 status_code = review_main(["status", *common])

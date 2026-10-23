@@ -386,8 +386,9 @@ class TaskSpecStoreTests(unittest.TestCase):
                 (state / name).write_text("stale", encoding="utf-8")
 
             clarification = self._clarification()
-            second = store.record(state, source_session_id, messages, [clarification])
-            self.assertEqual("task-spec/v2", second["schema_version"])
+            store.record(state, source_session_id, messages, [clarification])
+            second = store.update(state, first["task_spec_id"], [], ["msg-planner-1:call-question-1"])
+            self.assertEqual("task-spec/v3", second["schema_version"])
             self.assertNotEqual(first["task_spec_id"], second["task_spec_id"])
             self.assertEqual(messages[0]["text"], second["messages"][0]["text"])
             self.assertEqual([clarification], second["clarifications"])
@@ -415,9 +416,11 @@ class TaskSpecStoreTests(unittest.TestCase):
             ]
             first = store.record(state, source_session_id, [first_message],
                                  [clarification], first_order)
+            first = store.update(state, first["task_spec_id"], [], ["msg-planner-1:call-question-1"])
             order = [*first_order, {"kind": "user_message", "message_id": "msg-user-2"}]
             second = store.record(state, source_session_id, [first_message, correction],
                                   [clarification], order)
+            second = store.update(state, first["task_spec_id"], ["msg-user-2"])
             request = store.request_text(second)
             self.assertLess(request.index("User answer: AM"), request.index("Correction: use FM"))
             self.assertEqual(order, second["event_order"])
@@ -463,6 +466,7 @@ class TaskSpecStoreTests(unittest.TestCase):
                  "call_id": "call-question-1"},
                 {"kind": "user_message", "message_id": "msg-user-2"},
             ])
+            corrected = store.update(state, spec["task_spec_id"], ["msg-user-2"])
             self.assertLess(store.request_text(corrected).index("User answer: AM"),
                             store.request_text(corrected).index("Correction: FM"))
 
@@ -479,8 +483,8 @@ class TaskSpecStoreTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "question-answer history changed or was truncated"):
                 store.record(state, source_session_id, messages, [self._clarification(answer="FM")])
             second = self._clarification("msg-planner-2", "call-question-2", "1 kHz")
-            appended = store.record(state, source_session_id, messages, [first, second])
-            self.assertEqual([first, second], appended["clarifications"])
+            store.record(state, source_session_id, messages, [first, second])
+            self.assertEqual([first, second], store.conversation(state)["clarifications"])
             with self.assertRaisesRegex(ValueError, "unique"):
                 store.record(state, source_session_id, messages, [first, first])
 
@@ -508,8 +512,7 @@ class TaskSpecStoreTests(unittest.TestCase):
             )
             self.assertEqual(legacy, store.load(state))
             updated = store.record(state, source_session_id, legacy["messages"])
-            self.assertEqual("task-spec/v2", updated["schema_version"])
-            self.assertNotEqual(legacy["task_spec_id"], updated["task_spec_id"])
+            self.assertEqual(legacy, updated)  # Capture preserves migration baseline.
 
     def test_repeated_capture_is_stable_and_history_cannot_shrink(self):
         source_session_id = "task-spec-stability"

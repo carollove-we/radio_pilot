@@ -206,14 +206,10 @@ trusted-task-spec 插件持久化用户消息 → 校验 TaskSpec 存在 → `pr
 也不会提示恢复审查、实验或编译。有 IR 时引用精确 ID / epoch，继续当前设计。
 可信插件在每轮模型请求前通过 `gnu_radio_review.planner_stage` 读取任务阶段并注入
 系统提示；这是主机内部状态读取，不是 Agent 工具调用，不会制造聊天工具记录。
+系统提示始终携带已验证的 artifact_task_id，规划阶段没有 IR 时也可直接查询状态。
 提示要求只调用下一步需要的工具，不能枚举下游 status / get 来探测进度。
 
-同一个模块还用于 `tool.execute.before`：记录可信 TaskSpec 后检查当前 IR 和阶段
-前置条件，在工具本体执行前拒绝提前审查、实验、编译、仿真和 Reviewer / Analyst
-交接。IR emit 失败仍处于规划；成功记录 IR 后才允许原图审查，Analyst 需要原图
-clearance。核心 / 实验审批和读取运行报告也检查相应前置产物。这些检查只是调度
-约束，不能替代原有工具对审批身份、不可变历史及哈希的验证。模型若仍请求未到达
-阶段的工具，真实拒绝记录仍会显示；UI 不隐藏工具错误或删除旧会话历史。
+同一个模块用于工具正式提交的必要前置条件检查。调度状态只给推荐动作，合理诊断委派可在 blocked 或规划阶段进行。诊断子会话只读；正式执行仍核对原图及完整实验审核、当前版本、阅读凭据和实际文件。核心单独审核默认可选。普通新消息不修改需求；Planner 通过显式 workflow 工具更新需求或检查恢复，见 [工作流重构](2026-10-23-workflow-refactor.md)。
 
 Planner / Reviewer / Analyst 继续使用既有 Agent 权限与工具交接正式产物；后端没有
 实现第二套 Agent，也没有 Agent 自然语言转审批的逻辑。
@@ -292,7 +288,7 @@ API 还按精确任务状态目录及项目工作目录清理旧版编译、仿�
 `task` 使用原 child session ID 才复用子会话历史，新 child session 只接收交接内容及工具
 读取的正式证据，Planner 不会自动取得全部子会话对话。停止时尚未产出的内容不能恢复。
 
-Simulation 展示实验 / 核心审批身份、输入依据、fixture / hashes、适配器、冻结预测 / 容差、
+Simulation 展示实验 / 可选核心审批身份、输入依据、fixture / hashes、适配器、冻结预测 / 容差、
 实际输出 / 指标比较以及日志。页面明确：仿真仅验证获批 DSP 核心的冻结测试条件。
 GRC / Python 和所有 trust-critical JSON 默认只读。
 

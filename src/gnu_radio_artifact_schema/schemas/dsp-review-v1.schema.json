@@ -19,47 +19,175 @@
     "review_scope"
   ],
   "properties": {
-    "schema_version": {"const": "dsp-review/v1"},
-    "flowgraph_ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
-    "task_spec_id": {"type": "string", "pattern": "^task-spec-[0-9a-f]{16}$"},
-    "active_ir_epoch": {"type": "integer", "minimum": 1},
-    "review_state_id": {"type": "string", "pattern": "^review-state-[0-9a-f]{16}$"},
+    "schema_version": {
+      "const": "dsp-review/v1"
+    },
+    "flowgraph_ir_id": {
+      "type": "string",
+      "pattern": "^flowgraph-ir-[0-9a-f]{16}$"
+    },
+    "task_spec_id": {
+      "type": "string",
+      "pattern": "^task-spec-[0-9a-f]{16}$"
+    },
+    "active_ir_epoch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "review_state_id": {
+      "type": "string",
+      "pattern": "^review-state-[0-9a-f]{16}$"
+    },
     "provenance": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["block_snapshot_id", "environment_snapshot_id"],
+      "required": [
+        "block_snapshot_id",
+        "environment_snapshot_id"
+      ],
       "properties": {
-        "block_snapshot_id": {"type": "string", "minLength": 1},
-        "environment_snapshot_id": {"type": "string", "minLength": 1}
+        "block_snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "environment_snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
-    "verdict": {"enum": ["revise", "blocked", "plausible"]},
-    "summary": {"type": "string", "minLength": 1},
-    "confirmed_facts": {"$ref": "#/$defs/observations"},
-    "contradictions": {"$ref": "#/$defs/observations"},
-    "risks": {"$ref": "#/$defs/observations"},
-    "alternatives": {"$ref": "#/$defs/observations"},
-    "questions": {"$ref": "#/$defs/observations"},
+    "verdict": {
+      "enum": [
+        "revise",
+        "blocked",
+        "plausible"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "confirmed_facts": {
+      "$ref": "#/$defs/observations"
+    },
+    "contradictions": {
+      "$ref": "#/$defs/observations"
+    },
+    "risks": {
+      "$ref": "#/$defs/observations"
+    },
+    "alternatives": {
+      "$ref": "#/$defs/observations"
+    },
+    "questions": {
+      "$ref": "#/$defs/observations"
+    },
     "review_scope": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "statement"],
+      "required": [
+        "status",
+        "statement"
+      ],
       "properties": {
-        "status": {"const": "advisory_unvalidated"},
-        "statement": {"type": "string", "minLength": 1}
+        "status": {
+          "const": "advisory_unvalidated"
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "blockage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason_code",
+        "reason",
+        "conditions"
+      ],
+      "properties": {
+        "reason_code": {
+          "enum": [
+            "execution_environment",
+            "evidence",
+            "user_input"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "value"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "executable",
+                  "file",
+                  "user_fact"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "observed_message_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     }
   },
   "allOf": [
     {
-      "if": {"properties": {"verdict": {"const": "plausible"}}, "required": ["verdict"]},
-      "then": {"properties": {"contradictions": {"maxItems": 0}, "questions": {"maxItems": 0}}}
+      "if": {
+        "properties": {
+          "verdict": {
+            "const": "plausible"
+          }
+        },
+        "required": [
+          "verdict"
+        ]
+      },
+      "then": {
+        "properties": {
+          "contradictions": {
+            "maxItems": 0
+          },
+          "questions": {
+            "maxItems": 0
+          }
+        }
+      }
     }
   ],
   "$defs": {
     "observations": {
       "type": "array",
-      "items": {"type": "object", "minProperties": 1, "additionalProperties": true}
+      "items": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": true
+      }
     }
   }
 }

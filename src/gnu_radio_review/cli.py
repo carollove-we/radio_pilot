@@ -214,6 +214,8 @@ def _run(args: argparse.Namespace) -> int:
         context = ReviewContextBuilder().build(
             flowgraph, index, environment, task_spec, active_ir,
         )
+        from .workflow_control import recovery_evidence
+        context.update(recovery_evidence(args.state_dir, "original"))
         reader = EvidenceReader(args.state_dir, "original", context, task_spec)
         proof = None
         submitted = None

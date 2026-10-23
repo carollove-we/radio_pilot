@@ -1,6 +1,8 @@
 """Deterministic hardware gates and single-use host execution until completion or operator stop."""
 
 import fcntl
+from gnu_radio_artifacts.attempts import execution_exclusive
+
 import hashlib
 import os
 import re
@@ -354,6 +356,7 @@ class HardwareExecution:
             raise ValueError("hardware approval expired or was already consumed")
         return preflight, approval, context
 
+    @execution_exclusive
     def run(self, preflight_id, approval_id):
         run_id = "hardware-run-" + uuid.uuid4().hex[:16]
         directory = self.state / "hardware-runs" / run_id

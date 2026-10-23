@@ -66,8 +66,7 @@ class PlannerStageTests(unittest.TestCase):
             ):
                 require_tool_prerequisites(self.state, tool)
         for subagent in ("dsp-reviewer", "simulation-analyst"):
-            with self.assertRaisesRegex(ValueError, "during planning"):
-                require_tool_prerequisites(self.state, "task", subagent)
+            require_tool_prerequisites(self.state, "task", subagent)
 
     def test_recorded_ir_enters_original_review_without_querying_absent_reports(self):
         self.emit()
@@ -76,8 +75,7 @@ class PlannerStageTests(unittest.TestCase):
         require_tool_prerequisites(self.state, "task", "dsp-reviewer")
         with self.assertRaisesRegex(ValueError, "original review first"):
             require_tool_prerequisites(self.state, "gnu-radio-dsp-review_get")
-        with self.assertRaisesRegex(ValueError, "clearance first"):
-            require_tool_prerequisites(self.state, "task", "simulation-analyst")
+        require_tool_prerequisites(self.state, "task", "simulation-analyst")
         self.pointer("original_review")
         require_tool_prerequisites(self.state, "gnu-radio-dsp-review_get")
 
@@ -106,11 +104,7 @@ class PlannerStageTests(unittest.TestCase):
         self.pointer("clearance")
         self.pointer("core")
         tool = "gnu-radio-dsp-experiment_submit"
-        with self.assertRaisesRegex(ValueError, "independent core review"):
-            require_tool_prerequisites(self.state, tool)
-        self.pointer("core_review", {"document": {"verdict": "revise_analyst"}})
-        with self.assertRaisesRegex(ValueError, "must be approved"):
-            require_tool_prerequisites(self.state, tool)
+        require_tool_prerequisites(self.state, tool)
         self.pointer("core_review", {"document": {"verdict": "approved"}})
         require_tool_prerequisites(self.state, tool)
 
@@ -160,9 +154,9 @@ class PlannerStageTests(unittest.TestCase):
         self.emit()
         self.assertEqual("original", stage_context(self.state)["assignment"]["reader_scope"])
         self.pointer("clearance")
-        self.assertEqual("core_selection", stage_context(self.state)["phase"])
+        self.assertEqual("experiment_design", stage_context(self.state)["phase"])
         self.pointer("core", {"artifact": {"core_id": "dsp-core-current"}})
-        self.assertEqual("core_review", stage_context(self.state)["phase"])
+        self.assertEqual("experiment_design", stage_context(self.state)["phase"])
         self.pointer(
             "core_review",
             {
@@ -198,10 +192,9 @@ class PlannerStageTests(unittest.TestCase):
         self.pointer("clearance")
         self.pointer("core")
         self.pointer("core_review", {"document": {"verdict": "revise_analyst"}})
-        self.assertEqual("core_selection", stage_context(self.state)["phase"])
+        self.assertEqual("experiment_design", stage_context(self.state)["phase"])
         self.pointer("core_review", {"document": {"verdict": "revise_planner"}})
         self.assertEqual("revise_planner", stage_context(self.state)["phase"])
-        self.assertIsNone(stage_context(self.state)["handoff"])
         self.pointer("core_review", {"document": {"verdict": "approved"}})
         self.pointer("experiment")
         self.pointer("experiment_review", {"document": {"verdict": "revise_analyst"}})
@@ -218,7 +211,7 @@ class PlannerStageTests(unittest.TestCase):
             "gnu_radio_review.reader.load_reader",
             return_value=SimpleNamespace(covered=lambda _: False),
         ) as load:
-            self.assertEqual("core_selection", stage_context(self.state)["phase"])
+            self.assertEqual("experiment_design", stage_context(self.state)["phase"])
             load.assert_not_called()
             stage = stage_context(self.state, verify_evidence=True)
             self.assertEqual("original_review", stage["phase"])

@@ -53,7 +53,7 @@ dsp-core-review/v1, approved/revise_analyst/revise_planner/blocked as warranted.
 Do not re-prove the approved original blocks' implementation semantics in this
 projection review. Their detailed transfer derivations belong to experiment_review.
 
-experiment_review: Require current approved core review. Check the complete
+experiment_review: Check core coverage, exact original nodes/parameters/internal edges and crossing boundaries as part of the complete experiment. A separate core review is optional. Check the complete
 simulation plan, every frozen fixture and prediction, input_basis citations,
 source waveform vs trusted task, exact core and boundary adapters. Independently
 check implementation transfer behavior, measurement_program source and declared
@@ -97,3 +97,5 @@ webfetch retains complete raw responses with URL/version/hash; HTML and listings
 are documents, not implementation source. New evidence changes the stage version;
 reload the assigned context once after gathering sources, before submitting approval.
 Use refresh=true only to request a new network version; reread=true resends saved bytes.
+
+Diagnostic assignments are read-only investigations, with no verdict publication or execution. New blocked reviews include blockage reason_code, reason and recovery conditions.

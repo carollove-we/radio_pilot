@@ -70,7 +70,7 @@ def _document(workflow: DspExperimentWorkflow, frequency: int = 1000) -> dict:
         "schema_version": "dsp-experiment/v1",
         "flowgraph_ir_id": original["artifact"]["ir_id"],
         "core_id": workflow.core_context()["core"]["artifact"]["core_id"],
-        "core_review_id": workflow.core_context()["core_review"]["core_review_id"],
+        "core_review_id": (workflow.core_context()["core_review"] or {}).get("core_review_id"),
         "core_node_ids": ["envelope"],
         "simulation_plan": {
             "input_basis": {
@@ -264,6 +264,7 @@ class DspExperimentTests(unittest.TestCase):
                 [*spec["messages"], {"message_id": "later-user-followup",
                                      "text": "Use AM envelope containing 1 kHz audio"}],
             )
+            TaskSpecStore().update(workflow.state_dir, spec["task_spec_id"], ["later-user-followup"])
             for name in ("reviewer-clearance.json", "dsp-core.json", "dsp-core-review.json"):
                 self.assertFalse((workflow.state_dir / name).exists())
             with self.assertRaises(FileNotFoundError):

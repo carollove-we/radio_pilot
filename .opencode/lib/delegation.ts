@@ -46,6 +46,8 @@ export function checkResume(
     prior.assignment.artifact_task_id !== current.artifact_task_id
   )
     throw new Error("Cannot resume a different role or artifact task");
+  if (prior.assignment.stage === "diagnostic" && current.stage !== "diagnostic")
+    throw new Error("Formal work requires a new session after diagnostic delegation");
   if (
     role === "dsp-reviewer" &&
     (prior.assignment.stage !== current.stage ||

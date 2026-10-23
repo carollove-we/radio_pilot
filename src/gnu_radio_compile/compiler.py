@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from gnu_radio_artifacts.attempts import attempt_workspace, process_result
+
 import hashlib
 import json
 import os
@@ -139,6 +141,14 @@ class GrcCompiler:
                 except ProcessLookupError:
                     pass
                 process.wait()
+            except BaseException:
+                if process.poll() is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+                raise
             stdout.seek(0)
             stderr.seek(0)
             out = stdout.read(100_001)
@@ -172,11 +182,11 @@ class GrcCompiler:
             if not retry or previous["outcome"] == "compiled":
                 return previous
         attempt_id, destination = new_attempt(stage)
-        with tempfile.TemporaryDirectory(prefix=".compile-", dir=destination.parent) as directory:
+        with attempt_workspace(destination, prefix=".compile-") as directory:
             staging = Path(directory)
             compiled_dir = staging / "compiled"
             compiled_dir.mkdir()
-            result = self.command(
+            result = process_result(self.command,
                 self.compile_command(context["grc"], compiled_dir), staging,
                 self.timeout_seconds,
             )
@@ -201,6 +211,7 @@ class GrcCompiler:
                 "python_path": relative_path(destination / "compiled" / compiled.name) if success else None,
                 "python_sha256": _sha256(compiled) if success else None,
                 "stage": {
+                    **({"failure_kind": result["failure_kind"]} if result.get("failure_kind") else {}),
                     "exit_code": result["exit_code"],
                     "timed_out": result["timed_out"],
                     "log_truncated": result["log_truncated"],

@@ -242,7 +242,11 @@ def bundle(scope: str, context: dict, spec: dict, stage: str | None = None) -> d
             content.pop("fixture_contract", None)
             content.pop("measurement_contract", None)
         else:
-            original = content.pop("original_ir", None)
+            complete_original = stage == "experiment_design" or (
+                stage == "experiment_review" and (not experiment or
+                    experiment["document"].get("schema_version") == "dsp-experiment/v2")
+            )
+            original = content.pop("original_ir", None) if not complete_original else None
             if original:
                 selected = set(core["document"]["core_node_ids"]) if core else set()
                 # The approved projection supplies core nodes; retain original

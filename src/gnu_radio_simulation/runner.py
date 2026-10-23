@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from gnu_radio_artifacts.attempts import attempt_workspace, process_result, new_attempt, publish_attempt, attempt_directory
+
 import codecs
 import hashlib
 import json
@@ -195,6 +197,14 @@ class SimulationRunner:
                 except ProcessLookupError:
                     pass
                 process.wait()
+            except BaseException:
+                if process.poll() is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+                raise
             publish_output(final=True)
             stdout.seek(0)
             stderr.seek(0)
@@ -271,8 +281,9 @@ class SimulationRunner:
         destination = self.state_dir / "simulations" / context["ir"]["artifact"]["ir_id"] / context["run_id"]
         if (destination / "report.json").is_file():
             return self.get()
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".simulation-", dir=destination.parent) as directory:
+        stage = destination
+        attempt_id, destination = new_attempt(stage)
+        with attempt_workspace(destination, prefix=".simulation-") as directory:
             staging = Path(directory)
             private_tmp = staging / "private-tmp"
             private_tmp.mkdir()
@@ -281,7 +292,7 @@ class SimulationRunner:
                     parents=True, exist_ok=True)
             if any(_sha256(Path(item["path"])) != item["sha256"] for item in context["inputs"]):
                 raise ValueError("input changed before execution")
-            execution = self.command(
+            execution = process_result(self.command,
                 self._sandbox_command(compiled, private_tmp, context["inputs"]),
                 staging, self.timeout_seconds,
             )
@@ -317,7 +328,7 @@ class SimulationRunner:
             if any(_sha256(Path(item["path"])) != item["sha256"] for item in context["inputs"]):
                 raise ValueError("input changed during execution")
             report = {
-                "schema_version": "simulation-run/v1", "run_id": context["run_id"],
+                "schema_version": "simulation-run/v1", "attempt_id": attempt_id, "run_id": context["run_id"],
                 "task_id": self.task_id,
                 "flowgraph_ir_id": context["ir"]["artifact"]["ir_id"],
                 "review_id": context["clearance"]["review_id"],
@@ -331,6 +342,7 @@ class SimulationRunner:
                 "inputs": context["inputs"], "outputs": observed,
                 "compile": compilation["stage"],
                 "runtime": {
+                    **({"failure_kind": execution["failure_kind"]} if execution.get("failure_kind") else {}),
                     "exit_code": execution["exit_code"], "timed_out": execution["timed_out"],
                     "log_truncated": execution["log_truncated"],
                     "log": str(destination / "runtime.log"),
@@ -350,6 +362,7 @@ class SimulationRunner:
             if destination.exists():
                 raise ValueError(f"refusing to overwrite existing simulation run: {destination}")
             os.replace(staging, destination)
+        publish_attempt(stage, report)
         return report
 
     def get(self) -> dict[str, Any]:
@@ -357,6 +370,7 @@ class SimulationRunner:
         destination = self.state_dir / "simulations" / context["ir"]["artifact"]["ir_id"] / context["run_id"]
         report = _json(destination / "report.json")
         validate_simulation_report(report)
+        destination = attempt_directory(destination, report)
         if report.get("report_id") != simulation_report_id(report):
             raise ValueError("simulation report content was modified after recording")
         if (report.get("task_id"), report.get("flowgraph_ir_id"), report.get("grc_sha256"),

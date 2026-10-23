@@ -81,6 +81,13 @@
         },
         "execution_mode": {
           "const": "host_direct"
+        },
+        "failure_kind": {
+          "enum": [
+            "startup_failed",
+            "cancelled",
+            "interrupted"
+          ]
         }
       }
     },

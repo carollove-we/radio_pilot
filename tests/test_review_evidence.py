@@ -50,6 +50,7 @@ class EvidenceProtocolTests(unittest.TestCase):
                 }
             ],
         )
+        self.spec = self.store.update(self.state, self.spec["task_spec_id"], ["msg-latest"], ["msg-question:call-question"])
         self.index, self.environment = root / "index.json", root / "environment.json"
 
     def test_task_index_and_cli_pages_work_without_ir(self):
@@ -81,6 +82,7 @@ class EvidenceProtocolTests(unittest.TestCase):
         )
         self.assertFalse(response["complete"])
         ref = response["content"]["task_spec"]
+        required = response["required_artifacts"]
         chunks, cursor = [], None
         while True:
             response = call(
@@ -93,8 +95,18 @@ class EvidenceProtocolTests(unittest.TestCase):
             if response["artifact_complete"]:
                 break
             cursor = response["next_cursor"]
-        self.assertTrue(response["complete"])
         self.assertEqual(self.spec, json.loads("".join(chunks)))
+        for artifact in required:
+            if artifact["artifact_id"] == ref["$artifact"]:
+                continue
+            cursor = None
+            while True:
+                response = call(context_id=response["context_id"], artifact_id=artifact["artifact_id"],
+                                **({"cursor": cursor} if cursor else {}))
+                if response["artifact_complete"]:
+                    break
+                cursor = response["next_cursor"]
+        self.assertTrue(response["complete"])
 
     def test_planner_reads_persisted_revision_through_the_same_reader(self):
         decision = {

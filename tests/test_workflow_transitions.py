@@ -63,6 +63,7 @@ class WorkflowTransitionsTests(unittest.TestCase):
         return self.workflow.report(
             {
                 "schema_version": "dsp-analysis/v1",
+                "blockage": {"reason_code": "execution_environment", "reason": "Temporary failure", "conditions": [{"kind": "executable", "value": "/usr/bin/python3"}]},
                 "flowgraph_ir_id": self.document["flowgraph_ir_id"],
                 "experiment_id": self.receipt["experiment_id"],
                 "experiment_review_id": self.workflow.experiment_review_artifact()[
@@ -120,7 +121,9 @@ class WorkflowTransitionsTests(unittest.TestCase):
             before = path.read_bytes()
             self.assertEqual(first, self.workflow.compile())
             self.assertEqual(1, command.call_count)
-        self.analysis(compiled=first["report_id"])
+        blocked = self.analysis(compiled=first["report_id"])
+        from gnu_radio_review.workflow_control import resume
+        resume(self.workflow.state_dir, blocked["analysis_id"], index=self.workflow.block_index, environment=self.workflow.environment)
         with patch.object(
             GrcCompiler, "command", side_effect=fixtures._compiled_command
         ) as command:

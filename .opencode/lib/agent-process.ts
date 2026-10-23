@@ -4,6 +4,7 @@ export function spawnPython(
   options: {
     cwd: string;
     env: Record<string, string | undefined>;
+    stdin?: "pipe";
     stdout: "pipe";
     stderr: "pipe";
   },

@@ -141,7 +141,17 @@ def main(argv=None) -> int:
             time.sleep(0.02)
         return 130 if cancelled else child.returncode
     finally:
-        terminate()
+        owned = children() if cancelled else {}
+        try:
+            terminate()
+        finally:
+            if cancelled and "--state-dir" in args:
+                from gnu_radio_artifacts.attempts import mark_cancelled_attempts
+                try:
+                    state = Path(args[args.index("--state-dir") + 1])
+                    mark_cancelled_attempts(state, owned)
+                except (OSError, ValueError, KeyError, IndexError) as error:
+                    print(f"Cancellation evidence unavailable: {error}", file=sys.stderr)
 
 
 if __name__ == "__main__":

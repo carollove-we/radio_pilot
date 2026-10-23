@@ -2,7 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "allOf": [
     {
-      "$ref": "dsp-experiment-v1.schema.json"
+      "oneOf": [
+        {
+          "$ref": "dsp-experiment-v1.schema.json"
+        },
+        {
+          "$ref": "dsp-experiment-v2.schema.json"
+        }
+      ]
     },
     {
       "properties": {

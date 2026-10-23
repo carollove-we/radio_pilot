@@ -1,13 +1,12 @@
 """Display recorded outcomes and identity links without executing file validation."""
 
 from gnu_radio_artifact_schema import (
-    validate_compile_report,
     validate_dsp_analysis,
     validate_dsp_compile_report,
     validate_dsp_simulation_report,
 )
 from gnu_radio_artifacts import read_object as _json
-from gnu_radio_compile.compiler import compile_report_id as _report_id
+from gnu_radio_artifacts.reports import validate_report
 from gnu_radio_artifacts import content_id as _id
 
 
@@ -31,10 +30,7 @@ def results(workflow):
             if not path.is_file():
                 return None
             document = _json(path)
-            validate(document)
-            if document["report_id"] != _id(prefix, {k: v for k, v in document.items() if k != "report_id"}):
-                raise ValueError("recorded report content was modified")
-            _matches(document, binding)
+            validate_report(document, task_id=workflow.task_id, expected=binding)
             return document
 
         dsp_compile = report("compilation", "dsp-compile-report", validate_dsp_compile_report)
@@ -55,9 +51,7 @@ def results(workflow):
                     break
             if compiled is None:
                 raise ValueError("recorded delivery has no matching compilation")
-            validate_compile_report(compiled)
-            if compiled["report_id"] != _report_id(compiled):
-                raise ValueError("recorded compilation content was modified")
+            validate_report(compiled, task_id=workflow.task_id)
             _matches(compiled, {"task_id": workflow.task_id, "flowgraph_ir_id": ir_id,
                                 "clearance_id": clearance["artifact"]["clearance_id"],
                                 "block_snapshot_id": index["snapshot_id"],

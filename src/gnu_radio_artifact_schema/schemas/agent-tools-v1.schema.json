@@ -270,7 +270,7 @@
           "$ref": "#/$defs/task_id"
         },
         "document": {
-          "$ref": "dsp-analysis-v1.schema.json"
+          "$ref": "dsp-analysis-v1.schema.json#/$defs/submission"
         }
       },
       "required": [
@@ -492,6 +492,88 @@
         "expected_review_id"
       ],
       "additionalProperties": false
+    },
+    "gnu-radio-workflow_update_requirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "expected_task_spec_id": {
+          "type": "string",
+          "pattern": "^task-spec-[0-9a-f]{16}$"
+        },
+        "source_message_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "source_answer_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "superseded_sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "task_id",
+        "expected_task_spec_id",
+        "source_message_ids"
+      ],
+      "x-agent": "gnu-radio-block-planner"
+    },
+    "gnu-radio-workflow_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "x-agent": "gnu-radio-block-planner"
+    },
+    "gnu-radio-workflow_resume": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "expected_block_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_message_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "task_id",
+        "expected_block_id"
+      ],
+      "x-agent": "gnu-radio-block-planner"
     }
   }
 }

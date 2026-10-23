@@ -112,7 +112,7 @@ export function jsonTool(
       attempt.check();
       try {
         if (schema["x-agent"] && context.agent !== schema["x-agent"])
-          throw new Error("Independent Reviewer required");
+          throw new Error(schema["x-agent"] === "dsp-reviewer" ? "Independent Reviewer required" : `Tool restricted to ${schema["x-agent"]}`);
         if (!validate(args))
           throw new Error(
             JSON.stringify({
