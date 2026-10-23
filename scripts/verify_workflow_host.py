@@ -6,6 +6,7 @@ Runs skill discovery and a native skill tool call, without GNU Radio or hardware
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import shutil
 import tempfile
@@ -230,6 +231,11 @@ def main():
                 )
             state = next((root / ".cache/gnu-radio-agent/runs").glob("task-*"))
             baseline = json.loads((state / "task-spec.json").read_text())
+            with sqlite3.connect(root / "data/opencode/opencode.db") as database:
+                native_title = database.execute(
+                    "SELECT title FROM session WHERE id=?", (baseline["source_session_id"],)
+                ).fetchone()[0]
+            assert native_title == "Host workflow interaction verified.", native_title
             for message in (
                 "Why did it fail? Explain only.",
                 "Continue, but change sample rate to 96 kHz.",
@@ -280,6 +286,7 @@ def main():
                         "skill_body_loaded": seen["loaded"],
                         "workflow_status_called": seen["status"],
                         "planning_task_id_exposed": True,
+                        "native_automatic_title": native_title,
                         "chat_preserved_task_spec": True,
                         "explicit_requirement_tool_updated": seen["updated"],
                         "provider": "deterministic local fixture",

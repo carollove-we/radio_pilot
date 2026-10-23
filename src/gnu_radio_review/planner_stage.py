@@ -17,7 +17,9 @@ from gnu_radio_flowgraph_ir.current import POINTERS, read_active_ir, task_state_
 from .stages import STAGES, assignment
 
 PLANNING_INSTRUCTION = (
-    "No active IR has been recorded. Start planning from trusted TaskSpec: scan the "
+    "No active IR has been recorded. This may be an ordinary conversation; respond to "
+    "the user's actual intent and do not require a design. For a requested flowgraph, "
+    "start planning from trusted TaskSpec: scan the "
     "environment, describe selected blocks, clarify requirements and emit a complete IR. "
     "Diagnostic delegation remains available before design. "
     "Missing required hardware is blocked."

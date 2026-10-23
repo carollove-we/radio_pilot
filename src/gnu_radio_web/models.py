@@ -9,8 +9,8 @@ class Strict(BaseModel):
 
 
 class CreateProject(Strict):
-    title: str = Field(min_length=1, max_length=160)
-    prompt: str = Field(min_length=1, max_length=24000)
+    title: str | None = Field(default=None, max_length=160)
+    prompt: str = Field(default="", max_length=24000)
     template: str | None = None
 
 

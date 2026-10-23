@@ -20,8 +20,8 @@ from .recorded import results as recorded_results
 TEMPLATES = [
     {
         "id": "blank",
-        "title": "New Flowgraph",
-        "description": "Describe your signal processing requirement",
+        "title": "New conversation",
+        "description": "Ask a question or explore an idea",
         "prompt": "",
     },
     {
@@ -34,7 +34,7 @@ TEMPLATES = [
         "id": "iq",
         "title": "IQ magnitude",
         "description": "Complex samples → magnitude → file",
-        "prompt": "Design a finite offline complex exponential at 48 kHz, 1 kHz, amplitude 0.5, convert complex to magnitude and capture float32. Validate 4096 samples with a generated complex exponential fixture. No hardware or GUI. Obtain all three independent reviews and deliver GRC/Python.",
+        "prompt": "Design a finite offline complex exponential at 48 kHz, 1 kHz, amplitude 0.5, convert complex to magnitude and capture float32. Validate 4096 samples with a generated complex exponential fixture. No hardware or GUI. Obtain independent original-design and complete-experiment reviews and deliver GRC/Python.",
     },
     {
         "id": "sdr",
@@ -113,18 +113,19 @@ class Tasks:
     async def create(self, request):
         if request.template and request.template not in {t["id"] for t in TEMPLATES}:
             raise WebError("UNKNOWN_TEMPLATE", "Unknown template")
-        if not request.prompt.strip():
-            raise WebError("EMPTY_PROMPT", "Enter a requirement")
-        session = await self.bridge.create(request.title)
+        title = (request.title or "").strip() or None
+        session = await self.bridge.create(title)
         task_id = TaskSpecStore.task_id_for_session(session["id"])
-        self.repository.register(task_id, session["id"], request.title)
-        await self.bridge.capture(session["id"], request.prompt)
-        # Never manufacture a TaskSpec from browser-supplied IDs. Host plugin must capture it.
-        TaskSpecStore().load(self.artifacts.state(task_id))
-        await self.bridge.continue_task(task_id, session["id"])
+        self.repository.register(
+            task_id, session["id"], title or "New conversation", auto_title=title is None
+        )
+        if request.prompt.strip():
+            await self.message(task_id, request.prompt)
         return {"task_id": task_id}
 
     async def message(self, task_id, text):
+        if not text.strip():
+            raise WebError("EMPTY_MESSAGE", "Enter a message")
         async with self.locks.setdefault(task_id, asyncio.Lock()):
             project = self.project(task_id)
             if (
@@ -135,7 +136,7 @@ class Tasks:
                     "TASK_BUSY", "Wait for this task's current execution to finish", 409
                 )
             captured = await self.bridge.capture(project["session_id"], text)
-            spec = TaskSpecStore().load(self.artifacts.state(task_id))
+            TaskSpecStore().load(self.artifacts.state(task_id))
             records = message_activity((captured or {}).get("info", {}))
             if records:
                 self.repository.reconcile_activity(task_id, records)
@@ -143,10 +144,10 @@ class Tasks:
                 self.repository.activity(
                     task_id,
                     "user-message",
-                    event_key=f"user-message:{spec['messages'][-1]['message_id']}",
+                    event_key=f"user-message:{TaskSpecStore().conversation(self.artifacts.state(task_id))['messages'][-1]['message_id']}",
                 )
             self.events.publish(task_id, "conversation_updated", invalidated=False)
-            await self.bridge.continue_task(task_id, project["session_id"])
+            await self.bridge.continue_task(task_id, project["session_id"], message_turn=True)
 
     async def continue_task(self, task_id, *, review_only=False):
         async with self.locks.setdefault(task_id, asyncio.Lock()):
@@ -345,6 +346,11 @@ class Tasks:
                 stages["simulation"]["status"] = "running"
             if "experiment_finalize" in tool:
                 stages["delivery"]["status"] = "running"
+        if self.bridge.statuses.get(task_id) == "running":
+            for stage in getattr(self.bridge, "active_stages", {}).get(task_id, {}).values():
+                key = {"core_selection": "dsp_core", "experiment_design": "experiment"}.get(stage, stage)
+                if key in stages:
+                    stages[key]["status"] = "running"
         statuses = {stage["status"] for stage in stages.values()}
         agent_status = self.bridge.statuses.get(task_id, "idle")
         status = (
@@ -356,7 +362,6 @@ class Tasks:
             or "blocked" in statuses
             or self.bridge.errors.get(task_id)
             or (analysis and analysis["document"]["route"] == "blocked")
-            or (not ir and spec and self.bridge.statuses.get(task_id) == "idle")
             else "running"
             if agent_status in {"running", "stopping"}
             or task_id in self.runtime_running

@@ -388,7 +388,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         return;
       const stage = await plannerStage(state);
       output.system.push(
-        `Verified artifact_task_id=${state.taskID}. Use this task ID for workflow and context tools. Load skill gnu-radio-workflow before organizing this task. Host status is advisory: ${stage.instruction}`,
+        `Verified artifact_task_id=${state.taskID}. Use this task ID for workflow and context tools. Respond to the user's current intent; ordinary conversation does not require a flowgraph or workflow execution. Load skill gnu-radio-workflow when organizing design, review or recovery. Host status is advisory: ${stage.instruction}`,
       );
     },
     "chat.message": async (input, output) => {

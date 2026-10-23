@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 
 import httpx
 
@@ -34,6 +35,7 @@ class OpenCode:
         self.statuses = {}
         self.errors = {}
         self.active_tools = {}
+        self.active_stages = {}
         self.refresh = None
         self._parents = {}
         self.stopped = set()
@@ -61,9 +63,14 @@ class OpenCode:
                 reason=str(error),
             ) from error
 
-    async def create(self, title):
-        self.require_configuration()
-        return await self.request("POST", "/session", json={"title": title})
+    async def create(self, title=None):
+        # Omit title to keep OpenCode's native automatic summarization enabled.
+        return await self.request("POST", "/session", json={"title": title} if title else {})
+
+    def sync_title(self, task_id, session):
+        title = session.get("title", "")
+        if isinstance(title, str) and not re.fullmatch(r"(?:New|Child) session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", title):
+            self.repository.sync_title(task_id, title)
 
     def require_configuration(self):
         path = self.settings.root / "opencode.json"
@@ -131,6 +138,7 @@ class OpenCode:
                     self.stopped.add(task_id)
                     self.errors.pop(task_id, None)
                     self.active_tools.pop(task_id, None)
+                    self.active_stages.pop(task_id, None)
                     self.statuses[task_id] = "stopped"
                     self.events.publish(task_id, "agent_stopped")
                     return {"stopped": True, "session_id": session_id}
@@ -168,11 +176,11 @@ class OpenCode:
             },
         )
 
-    async def continue_task(self, task_id, session_id, *, review_only=False):
+    async def continue_task(self, task_id, session_id, *, review_only=False, message_turn=False):
         async with self.configuration_lock:
-            await self._continue_task(task_id, session_id, review_only=review_only)
+            await self._continue_task(task_id, session_id, review_only=review_only, message_turn=message_turn)
 
-    async def _continue_task(self, task_id, session_id, *, review_only=False):
+    async def _continue_task(self, task_id, session_id, *, review_only=False, message_turn=False):
         model = self.require_configuration()
         if await self.busy(task_id, session_id):
             raise WebError(
@@ -196,22 +204,29 @@ class OpenCode:
             "blocked result. Do not delegate to simulation-analyst or start DSP core "
             "selection, experiment design, compilation, simulation or delivery in this turn."
             if review_only
-            else "Continue through the remaining required independent reviews, DSP core "
-            "experiment, compilation, simulation and delivery, reusing valid persisted evidence."
+            else "Respond to the latest user request in the conversation. Questions and explanations "
+            "can be answered directly; do not start or continue a design workflow unless requested. "
+            "For requested design work, use the project workflow skill, current trusted requirements "
+            "and valid persisted evidence. Default reviews cover the original design and full experiment."
         )
+        if not review_only and not message_turn:
+            scope += (
+                " The user explicitly requested continuing the existing work. Resume that work "
+                "from current evidence; for a blocked task check recovery conditions first. "
+                "If no design was requested, continue the conversation without inventing a design goal."
+            )
         intent = (
             "Review the current GNU Radio design"
             if review_only
-            else "Start planning"
-            if stage["active_ir"] is None
-            else "Continue the existing GNU Radio workflow"
+            else "Handle the current conversation"
         )
         text = (
             f"{intent} "
             f"for task {task_id}. Read the persisted trusted TaskSpec at {state}. "
             f"{stage['instruction']} "
             f"Scope of this requested turn: {scope} "
-            "Deliver formal persisted artifacts, not just prose. Stop at a missing prerequisite or rejected gate."
+            "Formal design and execution actions require persisted artifacts and backend gates. "
+            "A missing flowgraph alone does not block an ordinary conversation."
         )
         self.statuses[task_id] = "running"
         self.stopped.discard(task_id)
@@ -400,6 +415,12 @@ class OpenCode:
                     self._activity_sync = asyncio.create_task(self.reconcile_messages())
                 for project in self.repository.list():
                     task_id = project["task_id"]
+                    if self.repository.automatic_title(task_id):
+                        try:
+                            session_info = await self.request("GET", f"/session/{project['session_id']}")
+                            self.sync_title(task_id, session_info)
+                        except WebError:
+                            pass  # One missing host session must not stop other conversations.
                     running = await self.running_sessions(
                         task_id, project["session_id"], statuses
                     )
@@ -429,6 +450,7 @@ class OpenCode:
                             properties.get("sessionID")
                             or part.get("sessionID")
                             or info.get("sessionID")
+                            or (info.get("id") if event.get("type") == "session.updated" else None)
                         )
                         if not session:
                             continue
@@ -436,6 +458,10 @@ class OpenCode:
                         if not task_id:
                             continue
                         kind = event.get("type", "")
+                        if kind == "session.updated" and session == self.repository.get(task_id)["session_id"]:
+                            self.sync_title(task_id, info)
+                            if self.refresh:
+                                await self.refresh(task_id)
                         if kind in {
                             "message.updated",
                             "session.status",
@@ -489,6 +515,16 @@ class OpenCode:
                             tool = part.get("tool", "")
                             status = part.get("state", {}).get("status")
                             active = self.active_tools.setdefault(task_id, {})
+                            stages = self.active_stages.setdefault(task_id, {})
+                            if tool == "task" and status == "running":
+                                try:
+                                    assignment = json.loads(part.get("state", {}).get("input", {}).get("prompt", ""))
+                                    if isinstance(assignment, dict):
+                                        stages[part["id"]] = assignment.get("stage")
+                                except (ValueError, TypeError):
+                                    pass
+                            elif status != "running":
+                                stages.pop(part.get("id"), None)
                             if status == "running":
                                 active[part["id"]] = tool
                             else:

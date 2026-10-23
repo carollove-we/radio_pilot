@@ -17,11 +17,13 @@ export function Chat({
   busy,
   agentStatus = busy ? "running" : "idle",
   onError,
+  title = "OpenCode Agent",
 }: {
   id: string;
   busy: boolean;
   agentStatus?: string;
   onError: (error: Error) => void;
+  title?: string;
 }) {
   const [text, setText] = useState("");
   const client = useQueryClient();
@@ -94,8 +96,8 @@ export function Chat({
     <div className="chat">
       <div className="chat-heading">
         <div>
-          <h3>OpenCode Agent</h3>
-          <small>Planner · Reviewer · Analyst</small>
+          <h3>{title}</h3>
+          <small>Questions, explanations and flowgraph design</small>
         </div>
         <button
           type="button"
@@ -122,6 +124,16 @@ export function Chat({
         <p className="error">子 Agent 动态：{agents.error.message}</p>
       )}
       <div className="messages">
+        {messages.data?.length === 0 && (
+          <div className="conversation-welcome">
+            <span className="big-icon">∿</span>
+            <h2>What can I help you explore?</h2>
+            <p>
+              Ask a GNU Radio question, discuss a signal, or request a flowgraph
+              when you are ready.
+            </p>
+          </div>
+        )}
         {messages.data?.map((m) => (
           <article className={"message " + m.info.role} key={m.info.id}>
             {m.parts.some((p) => p.type === "text" && !p.synthetic) && (
@@ -165,12 +177,13 @@ export function Chat({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          send.mutate();
+          if (text.trim() && !busy && !stopping && !send.isPending)
+            send.mutate();
         }}
       >
         <textarea
           aria-label="Agent message"
-          placeholder="Describe a change or answer the Planner…"
+          placeholder="Ask a question or describe what you would like to do…"
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
@@ -182,8 +195,8 @@ export function Chat({
         </button>
       </form>
       <small className="muted">
-        User messages and follow-up answers are recorded in the trusted
-        TaskSpec. Planner inferences retain their own source.
+        Conversation history is saved. Requirements change only through an
+        explicit workflow update.
       </small>
     </div>
   );

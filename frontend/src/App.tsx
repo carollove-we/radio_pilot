@@ -44,12 +44,23 @@ function ErrorBox({
     </div>
   );
 }
+function useNewConversation(onError: (error: Error) => void) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { prompt?: string; template?: string }) =>
+      api<{ task_id: string }>("/projects", "POST", body),
+    onSuccess: (d) => {
+      useWorkspace.getState().setTab("Agent");
+      void client.invalidateQueries({ queryKey: ["projects"] });
+      location.hash = d.task_id;
+    },
+    onError,
+  });
+}
 function Dashboard() {
   const client = useQueryClient(),
     [filter, setFilter] = useState("recent"),
     [search, setSearch] = useState(""),
-    [creating, setCreating] = useState(false),
-    [title, setTitle] = useState(""),
     [prompt, setPrompt] = useState(""),
     [template, setTemplate] = useState("blank"),
     [error, setError] = useState<Error | null>(null);
@@ -64,18 +75,7 @@ function Dashboard() {
         "/templates",
       ),
   });
-  const create = useMutation({
-    mutationFn: () =>
-      api<{ task_id: string }>("/projects", "POST", {
-        title,
-        prompt,
-        template,
-      }),
-    onSuccess: (d) => {
-      location.hash = d.task_id;
-    },
-    onError: setError,
-  });
+  const create = useNewConversation(setError);
   const archive = useMutation({
     mutationFn: (p: Project) =>
       api("/projects/" + p.task_id, "PATCH", { archived: !p.archived }),
@@ -108,30 +108,58 @@ function Dashboard() {
         <div className="dashboard-heading">
           <div>
             <small className="eyebrow">YOUR WORKSPACE</small>
-            <h1>Ideas into flowgraphs.</h1>
-            <p>Design, review and validate your next signal path.</p>
+            <h1>What would you like to explore?</h1>
+            <p>
+              Ask about GNU Radio, explore an idea, or design a signal path.
+            </p>
           </div>
           <button
             className="primary"
-            onClick={() => {
-              setCreating(true);
-              setTitle("Untitled flowgraph");
-              setPrompt("");
-              setTemplate("blank");
-            }}
+            disabled={create.isPending}
+            onClick={() => create.mutate({})}
           >
-            ＋ New Flowgraph
+            ＋ New conversation
           </button>
         </div>
-        <h3>Start with a template</h3>
+        <form
+          className="start-conversation"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (prompt.trim() && !create.isPending)
+              create.mutate({ prompt, template });
+          }}
+        >
+          <textarea
+            aria-label="First message"
+            placeholder="Ask anything about GNU Radio…"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            rows={3}
+          />
+          <div>
+            <small>
+              You can start with a question. No name or design brief needed.
+            </small>
+            <button
+              className="primary"
+              disabled={!prompt.trim() || create.isPending}
+            >
+              Send
+            </button>
+          </div>
+        </form>
+        <h3>Or explore an example</h3>
         <div className="templates">
           {templates.data?.map((t, index) => (
             <button
               className="template"
               key={t.id}
+              disabled={create.isPending}
               onClick={() => {
-                setCreating(true);
-                setTitle(t.id === "blank" ? "Untitled flowgraph" : t.title);
+                if (t.id === "blank") {
+                  create.mutate({});
+                  return;
+                }
                 setPrompt(t.prompt);
                 setTemplate(t.id);
               }}
@@ -169,7 +197,8 @@ function Dashboard() {
             ))}
           </div>
           <input
-            placeholder="Search flowgraphs…"
+            aria-label="Search conversations"
+            placeholder="Search conversations…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -182,7 +211,7 @@ function Dashboard() {
           <table>
             <thead>
               <tr>
-                <th>Name</th>
+                <th>Conversation</th>
                 <th>Status</th>
                 <th>Last modified</th>
                 <th>Simulation</th>
@@ -226,52 +255,12 @@ function Dashboard() {
           {!visible.length && (
             <div className="empty">
               <span className="big-icon">∿</span>
-              <h3>Your next signal path starts here</h3>
-              <p>Create a flowgraph or open a recent task.</p>
+              <h3>Start a conversation</h3>
+              <p>Ask a question or open a recent conversation.</p>
             </div>
           )}
         </div>
       </main>
-      {creating && (
-        <div className="modal-backdrop">
-          <section className="modal">
-            <button className="close" onClick={() => setCreating(false)}>
-              ×
-            </button>
-            <small className="eyebrow">NEW FLOWGRAPH</small>
-            <h2>What would you like to build?</h2>
-            <label>
-              Name
-              <input
-                aria-label="Flowgraph name"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </label>
-            <label>
-              Signal processing requirement
-              <textarea
-                aria-label="Requirement"
-                rows={7}
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Describe inputs, DSP operations, sample rates and expected outputs…"
-              />
-            </label>
-            <p className="muted">
-              Templates enter the same Planner and independent review workflow.
-            </p>
-            <ErrorBox error={error} onClose={() => setError(null)} />
-            <button
-              className="primary"
-              disabled={create.isPending || !title.trim() || !prompt.trim()}
-              onClick={() => create.mutate()}
-            >
-              {create.isPending ? "Creating session…" : "Create with OpenCode"}
-            </button>
-          </section>
-        </div>
-      )}
     </div>
   );
 }
@@ -281,6 +270,7 @@ function Workspace({ id }: { id: string }) {
     [events, setEvents] = useState<Record<string, unknown>[]>([]),
     [side, setSide] = useState<"properties" | "agent">("properties"),
     [restored, setRestored] = useState(false);
+  const create = useNewConversation(setError);
   const selected = useWorkspace((s) => s.selected),
     tab = useWorkspace((s) => s.tab),
     setTab = useWorkspace((s) => s.setTab);
@@ -288,8 +278,16 @@ function Workspace({ id }: { id: string }) {
     queryKey: ["task", id],
     queryFn: () => api<State>(taskPath(id)),
   });
+  useEffect(() => {
+    if (state.data?.project.title)
+      document.title = state.data.project.title + " · GNU Radio";
+    return () => {
+      document.title = "GNU Radio · Open Agent";
+    };
+  }, [state.data?.project.title]);
   const registry = useQuery({
     queryKey: ["registry"],
+    enabled: Boolean(state.data?.ir) || Boolean(state.data && tab !== "Agent"),
     queryFn: () => api<{ blocks: Block[]; total: number }>("/registry"),
   });
   const onEvent = useCallback((event: Record<string, unknown>) => {
@@ -336,7 +334,13 @@ function Workspace({ id }: { id: string }) {
     if (!state.data || restored) return;
     const workspace = state.data.layout?.workspace ?? {};
     setTab(
-      tabs.includes(workspace.tab as Tab) ? (workspace.tab as Tab) : "Graph",
+      tabs.includes(workspace.tab as Tab) &&
+        (state.data.ir ||
+          ["Agent", "Logs", "Artifacts"].includes(workspace.tab as string))
+        ? (workspace.tab as Tab)
+        : state.data.ir
+          ? "Graph"
+          : "Agent",
     );
     useWorkspace
       .getState()
@@ -373,23 +377,30 @@ function Workspace({ id }: { id: string }) {
     blocks = registry.data?.blocks ?? [],
     busy = executionRunning(data);
   return (
-    <div className="workspace">
+    <div
+      className={"workspace" + (tab === "Agent" ? " conversation-view" : "")}
+    >
       <Workflow state={data} />
       <GateNotice state={data} />
       <ErrorBox error={error ?? state.error} onClose={() => setError(null)} />
       <nav className="tabs" aria-label="Workspace views">
         <a className="projects-link" href="#">
-          ← Projects
+          ← Conversations
         </a>
-        {tabs.map((t) => (
-          <button
-            className={t === tab ? "active" : ""}
-            key={t}
-            onClick={() => setTab(t)}
-          >
-            {t}
-          </button>
-        ))}
+        <button disabled={create.isPending} onClick={() => create.mutate({})}>
+          ＋ New conversation
+        </button>
+        {tabs
+          .filter((t) => ir || ["Agent", "Logs", "Artifacts"].includes(t))
+          .map((t) => (
+            <button
+              className={t === tab ? "active" : ""}
+              key={t}
+              onClick={() => setTab(t)}
+            >
+              {t}
+            </button>
+          ))}
         <ApiSettings />
       </nav>
       <div className="workspace-body">
@@ -417,11 +428,11 @@ function Workspace({ id }: { id: string }) {
                 <h2>
                   {data.status === "blocked"
                     ? "Design blocked"
-                    : "Planner is designing your flowgraph"}
+                    : "No flowgraph yet"}
                 </h2>
                 <p>
-                  Watch the Agent tab for progress, questions and persistent
-                  artifacts.
+                  Continue the conversation in Agent. A flowgraph appears here
+                  when you request a design.
                 </p>
                 <button onClick={() => setTab("Agent")}>Open Agent</button>
               </div>
@@ -429,6 +440,7 @@ function Workspace({ id }: { id: string }) {
           ) : tab === "Agent" ? (
             <Chat
               id={id}
+              title={data.project.title}
               busy={busy}
               agentStatus={data.agent_status}
               onError={setError}
@@ -474,6 +486,7 @@ function Workspace({ id }: { id: string }) {
           {side === "agent" ? (
             <Chat
               id={id}
+              title={data.project.title}
               busy={busy}
               agentStatus={data.agent_status}
               onError={setError}
@@ -524,10 +537,12 @@ function Workspace({ id }: { id: string }) {
         <span className="workspace-name" title={data.project.title}>
           {data.project.title}
         </span>
-        <span>
-          IR {data.active_ir?.epoch ?? "—"} ·{" "}
-          {data.active_ir?.flowgraph_ir_id ?? "Awaiting Planner"}
-        </span>
+        {data.active_ir && (
+          <span>
+            IR {data.active_ir?.epoch ?? "—"} ·{" "}
+            {data.active_ir?.flowgraph_ir_id ?? "No flowgraph"}
+          </span>
+        )}
         <Badge status={busy ? "running" : data.status} />
       </footer>
     </div>

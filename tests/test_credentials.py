@@ -240,7 +240,7 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
             "PUT", "/auth/old", json={"type": "api", "key": "inline-secret"}
         )
 
-    async def test_missing_model_prevents_creation_and_continuation_without_erasing_history(
+    async def test_missing_model_allows_empty_session_but_prevents_agent_execution(
         self,
     ):
         from gnu_radio_web.events import Events
@@ -250,8 +250,12 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         await self.credentials.clear()
         bridge = OpenCode(Settings(self.root), Events(), None)
         try:
+            from unittest.mock import AsyncMock, patch
+            with patch.object(bridge, "request", new=AsyncMock(return_value={"id": "blank"})) as request:
+                self.assertEqual({"id": "blank"}, await bridge.create())
+                request.assert_awaited_once_with("POST", "/session", json={})
             with self.assertRaises(WebError) as caught:
-                await bridge.create("New task")
+                await bridge.capture("blank", "A first question")
             self.assertEqual("API_CONFIGURATION_MISSING", caught.exception.code)
             with self.assertRaises(WebError):
                 await bridge.continue_task("task-old", "existing-session")

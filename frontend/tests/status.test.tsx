@@ -48,4 +48,48 @@ describe("trust status presentation", () => {
     );
     expect(screen.queryByText("passed")).toBeNull();
   });
+  it("shows exactly two default reviews and preserves optional historical core review", () => {
+    render(
+      <Workflow
+        state={{
+          ...state,
+          ir: {} as State["ir"],
+          stages: {
+            original_ir: { status: "passed", artifact_id: "ir" },
+            original_review: {
+              status: "approved",
+              artifact_id: "original-review",
+            },
+            dsp_core: { status: "passed", artifact_id: "core" },
+            core_review: { status: "optional", artifact_id: null },
+            experiment: { status: "passed", artifact_id: "experiment" },
+            experiment_review: {
+              status: "running",
+              artifact_id: "experiment-review",
+            },
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("1 · Original review")).toBeTruthy();
+    expect(screen.getByText("2 · Full experiment review")).toBeTruthy();
+    expect(screen.queryByText("Additional core review")).toBeNull();
+    expect(screen.getByText("Core & experiment design")).toBeTruthy();
+    cleanup();
+    render(
+      <Workflow
+        state={{
+          ...state,
+          stages: {
+            core_review: {
+              status: "approved",
+              artifact_id: "legacy-core-review",
+            },
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("Additional core review")).toBeTruthy();
+    expect(screen.getByText("legacy-core-review")).toBeTruthy();
+  });
 });

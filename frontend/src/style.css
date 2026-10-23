@@ -410,6 +410,58 @@ td small {
   flex-direction: column;
   background: white;
 }
+.start-conversation {
+  max-width: 820px;
+  margin: 0 0 36px;
+  padding: 16px;
+  border: 1px solid #dce5e2;
+  border-radius: 16px;
+  background: white;
+  box-shadow: 0 8px 30px #264f3507;
+}
+.start-conversation textarea {
+  border: 0;
+  min-height: 80px;
+}
+.start-conversation > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+}
+.start-conversation small {
+  color: #647c76;
+}
+.conversation-view .workspace-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+.conversation-view .workspace-body > aside {
+  display: none;
+}
+.conversation-view .main-panel {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+}
+.conversation-welcome {
+  text-align: center;
+  margin: 8vh auto 30px;
+  max-width: 500px;
+  color: #647c76;
+}
+.conversation-welcome h2 {
+  color: #263b3b;
+  margin-top: 20px;
+}
+.additional-review {
+  font-size: 10px;
+  white-space: nowrap;
+}
+.additional-review small {
+  display: block;
+  margin-top: 8px;
+}
 .workflow {
   display: flex;
   align-items: center;

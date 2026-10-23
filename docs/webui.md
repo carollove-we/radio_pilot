@@ -2,6 +2,8 @@
 
 Agent 页面在 Planner 每次委派的位置展示可展开的子 Agent 动态，包含公开消息、工具执行和错误；运行时顶部跟随显示当前角色和动作。工具契约与阶段交接的实现、Audio Sink 预检范围，以及动态端口和函数嵌入的后续方案见 [本轮改进说明](2026-10-15-contracts-handoffs-progress.md)。
 
+首页和工作区的 `New conversation` 直接打开空对话，不要求名称或设计说明。首页也可以直接发送普通问题；示例只预填可编辑的消息。没有流图时默认显示 Agent 聊天、Logs 和 Artifacts；产生原图后再显示设计工具和流程进度。标题由 OpenCode 根据首条真实用户消息自动总结，同步到列表、会话和浏览器标签；手动命名的旧任务不会被覆盖。详见 [对话入口与两次审核 UI](2026-10-24-conversation-ui.md)。
+
 ## 启动与 uv 环境
 
 Python 依赖以 `pyproject.toml` 和 `uv.lock` 为准；项目使用 uv 管理的 `.venv`。
@@ -189,6 +191,7 @@ experiment、experiment review、analysis 指针。历史报告和交付保留�
 - `projects(task_id PK, session_id, title, archived, updated_at)`：真实 OpenCode 主会话映射。
 - `flowgraph_layout(task_id, ir_id, block_id, x, y)`：三个 ID 构成主键。
 - `workspace_state(task_id PK, value JSON)`：视口 / 显示状态。
+- `automatic_titles(task_id PK)`：由 OpenCode 自动生成标题的新对话；手动改名后退出自动同步，旧任务默认保留原名。
 - `run_history(id PK, task_id, action, status, detail JSON, created_at)`：Web 执行索引。
 - `deleted_projects(task_id PK)`：元数据删除标记，避免自动发现重新导入。
 
@@ -197,13 +200,15 @@ IR 版本推进时按节点 ID 复制旧位置到新 IR 的布局键。
 
 ## OpenCode 与事件
 
-新需求：创建主 session → `/session/:id/message` 的 `noReply=true` → 原有
+空对话只创建主 session 和项目元数据，不写用户消息、不建 TaskSpec、不运行模型。
+首条用户消息：`/session/:id/message` 的 `noReply=true` → 原有
 trusted-task-spec 插件持久化用户消息 → 校验 TaskSpec 存在 → `prompt_async` 启动
 顶层 Planner。继续执行使用 `synthetic=true` 的控制消息，它不会混入真实用户消息。
 追问通过原有 question reply 接口回答，插件保留消息、问答及 `event_order` 的来源。
 
-启动提示根据正式 active IR 分支：尚未记录 IR 时启动规划，即使用户点击 Continue
-也不会提示恢复审查、实验或编译。有 IR 时引用精确 ID / epoch，继续当前设计。
+启动提示按最新用户意图处理，有无 IR 都不强制设计、实验或交付。普通问题直接回答；
+用户请求设计、继续或恢复时，再参考当前产物和 skill 组织工作。有 IR 时引用精确 ID / epoch，
+没有 IR 本身不构成阻塞。显式原图 Review 仍要求已有 IR，并限制为原图审核。
 可信插件在每轮模型请求前通过 `gnu_radio_review.planner_stage` 读取任务阶段并注入
 系统提示；这是主机内部状态读取，不是 Agent 工具调用，不会制造聊天工具记录。
 系统提示始终携带已验证的 artifact_task_id，规划阶段没有 IR 时也可直接查询状态。

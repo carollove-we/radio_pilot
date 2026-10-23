@@ -69,6 +69,7 @@ export function useEvents(
         if (
           [
             "connected",
+            "project_updated",
             "ir_updated",
             "task_spec_updated",
             "agent_started",

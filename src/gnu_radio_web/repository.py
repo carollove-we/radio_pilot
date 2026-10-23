@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS project_activity (
  task_id TEXT NOT NULL, event_key TEXT NOT NULL, occurred_at TEXT NOT NULL,
  PRIMARY KEY(task_id, event_key));
 CREATE TABLE IF NOT EXISTS activity_baselines (task_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS automatic_titles (task_id TEXT PRIMARY KEY);
 """
 
 
@@ -59,7 +60,7 @@ class Repository:
         finally:
             db.close()
 
-    def register(self, task_id, session_id, title, *, historical=False):
+    def register(self, task_id, session_id, title, *, historical=False, auto_title=False):
         with self.connect() as db:
             inserted = db.execute(
                 "INSERT OR IGNORE INTO projects VALUES(?,?,?,0,?)",
@@ -67,6 +68,25 @@ class Repository:
             ).rowcount
             if inserted and not historical:
                 self._record(db, task_id, [("project-created", now())])
+            if inserted and auto_title:
+                db.execute("INSERT OR IGNORE INTO automatic_titles VALUES(?)", (task_id,))
+
+    def sync_title(self, task_id, title):
+        """Mirror native OpenCode titles only for conversations using auto titles."""
+        if not isinstance(title, str) or not title.strip():
+            return
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE projects SET title=? WHERE task_id=? AND title<>? "
+                "AND EXISTS(SELECT 1 FROM automatic_titles WHERE task_id=?)",
+                (title.strip(), task_id, title.strip(), task_id),
+            ).rowcount
+        if changed and self.on_activity:
+            self.on_activity(task_id, self.get(task_id))
+
+    def automatic_title(self, task_id):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM automatic_titles WHERE task_id=?", (task_id,)).fetchone() is not None
 
     @staticmethod
     def _record(db, task_id, records):
@@ -131,6 +151,8 @@ class Repository:
 
     def update(self, task_id, **fields):
         with self.connect() as db:
+            if fields.get("title") is not None:
+                db.execute("DELETE FROM automatic_titles WHERE task_id=?", (task_id,))
             row = db.execute(
                 "SELECT * FROM projects WHERE task_id=?", (task_id,)
             ).fetchone()
@@ -171,6 +193,7 @@ class Repository:
                 "run_history",
                 "project_activity",
                 "activity_baselines",
+                "automatic_titles",
             ):
                 db.execute(f"DELETE FROM {table} WHERE task_id=?", (task_id,))
 

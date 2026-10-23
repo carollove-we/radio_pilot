@@ -196,12 +196,15 @@ export function Simulation({ state }: { state: State }) {
           <pre>{JSON.stringify(experiment?.artifact ?? {}, null, 2)}</pre>
         </section>
         <section>
-          <h4>Approved core</h4>
+          <h4>Core and experiment approval</h4>
           <pre>
             {JSON.stringify(
               {
                 core_id: state.stages.dsp_core?.artifact_id,
-                review: state.stages.core_review,
+                experiment_review: state.stages.experiment_review,
+                ...(state.stages.core_review?.artifact_id
+                  ? { additional_core_review: state.stages.core_review }
+                  : {}),
               },
               null,
               2,

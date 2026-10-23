@@ -48,9 +48,11 @@ class FakeOpenCode:
         self.refresh = None
         self.messages_by_session = {}
         self.continuations = []
+        self.created = 0
 
     async def create(self, title):
-        return {"id": "ses-web-test"}
+        self.created += 1
+        return {"id": f"ses-web-test-{self.created}"}
 
     async def busy(self, task, session):
         return self.statuses.get(task) == "running"
@@ -65,7 +67,7 @@ class FakeOpenCode:
         with task_state_lock(state):
             TaskSpecStore().record(state, session, messages)
 
-    async def continue_task(self, task, session, *, review_only=False):
+    async def continue_task(self, task, session, *, review_only=False, message_turn=False):
         if await self.busy(task, session):
             raise WebError("AGENT_BUSY", "Agent is running", 409)
         self.continuations.append((task, review_only))
@@ -143,6 +145,60 @@ class WebApiTests(unittest.TestCase):
                 before, client.get("/api/projects").json()[0]["updated_at"]
             )
 
+    def test_empty_conversation_has_no_requirements_or_agent_turn(self):
+        bridge = self.app.state.tasks.bridge
+        before = len(bridge.continuations)
+        response = self.client.post("/api/projects", json={})
+        self.assertEqual(201, response.status_code, response.text)
+        task = response.json()["task_id"]
+        state = self.client.get("/api/tasks/" + task).json()
+        self.assertEqual("New conversation", state["project"]["title"])
+        self.assertIsNone(state["ir"])
+        self.assertIsNone(state["task_spec"])
+        self.assertEqual("pending", state["status"])
+        self.assertEqual(before, len(bridge.continuations))
+        self.assertFalse((self.settings.runs / task / "conversation.json").exists())
+
+    def test_first_question_can_remain_a_conversation_without_an_ir(self):
+        from unittest.mock import AsyncMock
+        task = self.client.post("/api/projects", json={}).json()["task_id"]
+        bridge = self.app.state.tasks.bridge
+        with patch.object(bridge, "continue_task", new=AsyncMock()) as turn:
+            response = self.client.post("/api/tasks/" + task + "/messages", json={"text": "What is a sample rate?"})
+        self.assertEqual(202, response.status_code, response.text)
+        turn.assert_awaited_once()
+        state = self.client.get("/api/tasks/" + task).json()
+        self.assertEqual("pending", state["status"])
+        self.assertIsNone(state["ir"])
+        self.assertIsNone(state["agent_error"])
+        self.assertEqual("What is a sample rate?", state["task_spec"]["messages"][0]["text"])
+        self.assertEqual(422, self.client.post("/api/tasks/" + task + "/messages", json={"text": "  "}).status_code)
+
+    def test_native_title_sync_preserves_manual_titles_and_activity_time(self):
+        task = self.client.post("/api/projects", json={}).json()["task_id"]
+        repo = self.app.state.tasks.repository
+        bridge = OpenCode(self.settings, Events(), repo)
+        self.addCleanup(lambda: asyncio.run(bridge.close()))
+        timestamp = repo.get(task)["updated_at"]
+        bridge.sync_title(task, {"title": "New session - 2026-10-23T12:00:00.000Z"})
+        self.assertEqual("New conversation", repo.get(task)["title"])
+        bridge.sync_title(task, {"title": "Understanding sample rates"})
+        self.assertEqual("Understanding sample rates", self.client.get("/api/tasks/" + task).json()["project"]["title"])
+        self.assertEqual(timestamp, repo.get(task)["updated_at"])
+        self.client.patch("/api/projects/" + task, json={"title": "My notes"})
+        bridge.sync_title(task, {"title": "Another generated title"})
+        self.assertEqual("My notes", repo.get(task)["title"])
+        bridge.sync_title(self.task, {"title": "Do not replace explicit titles"})
+        self.assertEqual("Web task", repo.get(self.task)["title"])
+
+    def test_two_review_progress_and_optional_history(self):
+        bridge = self.app.state.tasks.bridge
+        bridge.statuses[self.task] = "running"
+        bridge.active_stages = {self.task: {"delegation": "experiment_review"}}
+        state = self.client.get(self.url).json()
+        self.assertEqual("running", state["stages"]["experiment_review"]["status"])
+        self.assertEqual("optional", state["stages"]["core_review"]["status"])
+
     def test_only_changed_metadata_and_accepted_messages_advance_timestamp(self):
         repository = self.app.state.tasks.repository
         before = repository.get(self.task)["updated_at"]
@@ -161,6 +217,12 @@ class WebApiTests(unittest.TestCase):
         self.assertGreater(
             repository.get(self.task)["updated_at"], renamed.json()["updated_at"]
         )
+        first_message_time = repository.get(self.task)["updated_at"]
+        spec = (self.state / "task-spec.json").read_bytes()
+        response = self.client.post(self.url + "/messages", json={"text": "Explain only"})
+        self.assertEqual(202, response.status_code)
+        self.assertGreater(repository.get(self.task)["updated_at"], first_message_time)
+        self.assertEqual(spec, (self.state / "task-spec.json").read_bytes())
 
     def operation(self, ops, base=None):
         return self.client.post(
@@ -614,6 +676,45 @@ class WebApiTests(unittest.TestCase):
 
 
 class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_title_event_and_review_delegation_refresh_the_workspace(self):
+        from gnu_radio_web.repository import Repository
+        with tempfile.TemporaryDirectory() as root:
+            settings = Settings(Path(root))
+            repository = Repository(settings.database)
+            task = TaskSpecStore.task_id_for_session("ses-title")
+            repository.register(task, "ses-title", "New conversation", auto_title=True)
+            events = [
+                {"type": "session.updated", "properties": {"info": {"id": "ses-title", "title": "Sample rate basics"}}},
+                {"type": "message.part.updated", "properties": {"part": {"id": "delegation", "sessionID": "ses-title", "type": "tool", "tool": "task", "state": {"status": "running", "input": {"prompt": json.dumps({"stage": "experiment_review"})}}}}},
+            ]
+
+            def respond(request):
+                if request.url.path == "/event":
+                    return httpx.Response(200, text="".join("data: " + json.dumps(event) + "\n\n" for event in events))
+                if request.url.path == "/session/ses-title":
+                    return httpx.Response(200, json={"title": "New session - 2026-10-23T12:00:00.000Z"})
+                return httpx.Response(200, json={} if request.url.path == "/session/status" else [])
+
+            bridge = OpenCode(settings, Events(), repository)
+            await bridge.client.aclose()
+            bridge.client = httpx.AsyncClient(base_url="http://opencode.test", transport=httpx.MockTransport(respond))
+            observed = asyncio.Event()
+
+            async def refresh(_):
+                if bridge.active_stages.get(task, {}).get("delegation") == "experiment_review":
+                    observed.set()
+                await asyncio.sleep(0)
+
+            bridge.refresh = refresh
+            monitor = asyncio.create_task(bridge.monitor())
+            try:
+                await asyncio.wait_for(observed.wait(), 2)
+                self.assertEqual("Sample rate basics", repository.get(task)["title"])
+            finally:
+                monitor.cancel()
+                await asyncio.gather(monitor, return_exceptions=True)
+                await bridge.close()
+
     async def test_stop_aborts_only_this_session_tree_and_can_resume_the_root(self):
         active = {
             session: {"type": "busy"}
@@ -701,8 +802,11 @@ class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await bridge.close()
 
-    async def test_initial_and_no_ir_continue_prompt_stays_in_planning(self):
+    async def test_initial_and_no_ir_prompt_follows_user_intent(self):
         await self.check_stage_prompt(record_ir=False)
+
+    async def test_message_turn_does_not_request_workflow_continuation(self):
+        await self.check_stage_prompt(record_ir=False, message_turn=True)
 
     async def test_recorded_ir_continue_prompt_preserves_design_and_review_order(self):
         await self.check_stage_prompt(record_ir=True)
@@ -713,7 +817,7 @@ class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_review_without_ir_never_starts_agent(self):
         await self.check_stage_prompt(record_ir=False, review_only=True)
 
-    async def check_stage_prompt(self, record_ir, review_only=False):
+    async def check_stage_prompt(self, record_ir, review_only=False, message_turn=False):
         calls = []
 
         def respond(request):
@@ -746,7 +850,7 @@ class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual("IR_MISSING", error.exception.code)
                     self.assertEqual(["/session/status"], [r.url.path for r in calls])
                     return
-                await bridge.continue_task(task, "ses-test", review_only=review_only)
+                await bridge.continue_task(task, "ses-test", review_only=review_only, message_turn=message_turn)
                 self.assertEqual(
                     ["/session/status", "/session/ses-test/prompt_async"],
                     [r.url.path for r in calls],
@@ -754,6 +858,8 @@ class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
                 payload = json.loads(calls[-1].content)
                 self.assertTrue(payload["parts"][0]["synthetic"])
                 text = payload["parts"][0]["text"]
+                if not review_only:
+                    self.assertEqual(not message_turn, "explicitly requested continuing" in text)
                 if record_ir:
                     self.assertIn(artifact["artifact"]["ir_id"], text)
                     self.assertIn("do not regenerate", text)
@@ -763,9 +869,12 @@ class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIn("Stop after the original review", text)
                         self.assertIn("Do not delegate to simulation-analyst", text)
                     else:
-                        self.assertIn("Continue through the remaining", text)
+                        self.assertIn("Respond to the latest user request", text)
+                        self.assertIn("do not start or continue a design workflow unless requested", text)
                 else:
-                    self.assertIn("Start planning", text)
+                    self.assertIn("Handle the current conversation", text)
+                    self.assertIn("ordinary conversation", text)
+                    self.assertNotIn("Deliver formal persisted artifacts, not just prose", text)
                     self.assertIn("No active IR has been recorded", text)
                     self.assertIn("Diagnostic delegation", text)
                     self.assertNotIn("Continue the existing", text)
