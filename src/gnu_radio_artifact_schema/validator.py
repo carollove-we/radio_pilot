@@ -36,7 +36,7 @@ SIMULATION_SCHEMA_VERSION = _schema("simulation-run-v1.schema.json")["properties
 COMPILE_SCHEMA_VERSION = _schema("compile-run-v1.schema.json")["properties"][
     "schema_version"
 ]["const"]
-DSP_EXPERIMENT_SCHEMA_VERSION = _schema("dsp-experiment-v2.schema.json")["properties"]["schema_version"]["const"]
+DSP_EXPERIMENT_SCHEMA_VERSION = _schema("dsp-experiment-v3.schema.json")["properties"]["schema_version"]["const"]
 DSP_EXPERIMENT_REVIEW_SCHEMA_VERSION = _schema("dsp-experiment-review-v1.schema.json")["properties"]["schema_version"]["const"]
 
 
@@ -77,7 +77,7 @@ def validate_compile_report(document: Any) -> None:
 
 
 def validate_dsp_experiment(document: Any) -> None:
-    filename = "dsp-experiment-v2.schema.json" if document.get("schema_version") == "dsp-experiment/v2" else "dsp-experiment-v1.schema.json"
+    filename = {"dsp-experiment/v3": "dsp-experiment-v3.schema.json", "dsp-experiment/v2": "dsp-experiment-v2.schema.json"}.get(document.get("schema_version"), "dsp-experiment-v1.schema.json")
     validate_document(document, filename, "DSP experiment")
 
 

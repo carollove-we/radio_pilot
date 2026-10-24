@@ -15,40 +15,121 @@
     "artifact"
   ],
   "properties": {
-    "schema_version": {"const": "reviewer-clearance/v1"},
-    "flowgraph_ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
-    "task_spec_id": {"type": "string", "pattern": "^task-spec-[0-9a-f]{16}$"},
-    "active_ir_epoch": {"type": "integer", "minimum": 1},
-    "review_id": {"type": "string", "pattern": "^dsp-review-[0-9a-f]{16}$"},
-    "review_state_id": {"type": "string", "pattern": "^review-state-[0-9a-f]{16}$"},
+    "schema_version": {
+      "const": "reviewer-clearance/v1"
+    },
+    "flowgraph_ir_id": {
+      "type": "string",
+      "pattern": "^flowgraph-ir-[0-9a-f]{16}$"
+    },
+    "task_spec_id": {
+      "type": "string",
+      "pattern": "^task-spec-[0-9a-f]{16}$"
+    },
+    "active_ir_epoch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "review_id": {
+      "type": "string",
+      "pattern": "^dsp-review-[0-9a-f]{16}$"
+    },
+    "review_state_id": {
+      "type": "string",
+      "pattern": "^review-state-[0-9a-f]{16}$"
+    },
     "provenance": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["block_snapshot_id", "environment_snapshot_id"],
+      "required": [
+        "block_snapshot_id",
+        "environment_snapshot_id"
+      ],
       "properties": {
-        "block_snapshot_id": {"type": "string", "minLength": 1},
-        "environment_snapshot_id": {"type": "string", "minLength": 1}
+        "block_snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "environment_snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "clearance": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "statement"],
+      "required": [
+        "status",
+        "statement"
+      ],
       "properties": {
-        "status": {"const": "reviewer_cleared_for_simulation"},
-        "statement": {"type": "string", "minLength": 1}
+        "status": {
+          "const": "reviewer_cleared_for_simulation"
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "artifact": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["clearance_id", "recorded_at", "status", "checked", "not_checked"],
+      "required": [
+        "clearance_id",
+        "recorded_at",
+        "status",
+        "checked",
+        "not_checked"
+      ],
       "properties": {
-        "clearance_id": {"type": "string", "pattern": "^review-clearance-[0-9a-f]{16}$"},
-        "recorded_at": {"type": "string", "format": "date-time"},
-        "status": {"const": "reviewer_cleared_for_simulation"},
-        "checked": {"type": "array", "items": {"type": "string"}},
-        "not_checked": {"type": "array", "items": {"type": "string"}}
+        "clearance_id": {
+          "type": "string",
+          "pattern": "^review-clearance-[0-9a-f]{16}$"
+        },
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "status": {
+          "const": "reviewer_cleared_for_simulation"
+        },
+        "checked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "not_checked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "task_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "task_id",
+        "epoch"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^task-[0-9a-f]{16}$"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     }
   }

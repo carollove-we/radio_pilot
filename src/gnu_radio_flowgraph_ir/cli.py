@@ -5,7 +5,9 @@ import json
 import sys
 from pathlib import Path
 
-from .current import advance_active_ir, read_active_ir, task_state_lock, write_pointer
+from gnu_radio_artifacts.attempts import execution_lease
+
+from .current import advance_active_ir, read_active_ir, require_task_epoch, task_state_lock, write_pointer
 from .paths import relative_path
 from .recorder import FlowgraphIrRecorder
 from .validator import FlowgraphReferenceValidator, ParameterResolutionError
@@ -32,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--review", type=Path)
     parser.add_argument("--history-dir", type=Path)
+    parser.add_argument("--expected-epoch", type=int)
     return parser
 
 
@@ -45,7 +48,7 @@ def _read_object(path: Path) -> dict:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        with task_state_lock(args.state_dir):
+        with execution_lease(args.state_dir), task_state_lock(args.state_dir):
             return _record(args)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         details = {"error": type(error).__name__, "message": str(error)}
@@ -58,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _record(args: argparse.Namespace) -> int:
     try:
+        require_task_epoch(args.state_dir, args.expected_epoch)
         output = args.output or args.state_dir / "flowgraph-ir.json"
         if output.resolve() != (args.state_dir / "flowgraph-ir.json").resolve():
             raise ValueError("task IR output must be its task-local current flowgraph pointer")
@@ -172,6 +176,10 @@ def _record(args: argparse.Namespace) -> int:
         write_pointer(output, artifact)
         active = advance_active_ir(args.state_dir, artifact["artifact"]["ir_id"],
                                    changed=changed, previous=previous_active)
+        if (args.state_dir / "design.json").exists():
+            for old in history_dir.glob("*.json"):
+                if old != versioned_output:
+                    old.unlink()
         json.dump(
             {
                 **artifact,

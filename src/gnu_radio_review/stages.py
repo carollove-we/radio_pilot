@@ -33,7 +33,7 @@ STAGES = {
         "experiment",
         "gnu-radio-dsp-experiment_review",
         "experiment_review",
-        "Check core coverage, exact original projection and boundaries together with the complete input plan, measurement source, typed predictions and the block behavior those derivations depend on. Required source or semantic evidence unavailable means blocked, never approval by assumption.",
+        "Check the complete experiment graph against the current requirements and approved original, including functional coverage, simulation substitutions, representative inputs, measurement source and frozen typed predictions. Required source or semantic evidence unavailable means blocked.",
     ),
     "experiment_execution": (
         "simulation-analyst",

@@ -466,6 +466,7 @@ class RuntimeReservationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.runtime = Runtime(self.tasks)
         self.request = SimpleNamespace(
+            expected_epoch=None,
             base_ir_id="ir",
             experiment_id="experiment",
             review_id="review",

@@ -125,6 +125,7 @@ class FinalFlowgraphExecutor:
         expected_ir_id,
         expected_experiment_id,
         expected_review_id,
+        expected_epoch=None,
         output_callback=None,
     ):
         self.workflow = DspExperimentWorkflow(
@@ -136,6 +137,7 @@ class FinalFlowgraphExecutor:
             expected_experiment_id=expected_experiment_id,
             expected_review_id=expected_review_id,
         )
+        self.expected_epoch = expected_epoch
         self.state = self.workflow.state_dir
         self.task_id = task_id
         self.callback = output_callback
@@ -155,6 +157,8 @@ class FinalFlowgraphExecutor:
     @validated
     def prepare_delivery(self):
         """Verify shared delivery gates without granting permission to execute hardware."""
+        from gnu_radio_flowgraph_ir.current import require_task_epoch
+        require_task_epoch(self.state, self.expected_epoch)
         experiment, review = self.workflow.approved()
         simulation = self.workflow.run_get()
         if simulation["outcome"] != "passed":

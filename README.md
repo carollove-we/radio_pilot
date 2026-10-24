@@ -6,17 +6,20 @@
 
 ```text
 Planner 完整原图 → Reviewer 原图审核
- → Analyst 原样选核心并设计完整实验 → Reviewer 完整实验审核
+ → Analyst 设计完整实验 → Reviewer 完整实验审核
  → Analyst 执行、分析与放行 → Planner 交付完整 GRC / Python
 ```
 
-默认两次独立审核；单独核心审核可按复杂度或成本选用。完整实验审核同时覆盖核心
-功能、原图关联、边界、代表性输入、测量程序及冻结预测。未经有效审核的实验无法执行；
+新设计固定两次独立审核，不再生成或核验独立 core 文件。完整实验审核覆盖完整模拟图、
+原图功能关联、替换边界、代表性输入、测量程序及冻结预测。未经有效审核的实验无法执行；
 旧报告不能放行新设计，子代理总结不能代替持久化结果。
 
-所有聊天与问答按真实来源、顺序保存在 `conversation.json`；保存消息不修改需求。
-空对话不创建 TaskSpec；首条真实消息建立来源基线，不代表必须设计流图。
-后续只有 Planner 的显式需求更新工具能创建新版本，设计要求应引用实际提供要求的消息。
+所有聊天与问答保存在会话的 `conversation.json`，普通聊天不会创建或修改 TaskSpec。
+Planner 根据上下文总结当前设计，通过工具提交结构化交接：摘要、有效需求和来源引用。
+同一会话可有多个独立 task_id，每个设计只保留最新需求与图；全新设计不继承旧需求。
+修改已有设计时完整替换交接，移除被替代参数和无关问题；后端校验来源归属，Reviewer
+独立核对总结与引用原文。任务的持久 epoch 随有效需求或原 IR 修改递增，恢复旧内容也
+不回退。旧请求及绑定旧 session/task/epoch 的审批被拒绝。切换设计不改变任务 epoch。
 “为什么失败”读取解释；“继续”检查恢复；“继续但改为 96 kHz”先更新需求。
 恢复核验当前阻塞、审批和真实执行依赖，不改变预测、不代替放行。
 
@@ -24,12 +27,12 @@ Planner 完整原图 → Reviewer 原图审核
 Planner 通过原生 skill 工具加载。职责、工具、迁移和可复验宿主测试见
 [工作流重构](docs/2026-10-23-workflow-refactor.md)。
 
-本轮已完成真实 DeepSeek／OpenCode 两次独立审核的软件实验：六项预测通过，正式
-原图输出 2,048 个 float32 样本，与 y=2x 逐字节一致。测试、宿主验证和实验产物见
-[验证记录](docs/2026-10-23-workflow-validation.md)。
+本轮真实 DeepSeek／OpenCode 完成模型总结交接、两次独立审核和单份完整实验，
+18 项预测通过；正式原图输出 2,048 个 float32 样本，与 y=2x 逐字节一致。
+任务 epoch、ABA 回归、前端与完整实验见 [设计与 epoch 验收](docs/2026-10-24-design-epoch.md)。
 
 WebUI 支持直接新建空对话和普通问答，使用 OpenCode 自动标题；设计进度显示原图与
-完整实验两次审核，单独核心审核保留为补充记录。见 [对话 UI 更新与检查](docs/2026-10-24-conversation-ui.md)。
+完整实验两次审核；设计选择器切换独立任务，Experiment 用只读完整图和右侧仿真结果呈现。见 [对话 UI 更新与检查](docs/2026-10-24-conversation-ui.md)。
 
 严格硬件门禁保持：原图使用硬件须绑定本机扫描确认的兼容设备；离线 DSP 实验只
 验证所选计算和测试条件，不能证明 SDR、射频、GUI 或音频输出已工作。
@@ -70,47 +73,46 @@ IR 参数和变量支持一维整数、实数及复数数组，例如 FIR taps�
 enum 使用目录符号。业务资产相对项目根目录解析；部署与 GNU Radio 位置见
 [最小部署方案](docs/quick-deploy.md)。
 
-测试包括原 IR 与 Review 身份、DSP 核心原样投影及边界、完整实验审批门禁及可选核心审批兼容、
+测试包括任务 epoch 与 ABA 拒绝、多设计隔离、原 IR 与 Review 身份、完整实验审批门禁及旧缓存兼容、
 运行前预测匹配、原流图后置编译与产物防篡改。当前 DSP 主路径的真实编译及运行
 集成测试无需 Bubblewrap；旧兼容 Runner 的 Bubblewrap 集成测试在不允许创建
 network namespace 的环境中仍会跳过，不能将其误报为旧路径已通过。
 
 ## 任务产物
 
-OpenCode 主会话映射到 `.cache/gnu-radio-agent/runs/task-<hash>/`。关键产物是：
+OpenCode 主会话映射到 `.cache/gnu-radio-agent/runs/task-<session-hash>/`，
+其中 `conversation.json` 保存原始交互，`designs.json` 保存设计目录与当前选择。
+每个设计使用独立 `task-<random-id>/` 目录，主要文件如下：
 
 ```text
-conversation.json                    宿主完整聊天与问答，保存本身不改需求
-task-spec.json                       当前有效需求及可信来源、父版本 ID
-task-specs/<task-spec-id>.json        不可变需求版本
-workflow-recovery.json               当前显式恢复结果（历史在 recoveries/）
-active-ir.json                       当前原 IR ID 与任务内版本
-flowgraph-ir.json                     Planner 当前 IR
-dsp-review.json                       原设计 Review
-reviewer-clearance.json               原设计薄许可
-dsp-core.json                        Analyst 的核心选择及原样投影
-dsp-core-review.json                 Reviewer 可选核心和边界审批
-dsp-cores/<core-id>/core.json         不可变核心版本
-dsp-cores/<core-id>/reviews/<review-id>.json  不可变核心审批
-dsp-experiment.json                   Analyst 测试源、适配器、实验计划与预测
-dsp-experiment-review.json            Reviewer 对测试方案的独立审批
-dsp-analysis.json                     Analyst 结构化故障归因/放行报告
-dsp-experiments/<experiment-id>/
-  experiment.json                     不可变实验版本
-  fixtures/                           Analyst 声明、工具生成的已知输入与哈希
-  reviews/<review-id>.json            不可变测试方案审批
-  analyses/<analysis-id>.json         不可变 Analyst 交付判断
-  generated/<task-id>.grc             仅仿真用图
-  compilation/report.json            当前 DSP 编译报告指针
-  compilation/attempts/<attempt-id>/  不可变报告、日志及编译 Python
-  simulation/report.json             当前仿真报告指针
-  simulation/attempts/<attempt-id>/   不可变报告、输入输出引用、测量及运行日志
-  delivery.json                       全部通过后的完整图交付索引
-generated/<original-ir-id>/<task-id>.grc  原 IR 的完整 GRC
-compilations/<original-ir-id>/<compile-id>/  原 IR 的 Python 与编译证据
-execution.json                        最近一次完整流图执行报告
-executions/<execution-id>/             独立执行报告、stdout/stderr 和生命周期
+design.json                          会话归属和设计名称
+task-epoch.json                      持久 session_id / task_id / epoch，不因重建 IR 清零
+task-spec.json                       Planner 总结的最新结构化交接与来源引用
+active-ir.json / flowgraph-ir.json   最新原 IR 及绑定的任务 epoch
+dsp-review.json / reviewer-clearance.json  原图审核与薄许可
+dsp-experiment.json                  一份完整模拟图、夹具、测量代码、预测；无 core 文件
+experiment-epoch.json                持续递增的实验代次，避免旧二审恢复有效
+dsp-experiment-review.json           完整实验独立审批
+dsp-analysis.json                    Analyst 故障归因或放行
+workflow-recovery.json               显式恢复结果
+dsp-experiments/<current-id>/
+  fixtures/                          工具生成的已知输入
+  generated/<task-id>.grc             仿真图
+  compilation/ / simulation/          报告、捕获及各次执行 attempt
+  delivery.json                      通过后的原图交付索引
+generated/ / compilations/           当前原图的 GRC、Python 及编译证据
+execution.json / executions/         最终原图运行记录
 ```
+
+CLI 明确选择设计运行，不以页面当前选择代替执行目标：
+
+```bash
+.venv/bin/gra-execute --conversation-dir <conversation-dir> --design-id <task-id> \
+  --expected-epoch <epoch> --expected-ir-id <ir-id> \
+  --expected-experiment-id <experiment-id> --expected-review-id <review-id>
+```
+
+旧任务的版本历史、core 文件和报告保留兼容读取，不迁移为新许可。
 
 正常执行使用 `gnu-radio-dsp-experiment_execute`，一次完成生成、DSP 编译、仿真和原图编译；任一步失败即停止，Analyst 仍需另行提交归因或放行报告。默认原图与完整实验两次独立审核；硬件显式审批保持不变。
 
@@ -120,9 +122,9 @@ executions/<execution-id>/             独立执行报告、stdout/stderr 和生
 
 
 `.cache/` 不进入 Git。Agent 提交的文档由 `src/gnu_radio_artifact_schema/schemas/`
-约束；物化核心与仿真图会被重新从获批原 IR 和实验计划计算并核对，不能以可变指针冒充
-已许可内容。TaskSpec 或原 IR 更新时，相关审批与实验指针失效；核心变化时，下游实验
-与测试方案审批失效。仿真阶段须核对获批核心、预期原 IR、实验及测试方案审批身份。
+约束；当前原图、任务绑定、实验身份、独立审批与产物哈希共同控制执行。
+需求或原 IR 更新撤销下游审批；实验更新撤销二审与运行放行，不撤销仍有效的原图审批。
+内容哈希用于核对内容，epoch 用于拒绝过期请求，两者不能互相替代。
 完整工具、调用关系和格式见
 [`docs/interfaces-and-artifacts.md`](docs/interfaces-and-artifacts.md)，组件边界和失败路由见
 [`docs/block-search-agent.md`](docs/block-search-agent.md)，路线见

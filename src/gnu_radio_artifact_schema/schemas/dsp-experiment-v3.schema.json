@@ -1,0 +1,1161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gnu-radio-agent.local/schemas/dsp-experiment-v3.schema.json",
+  "title": "One complete, independently reviewed offline experiment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "flowgraph_ir_id",
+    "simulation_flowgraph",
+    "simulation_plan"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "dsp-experiment/v3"
+    },
+    "flowgraph_ir_id": {
+      "type": "string",
+      "pattern": "^flowgraph-ir-[0-9a-f]{16}$"
+    },
+    "simulation_flowgraph": {
+      "title": "GNU Radio executable flowgraph IR draft v1",
+      "description": "Planner-authored, reviewer-facing flowgraph specification. It contains no arbitrary Python expressions and forbids system-owned artifact metadata.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "intent",
+        "target",
+        "provenance",
+        "hardware_binding",
+        "assets",
+        "variables",
+        "nodes",
+        "connections",
+        "unresolved",
+        "assumptions",
+        "validation"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "flowgraph-ir/v1"
+        },
+        "intent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "backend",
+            "gnuradio_version"
+          ],
+          "properties": {
+            "backend": {
+              "const": "grc"
+            },
+            "gnuradio_version": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "block_snapshot_id",
+            "environment_snapshot_id"
+          ],
+          "properties": {
+            "block_snapshot_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "environment_snapshot_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "hardware_binding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "required",
+            "devices"
+          ],
+          "properties": {
+            "required": {
+              "type": "boolean"
+            },
+            "devices": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "notes": {
+              "type": "string"
+            }
+          }
+        },
+        "assets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "kind",
+              "direction",
+              "path"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "const": "file"
+              },
+              "direction": {
+                "enum": [
+                  "input",
+                  "output"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "format": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "metadata": {
+                "type": "object"
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "direction": {
+                      "const": "input"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "path": {
+                      "pattern": "^fixture://"
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "path": {
+                      "pattern": "^(?:/tmp/|[^/])"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "value_type",
+              "value"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value_type": {
+                "$ref": "#/$defs/graph_typed_value/properties/value_type"
+              },
+              "value": {},
+              "note": {
+                "type": "string"
+              }
+            },
+            "allOf": [
+              {
+                "$ref": "#/$defs/graph_typed_value"
+              }
+            ]
+          }
+        },
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "block_id",
+              "role",
+              "parameters"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "block_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "role": {
+                "type": "string",
+                "minLength": 1
+              },
+              "parameters": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/graph_parameter_binding"
+                }
+              },
+              "notes": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "from",
+              "to"
+            ],
+            "properties": {
+              "from": {
+                "$ref": "#/$defs/graph_endpoint"
+              },
+              "to": {
+                "$ref": "#/$defs/graph_endpoint"
+              }
+            }
+          }
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "assumptions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "validation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "const": "not_run"
+            },
+            "checks_not_run": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "lineage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "parent_flowgraph_ir_id",
+            "source_review_id",
+            "addressed_findings"
+          ],
+          "properties": {
+            "parent_flowgraph_ir_id": {
+              "type": "string",
+              "pattern": "^flowgraph-ir-[0-9a-f]{16}$"
+            },
+            "source_review_id": {
+              "type": "string",
+              "pattern": "^dsp-review-[0-9a-f]{16}$"
+            },
+            "addressed_findings": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "source_failure": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "artifact_id"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "core_review",
+                    "experiment_review",
+                    "dsp_simulation",
+                    "original_compile"
+                  ]
+                },
+                "artifact_id": {
+                  "type": "string",
+                  "pattern": "^(dsp-core-review|dsp-experiment-review|dsp-simulation-report|compile-report)-[0-9a-f]{16}$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "simulation_plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fixtures",
+        "input_basis",
+        "measurement_program",
+        "predictions"
+      ],
+      "properties": {
+        "input_basis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "task_spec_id",
+            "claims",
+            "assumptions"
+          ],
+          "properties": {
+            "task_spec_id": {
+              "type": "string",
+              "pattern": "^task-spec-[0-9a-f]{16}$"
+            },
+            "claims": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "statement",
+                  "source_kind",
+                  "source_ref"
+                ],
+                "properties": {
+                  "statement": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "source_kind": {
+                    "enum": [
+                      "requirement",
+                      "original_ir"
+                    ]
+                  },
+                  "source_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "For user_message, use message_id; for clarification_answer, use assistant_message_id:call_id:zero_based_question_index; for original_ir, use flowgraph_ir_id."
+                  }
+                }
+              }
+            },
+            "assumptions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "fixtures": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/fixture"
+          }
+        },
+        "predictions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "asset_id",
+                  "metric",
+                  "minimum",
+                  "maximum",
+                  "derivation"
+                ],
+                "properties": {
+                  "asset_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "metric": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "minimum": {
+                    "type": "number"
+                  },
+                  "maximum": {
+                    "type": "number"
+                  },
+                  "derivation": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "value_type": {
+                    "enum": [
+                      "number",
+                      "integer",
+                      "boolean",
+                      "string",
+                      "array",
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "units": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "asset_id",
+                  "metric",
+                  "value_type",
+                  "expected",
+                  "derivation"
+                ],
+                "properties": {
+                  "asset_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "metric": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "derivation": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "value_type": {
+                    "enum": [
+                      "number",
+                      "integer",
+                      "boolean",
+                      "string",
+                      "array",
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "units": {
+                    "type": "string"
+                  },
+                  "expected": {},
+                  "abs_tolerance": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "rel_tolerance": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "measurement_program": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "language",
+            "source",
+            "outputs"
+          ],
+          "properties": {
+            "language": {
+              "const": "python"
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100000
+            },
+            "timeout_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 120
+            },
+            "outputs": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "asset_id",
+                  "metrics"
+                ],
+                "properties": {
+                  "asset_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "metrics": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "name",
+                        "value_type"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "value_type": {
+                          "enum": [
+                            "number",
+                            "integer",
+                            "boolean",
+                            "string",
+                            "array",
+                            "object",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "asset_id",
+        "waveform",
+        "sample_format",
+        "sample_rate_hz",
+        "sample_count",
+        "frequency_hz",
+        "amplitude",
+        "offset_real",
+        "offset_imag",
+        "phase_rad"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "waveform": {
+          "enum": [
+            "real_cosine",
+            "complex_exponential"
+          ]
+        },
+        "sample_format": {
+          "enum": [
+            "f32_le",
+            "cf32_le"
+          ]
+        },
+        "sample_rate_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "sample_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "frequency_hz": {
+          "type": "number",
+          "minimum": 0
+        },
+        "amplitude": {
+          "type": "number",
+          "minimum": 0
+        },
+        "offset_real": {
+          "type": "number"
+        },
+        "offset_imag": {
+          "type": "number"
+        },
+        "phase_rad": {
+          "type": "number"
+        }
+      }
+    },
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "direction",
+        "path"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "const": "file"
+        },
+        "direction": {
+          "enum": [
+            "input",
+            "output"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "metadata": {
+          "type": "object"
+        }
+      }
+    },
+    "variable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "value_type",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value_type": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        "value": {
+          "type": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "block_id",
+        "role",
+        "parameters"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "block_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/binding"
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "connection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/endpoint"
+        },
+        "to": {
+          "$ref": "#/$defs/endpoint"
+        }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node",
+        "port"
+      ],
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "binding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value_type",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "literal"
+            },
+            "value_type": {
+              "enum": [
+                "string",
+                "integer",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "value": {
+              "type": [
+                "string",
+                "integer",
+                "number",
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "variable_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "variable_ref"
+            },
+            "variable_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "asset_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "asset_ref"
+            },
+            "asset_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "catalog_symbol"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "graph_complex_value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "real",
+        "imag"
+      ],
+      "properties": {
+        "real": {
+          "type": "number"
+        },
+        "imag": {
+          "type": "number"
+        }
+      }
+    },
+    "graph_typed_value": {
+      "properties": {
+        "value_type": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+            "integer_array",
+            "number_array",
+            "complex_array"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "value_type": {
+                "const": "string"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "value_type": {
+                "const": "integer"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "value_type": {
+                "const": "number"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "value_type": {
+                "const": "boolean"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "value_type": {
+                "const": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "value_type": {
+                "const": "integer_array"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "value_type": {
+                "const": "number_array"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "value_type": {
+                "const": "complex_array"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "$ref": "#/$defs/graph_complex_value"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "graph_endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node",
+        "port"
+      ],
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "graph_parameter_binding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value_type",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "literal"
+            },
+            "value_type": {
+              "$ref": "#/$defs/graph_typed_value/properties/value_type"
+            },
+            "value": {}
+          },
+          "allOf": [
+            {
+              "$ref": "#/$defs/graph_typed_value"
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "variable_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "variable_ref"
+            },
+            "variable_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "asset_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "asset_ref"
+            },
+            "asset_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "catalog_symbol"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 0
+            }
+          }
+        }
+      ]
+    }
+  }
+}

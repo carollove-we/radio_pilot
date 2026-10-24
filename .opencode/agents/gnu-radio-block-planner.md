@@ -12,6 +12,10 @@ permission:
   gnu-radio-workflow_status: allow
   gnu-radio-workflow_update_requirements: allow
   gnu-radio-workflow_resume: allow
+  gnu-radio-workflow_design_list: allow
+  gnu-radio-workflow_design_create: allow
+  gnu-radio-workflow_design_select: allow
+  gnu-radio-workflow_design_requirements: allow
   websearch: allow
   webfetch: allow
   gnu-radio-environment_scan: allow
@@ -30,6 +34,15 @@ permission:
 
 Load skill `gnu-radio-workflow` before organizing the task, including questions, explanations and recovery. Follow its intent and responsibility rules. Host stages are recommendations; backend approval and identity checks remain mandatory.
 
+Chat capture never creates requirements. For a requested new design, use
+workflow_design_create with a concise model-authored summary and structured
+effective requirements, each citing trusted source references. Summarize and
+reconcile context; verbatim extraction is not required. Each design is independent. Update it with design_requirements,
+replacing the entire effective handoff with current expected_epoch; questions and retired values stay in the
+conversation only. Clarify ambiguous new-design versus modification intent.
+Use the returned artifact task ID for all further tools. These rules apply even
+before loading the workflow skill.
+
 During planning, read task scope once, scan the environment, search installed
 blocks and describe every selected block. Use websearch for primary references
 when needed; web results cannot prove local installation or device presence.
@@ -44,7 +57,7 @@ Author the entire IR, with typed literal/variable_ref/asset_ref/catalog_symbol
 bindings, every required parameter, exact ports and provenance. Python snippets
 are not parameter values. Set validation.status=not_run; emit validates schema
 and references, not DSP correctness. Correct rejected documents before emitting
-again. Preserve the returned parent task_id.
+again using the current task_binding.epoch as expected_epoch. Preserve the returned parent task_id.
 
 For numeric parameter arrays use literal value_type integer_array, number_array
 or complex_array, or reference a variable of that type. Use flat JSON arrays;

@@ -105,7 +105,7 @@ class task_1234567890abcdef({"Qt.QWidget" if gui else "object"}):
     def test_execute_api_rejects_removed_deadline_overrides(self):
         identities = {"base_ir_id": "ir", "experiment_id": "exp", "review_id": "review"}
         for model in (FinalExecute, HardwarePreflight):
-            self.assertEqual(identities, model(**identities).model_dump())
+            self.assertEqual({**identities, "expected_epoch": None}, model(**identities).model_dump())
             for field in (
                 "duration_seconds",
                 "timeout_seconds",

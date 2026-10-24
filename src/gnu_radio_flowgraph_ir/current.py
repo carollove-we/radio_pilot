@@ -60,6 +60,44 @@ def _read_object(path: Path) -> dict[str, Any]:
     return value
 
 
+def task_binding(state_dir: Path) -> dict[str, Any] | None:
+    """Persistent identity for a design; never reconstructed from content hashes."""
+    path = Path(state_dir) / "task-epoch.json"
+    depend(path)
+    if not path.exists():
+        if (Path(state_dir) / "design.json").exists():
+            raise ValueError("design task epoch is missing")
+        return None
+    if path.is_symlink():
+        raise ValueError("task epoch must not be a symlink")
+    value = _read_object(path)
+    if (value.get("task_id") != Path(state_dir).name or
+            not isinstance(value.get("session_id"), str) or not value["session_id"] or
+            type(value.get("epoch")) is not int or value["epoch"] < 0):
+        raise ValueError("invalid task epoch identity")
+    owner = _read_object(Path(state_dir) / "design.json")["conversation_id"]
+    conversation = _read_object(Path(state_dir).parent / owner / "conversation.json")
+    if conversation["source_session_id"] != value["session_id"]:
+        raise ValueError("task epoch belongs to another session")
+    return value
+
+
+def require_task_epoch(state_dir: Path, expected_epoch: int | None) -> None:
+    binding = task_binding(state_dir)
+    if binding is not None and (type(expected_epoch) is not int or expected_epoch != binding["epoch"]):
+        raise ValueError("stale expected_epoch; reload the current task context")
+
+
+def advance_task_epoch(state_dir: Path) -> dict[str, Any]:
+    """Caller holds task_state_lock. Only effective requirements/IR edits advance."""
+    binding = task_binding(state_dir)
+    if binding is None:
+        raise ValueError("task epoch requires an independent design")
+    binding = {**binding, "epoch": binding["epoch"] + 1}
+    write_pointer(Path(state_dir) / "task-epoch.json", binding)
+    return binding
+
+
 @contextmanager
 def task_state_lock(state_dir: Path, *, blocking: bool = True) -> Iterator[None]:
     """Serialize CLI state transitions, including long-running execute stages."""
@@ -101,6 +139,9 @@ def read_active_ir(state_dir: Path) -> dict[str, Any] | None:
     from .recorder import FlowgraphIrRecorder
     if FlowgraphIrRecorder.content_id(current, "flowgraph-ir") != active["flowgraph_ir_id"]:
         raise ValueError("active IR current flowgraph content differs from its ID")
+    binding = task_binding(state_dir)
+    if binding is not None and (active.get("task_binding") != binding or active["epoch"] != binding["epoch"]):
+        raise ValueError("active IR task epoch is stale")
     return active
 
 
@@ -134,9 +175,12 @@ def advance_active_ir(state_dir: Path, ir_id: str, *, changed: bool,
         if previous["flowgraph_ir_id"] != ir_id:
             raise ValueError("unchanged IR identity conflicts with active generation")
         return previous
-    epoch = (previous["epoch"] + 1) if previous is not None and changed else 1
+    binding = advance_task_epoch(state_dir) if task_binding(state_dir) is not None else None
+    epoch = binding["epoch"] if binding else ((previous["epoch"] + 1) if previous is not None and changed else 1)
     active = {"schema_version": ACTIVE_IR_VERSION,
               "flowgraph_ir_id": ir_id, "epoch": epoch}
+    if binding:
+        active["task_binding"] = binding
     write_pointer(state_dir / "active-ir.json", active)
     if changed:
         invalidate_after(state_dir, "task")

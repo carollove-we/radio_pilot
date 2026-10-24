@@ -19,6 +19,7 @@ export const emit = jsonTool("gnu-radio-flowgraph-ir_emit", {
         JSON.stringify(args.document),
         "--state-dir",
         state.stateDir,
+        ...(args.expected_epoch === undefined ? [] : ["--expected-epoch", String(args.expected_epoch)]),
       ],
       {
         cwd: context.worktree,

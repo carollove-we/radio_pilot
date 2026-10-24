@@ -15,6 +15,7 @@ async function invoke(
   expected?: { irID: string; experimentID: string; reviewID: string },
   evidenceReceipt?: string,
   retry = false,
+  mutation?: { expected_epoch: number; expected_experiment_id: string | null },
 ): Promise<string> {
   const worktree = context.worktree;
   const args = [
@@ -35,6 +36,8 @@ async function invoke(
       context.agent,
     );
   if (retry) args.push("--retry");
+  if (mutation) args.push("--expected-epoch", String(mutation.expected_epoch),
+    "--expected-current-experiment-id", mutation.expected_experiment_id ?? "");
   if (document !== undefined) args.push("--document", JSON.stringify(document));
   if (["core-review", "review"].includes(action)) {
     if (context.agent !== "dsp-reviewer")
@@ -75,60 +78,6 @@ async function invoke(
   return JSON.stringify(result);
 }
 
-export const core_submit = jsonTool("gnu-radio-dsp-experiment_core_submit", {
-  description:
-    "Select DSP computation nodes from the cleared original IR. The tool projects the exact core and records it for complete experiment design and review; it does not create simulation input or GRC.",
-
-  async execute(args, context) {
-    const state = stateForTaskID(context.worktree, args.task_id);
-    return invoke(
-      "core-submit",
-      context,
-      state.taskID,
-      state.stateDir,
-      args.document,
-    );
-  },
-});
-
-export const core_context = jsonTool("gnu-radio-dsp-experiment_core_context", {
-  description:
-    "Read complete compact core-stage evidence. Large immutable objects are referenced only if needed for the output budget.",
-
-  async execute(args, context) {
-    const state = stateForTaskID(context.worktree, args.task_id);
-    return readContext(state.taskID, "core", context);
-  },
-});
-
-export const core_review = jsonTool("gnu-radio-dsp-experiment_core_review", {
-  description:
-    "Reviewer optionally records an independent decision on DSP core selection and boundary coverage. Complete experiment review always checks these facts.",
-
-  async execute(args, context) {
-    const state = stateForTaskID(context.worktree, args.task_id);
-    return invoke(
-      "core-review",
-      context,
-      state.taskID,
-      state.stateDir,
-      args.document,
-      undefined,
-      args.evidence_receipt,
-    );
-  },
-});
-
-export const core_status = jsonTool("gnu-radio-dsp-experiment_core_status", {
-  description:
-    "Planner verifies the persisted DSP core selection and independent core-review decision.",
-
-  async execute(_args, context) {
-    const state = stateForSession(context.worktree, context.sessionID);
-    return readContext(state.taskID, "core", context);
-  },
-});
-
 function expectation(args: {
   expected_ir_id: string;
   expected_experiment_id: string;
@@ -143,7 +92,7 @@ function expectation(args: {
 
 export const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
   description:
-    "Bind an independently approved DSP core to sourced facts, generated fixtures, simulation adapters, Analyst-defined measurement Python/output types, and frozen typed predictions. Reviewer must approve the entire method before execution. External IQ is not a simulation fixture; no GRC is generated.",
+    "Submit one dsp-experiment/v3 with the complete hardware-free simulation_flowgraph, sourced requirements, generated fixtures, measurement code and frozen predictions. No core submission is used. Reviewer must approve the entire method before execution. External IQ is not a simulation fixture; no GRC is generated.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
@@ -153,6 +102,10 @@ export const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
       state.taskID,
       state.stateDir,
       args.document,
+      undefined,
+      undefined,
+      false,
+      args,
     );
   },
 });
@@ -169,7 +122,7 @@ export const context = jsonTool("gnu-radio-dsp-experiment_context", {
 
 export const review = jsonTool("gnu-radio-dsp-experiment_review", {
   description:
-    "Reviewer records the separate simulation-plan review of input provenance, fixture relevance, adapters, and pre-run predictions against an already approved DSP core. Only approved verdict opens simulation.",
+    "Reviewer records the separate simulation-plan review of input provenance, fixture relevance, adapters, and pre-run predictions against the current design requirements and approved original graph. Only approved verdict opens simulation.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
@@ -316,10 +269,19 @@ export const analysis_get = jsonTool("gnu-radio-dsp-experiment_analysis_get", {
 });
 
 export const execute = jsonTool("gnu-radio-dsp-experiment_execute", {
-  description: "Execute an approved experiment: generate, compile, simulate, and compile the original only after predictions pass. Stops at the first failure; Analyst must still submit independent attribution or release. retry explicitly starts a new failed-stage attempt while preserving history.",
+  description:
+    "Execute an approved experiment: generate, compile, simulate, and compile the original only after predictions pass. Stops at the first failure; Analyst must still submit independent attribution or release. retry explicitly starts a new failed-stage attempt while preserving history.",
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
-    return invoke("execute", context, state.taskID, state.stateDir,
-      undefined, expectation(args), undefined, args.retry ?? false);
+    return invoke(
+      "execute",
+      context,
+      state.taskID,
+      state.stateDir,
+      undefined,
+      expectation(args),
+      undefined,
+      args.retry ?? false,
+    );
   },
 });

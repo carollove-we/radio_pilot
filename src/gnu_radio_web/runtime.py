@@ -3,7 +3,7 @@ import asyncio
 from uuid import uuid4
 
 from gnu_radio_execution import FinalFlowgraphExecutor
-from gnu_radio_flowgraph_ir.current import task_state_lock
+from gnu_radio_flowgraph_ir.current import require_task_epoch, task_state_lock
 from gnu_radio_hardware import HardwareExecution
 
 from .errors import WebError
@@ -51,6 +51,7 @@ class Runtime:
             task_id,
             self.tasks.settings.index,
             self.tasks.settings.environment,
+            expected_epoch=request.expected_epoch,
             expected_ir_id=request.base_ir_id,
             expected_experiment_id=request.experiment_id,
             expected_review_id=request.review_id,
@@ -178,6 +179,7 @@ class Runtime:
                 task_id,
                 tasks.settings.index,
                 tasks.settings.environment,
+                expected_epoch=request.expected_epoch,
                 expected_ir_id=request.base_ir_id,
                 expected_experiment_id=request.experiment_id,
                 expected_review_id=request.review_id,
@@ -233,6 +235,7 @@ class Runtime:
     def execute(self, task_id, request):
         tasks = self.tasks
         with execution_lease(tasks.artifacts.state(task_id)), task_state_lock(tasks.artifacts.state(task_id)):
+            require_task_epoch(tasks.artifacts.state(task_id), request.expected_epoch)
             workflow = tasks.workflow(
                 task_id,
                 expected_ir_id=request.base_ir_id,
@@ -261,6 +264,7 @@ class Runtime:
             # Validate gates synchronously before accepting a background job.
             def check():
                 with task_state_lock(tasks.artifacts.state(task_id)):
+                    require_task_epoch(tasks.artifacts.state(task_id), request.expected_epoch)
                     tasks.workflow(
                         task_id,
                         expected_ir_id=request.base_ir_id,

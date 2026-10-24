@@ -29,7 +29,7 @@ def main():
     args = parser.parse_args()
     if args.contract_ref and (not args.audit_tool_errors or not re.fullmatch(r"[0-9a-f]{7,40}", args.contract_ref)):
         parser.error("--contract-ref requires --audit-tool-errors and a commit SHA")
-    seen = {"listed": False, "loaded": False, "status": False, "updated": False}
+    seen = {"listed": False, "loaded": False, "status": False, "updated": False, "created": False, "selected": False}
     contracts = {}
     injected = []
     call_number = 0
@@ -62,10 +62,14 @@ def main():
                     assert contracts["native_task_schema_correct"], contracts
                 assert contracts["workflow_status_required"] == ["task_id"], contracts
                 assert not contracts["compile_get_properties"], contracts
+                assert not any("dsp-experiment_core_" in name for name in definitions)
+                if "gnu-radio-dsp-experiment_submit" in definitions:
+                    assert "dsp-experiment/v3" in json.dumps(definitions["gnu-radio-dsp-experiment_submit"])
+                    assert '"core_id"' not in json.dumps(definitions["gnu-radio-dsp-experiment_submit"])
             loaded = any(
                 m.get("role") == "tool"
                 and "gnu-radio-workflow" in str(m.get("content"))
-                and "Default work and responsibilities" in str(m.get("content"))
+                and ("Conversation history is separate" in str(m.get("content")) or "Default work and responsibilities" in str(m.get("content")))
                 for m in body["messages"]
             )
             seen["listed"] |= "skill" in tools
@@ -102,23 +106,47 @@ def main():
                 name, arguments = "gnu-radio-workflow_status", {
                     "task_id": identity.group(1)
                 }
-            elif change and not seen["updated"]:
-                state = next(
-                    (root / ".cache/gnu-radio-agent/runs").glob("task-*"), None
-                )
-                if state is None:
-                    raise RuntimeError(
-                        "Host did not capture a trusted task in the isolated worktree"
-                    )
-                spec = json.loads((state / "task-spec.json").read_text())
-                conversation = json.loads((state / "conversation.json").read_text())
-                name = "gnu-radio-workflow_update_requirements"
-                arguments = {
-                    "task_id": state.name,
-                    "expected_task_spec_id": spec["task_spec_id"],
-                    "source_message_ids": [conversation["messages"][-1]["message_id"]],
-                }
-                seen["updated"] = True
+            elif "gnu-radio-workflow_design_create" in tools:
+                states = root / ".cache/gnu-radio-agent/runs"
+                conversation_state = next((p for p in states.glob("task-*") if (p / "conversation.json").exists()), None)
+                conversation = json.loads((conversation_state / "conversation.json").read_text())
+                latest = conversation["messages"][-1]
+                catalog = json.loads((conversation_state / "designs.json").read_text()) if (conversation_state / "designs.json").exists() else {"active_design_id": None, "designs": []}
+                active = catalog["active_design_id"] or conversation_state.name
+                request = latest["text"]
+                if "Design a finite file converter" in request and not seen["created"]:
+                    if not any(m.get("role") == "tool" and '"conversation"' in str(m.get("content")) and request.strip('"') in str(m.get("content")) for m in body["messages"]):
+                        name, arguments = "gnu-radio-context_read", {"task_id": active, "scope": "task"}
+                    else:
+                        name, arguments = "gnu-radio-workflow_design_create", {
+                            "task_id": active, "title": "File converter", "summary": "Finite offline file conversion at the selected rate.", "expected_active_design_id": None,
+                            "requirements": [
+                                {"id": "goal", "text": "Convert a finite input file offline.", "sources": [{"source_kind": "user_message", "source_ref": latest["message_id"]}]},
+                                {"id": "sample_rate", "text": "48 kHz", "sources": [{"source_kind": "user_message", "source_ref": latest["message_id"]}]},
+                            ],
+                        }
+                        seen["created"] = True
+                elif change and not seen["updated"]:
+                    state = states / active
+                    spec = json.loads((state / "task-spec.json").read_text())
+                    name, arguments = "gnu-radio-workflow_design_requirements", {
+                        "task_id": active, "expected_task_spec_id": spec["task_spec_id"], "summary": spec["summary"],
+                        "expected_epoch": json.loads((state / "task-epoch.json").read_text())["epoch"],
+                        "requirements": [spec["requirements"][0], {
+                            "id": "sample_rate", "text": "96 kHz", "sources": [{"source_kind": "user_message", "source_ref": latest["message_id"]}],
+                        }],
+                    }
+                    seen["updated"] = True
+                elif "Separately design an FM receiver" in request and len(catalog["designs"]) == 1:
+                    name, arguments = "gnu-radio-workflow_design_create", {
+                        "task_id": active, "title": "FM receiver", "summary": "Independent FM receiver.", "expected_active_design_id": active,
+                        "requirements": [{"id": "goal", "text": "Receive frequency-modulated signals.", "sources": [{"source_kind": "user_message", "source_ref": latest["message_id"]}]}],
+                    }
+                elif "Continue the first design" in request and not seen["selected"]:
+                    name, arguments = "gnu-radio-workflow_design_select", {
+                        "task_id": active, "design_id": catalog["designs"][0]["design_id"], "expected_active_design_id": active,
+                    }
+                    seen["selected"] = True
             if name:
                 call_number += 1
                 delta = {
@@ -259,7 +287,7 @@ def main():
                     "json",
                     "--agent",
                     "gnu-radio-block-planner",
-                    "Design a software DSP experiment at 48 kHz. Load the skill and read status only.",
+                    "hello",
                 ],
                 cwd=root,
                 env=env,
@@ -273,7 +301,7 @@ def main():
                 raise RuntimeError(
                     f"Host probe failed: {seen}\n{result.stderr[-3000:]}\n{result.stdout[-3000:]}"
                 )
-            state = next((root / ".cache/gnu-radio-agent/runs").glob("task-*"))
+            state = next(p for p in (root / ".cache/gnu-radio-agent/runs").glob("task-*") if (p / "conversation.json").exists())
             audit = []
             if args.audit_tool_errors:
                 events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
@@ -286,52 +314,51 @@ def main():
                     audit.append({"tool": tool, "input": arguments, "rejected": True, "error": error})
                 assert not (state / "active-ir.json").exists()
                 assert not any(state.rglob("*.lifecycle.json")), "Invalid calls started execution"
-            baseline = json.loads((state / "task-spec.json").read_text())
+            conversation = json.loads((state / "conversation.json").read_text())
+            session_id = conversation["source_session_id"]
+            assert not (state / "task-spec.json").exists(), "Greeting became a requirement"
             with sqlite3.connect(root / "data/opencode/opencode.db") as database:
-                native_title = database.execute(
-                    "SELECT title FROM session WHERE id=?", (baseline["source_session_id"],)
-                ).fetchone()[0]
+                native_title = database.execute("SELECT title FROM session WHERE id=?", (session_id,)).fetchone()[0]
             assert native_title == "Host workflow interaction verified.", native_title
+            first_spec = None
             for message in (
                 "Why did it fail? Explain only.",
+                "Design a finite file converter at 48 kHz.",
+                "Why this rate? Explain only.",
                 "Continue, but change sample rate to 96 kHz.",
+                "Separately design an FM receiver.",
+                "Continue the first design.",
             ):
                 continued = subprocess.run(
-                    [
-                        str(BINARY),
-                        "run",
-                        "--dir",
-                        str(root),
-                        "--model",
-                        "workflow-probe/fixture",
-                        "--format",
-                        "json",
-                        "--agent",
-                        "gnu-radio-block-planner",
-                        "--session",
-                        baseline["source_session_id"],
-                        message,
-                    ],
-                    cwd=root,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=55,
+                    [str(BINARY), "run", "--dir", str(root), "--model", "workflow-probe/fixture",
+                     "--format", "json", "--agent", "gnu-radio-block-planner", "--session", session_id, message],
+                    cwd=root, env=env, capture_output=True, text=True, timeout=55,
                 )
                 if continued.returncode:
-                    raise RuntimeError(
-                        continued.stderr[-2000:] + continued.stdout[-2000:]
-                    )
-                current = json.loads((state / "task-spec.json").read_text())
-                if "Explain only" in message:
-                    assert current == baseline, "Ordinary chat changed TaskSpec"
+                    raise RuntimeError(continued.stderr[-2000:] + continued.stdout[-2000:])
+                catalog = json.loads((state / "designs.json").read_text()) if (state / "designs.json").exists() else None
+                if not catalog:
+                    assert "Explain only" in message and not (state / "task-spec.json").exists()
+                    continue
+                selected = state.parent / catalog["active_design_id"]
+                current = json.loads((selected / "task-spec.json").read_text())
+                if message.startswith("Design a finite"):
+                    first_spec = current
+                    assert "hello" not in json.dumps(current)
+                elif message.startswith("Why this"):
+                    assert current == first_spec, "Question changed requirements"
+                elif "96 kHz" in message:
+                    assert current["task_spec_id"] != first_spec["task_spec_id"]
+                    assert "48 kHz" not in json.dumps(current)
+                    assert not (selected / "task-specs").exists(), "Design history was retained"
+                    first_spec = current
+                elif message.startswith("Separately"):
+                    assert len(catalog["designs"]) == 2
+                    assert "96 kHz" not in json.dumps(current)
+                    original = state.parent / catalog["designs"][0]["design_id"]
+                    assert json.loads((original / "task-spec.json").read_text()) == first_spec
                 else:
-                    assert current["parent_task_spec_id"] == baseline["task_spec_id"], (
-                        "Explicit tool did not update requirements"
-                    )
-                    assert len(current["messages"]) == 2, (
-                        "Ordinary chat became a requirement"
-                    )
+                    assert current == first_spec, "Selecting a design changed requirements"
             assert all(seen.values()), seen
             print(
                 json.dumps(
@@ -344,6 +371,10 @@ def main():
                         "planning_task_id_exposed": True,
                         "native_automatic_title": native_title,
                         "chat_preserved_task_spec": True,
+                        "greeting_created_no_task_spec": True,
+                        "independent_designs": 2,
+                        "only_latest_requirements": True,
+                        "design_switch_preserved_requirements": True,
                         "explicit_requirement_tool_updated": seen["updated"],
                         "provider": "deterministic local fixture",
                         "real_model": False,
@@ -353,6 +384,10 @@ def main():
                     }
                 )
             )
+        except subprocess.TimeoutExpired as error:
+            Path("/tmp/gnu-design-host-timeout.jsonl").write_bytes(error.stdout or b"")
+            Path("/tmp/gnu-design-host-timeout.stderr").write_bytes(error.stderr or b"")
+            raise
         finally:
             server.shutdown()
             server.server_close()

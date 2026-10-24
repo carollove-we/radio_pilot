@@ -519,6 +519,34 @@ td small {
   min-height: 0;
   flex: 1;
 }
+.experiment-view .workspace-body {
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+.experiment-results {
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+.prediction-result {
+  padding: 14px 0;
+  border-top: 1px solid #e4ece7;
+}
+.prediction-result small {
+  display: block;
+  margin: 6px 0;
+}
+.prediction-result p {
+  margin: 6px 0;
+}
+.design-selector {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 10px;
+  font-size: 12px;
+}
+.design-selector select {
+  width: 180px;
+}
 .palette {
   border-right: 1px solid #e0e9e5;
   display: flex;
@@ -1165,6 +1193,17 @@ td small {
   }
 }
 @media (max-width: 850px) {
+  .experiment-view .workspace-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(280px, 1fr) minmax(140px, 35vh);
+  }
+  .experiment-view .right-panel {
+    display: block;
+    position: static;
+    width: auto;
+    min-height: 0;
+    overflow: auto;
+  }
   .templates {
     grid-template-columns: 1fr 1fr;
   }

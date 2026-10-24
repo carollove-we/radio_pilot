@@ -11,6 +11,7 @@ from gnu_radio_review.hardware import hardware_review_issues
 from gnu_radio_review.stages import release_ready
 from gnu_radio_review.store import ReviewArtifactStore
 from gnu_radio_review.task_spec import TaskSpecStore
+from gnu_radio_review.designs import DesignStore, conversation_state
 from gnu_radio_validation import validated
 
 from .activity import ActivityEvidence, message_activity
@@ -84,6 +85,15 @@ class Tasks:
     def project(self, task_id):
         self.artifacts.state(task_id)
         project = self.repository.get(task_id)
+        metadata = self.artifacts.state(task_id) / "design.json"
+        if project is None and metadata.exists():
+            design = json.loads(metadata.read_text())
+            owner = self.repository.get(design["conversation_id"])
+            if owner:
+                DesignStore(self.settings.runs / design["conversation_id"]).state(task_id)
+                project = {**owner, "task_id": task_id, "title": design["title"],
+                           "conversation_id": design["conversation_id"]}
+                self.events.link_design(design["conversation_id"], task_id)
         if project is None:
             raise WebError("PROJECT_MISSING", "Project not found", 404)
         return project
@@ -94,6 +104,7 @@ class Tasks:
         for state in self.settings.runs.glob("task-*"):
             if (
                 state.is_symlink()
+                or (state / "design.json").exists()
                 or self.repository.get(state.name)
                 or self.repository.hidden(state.name)
             ):
@@ -126,8 +137,8 @@ class Tasks:
     async def message(self, task_id, text):
         if not text.strip():
             raise WebError("EMPTY_MESSAGE", "Enter a message")
-        async with self.locks.setdefault(task_id, asyncio.Lock()):
-            project = self.project(task_id)
+        project = self.project(task_id)
+        async with self.locks.setdefault(project.get("conversation_id", task_id), asyncio.Lock()):
             if (
                 await self.bridge.busy(task_id, project["session_id"])
                 or task_id in self.runtime_running
@@ -135,8 +146,13 @@ class Tasks:
                 raise WebError(
                     "TASK_BUSY", "Wait for this task's current execution to finish", 409
                 )
+            if project.get("conversation_id"):
+                store = DesignStore(self.settings.runs / project["conversation_id"])
+                active = store.catalog()["active_design_id"]
+                if active != task_id:
+                    store.select(task_id, active)
             captured = await self.bridge.capture(project["session_id"], text)
-            TaskSpecStore().load(self.artifacts.state(task_id))
+            TaskSpecStore().conversation(self.artifacts.state(task_id))
             records = message_activity((captured or {}).get("info", {}))
             if records:
                 self.repository.reconcile_activity(task_id, records)
@@ -185,6 +201,7 @@ class Tasks:
         try:
             with task_state_lock(self.artifacts.state(task_id), blocking=False):
                 result = self._snapshot_locked(task_id)
+                result["designs"] = DesignStore(conversation_state(self.artifacts.state(task_id))).catalog()
                 result["snapshot_stale"] = False
                 self.snapshots[task_id] = copy.deepcopy(result)
                 return result
@@ -251,11 +268,15 @@ class Tasks:
             known = {b["id"] for b in index["blocks"]}
             if all(n["block_id"] in known for n in ir["nodes"]):
                 issues = hardware_review_issues(ir, index, environment)
-            changed = bool(active and active["epoch"] > 1) or (
+            first_ir_epoch = spec.get("requirements_epoch", 0) + 1 if spec else 1
+            changed = bool(active and active["epoch"] > first_ir_epoch) or (
                 not (state / "dsp-review.json").exists()
                 and any((state / "reviews").glob("*.json"))
             )
             for s in STAGES[2:]:
+                if (state / "design.json").exists() and s in {"dsp_core", "core_review"}:
+                    stages[s]["status"] = "optional"
+                    continue
                 if changed:
                     stages[s]["status"] = "invalidated"
             pointers = [
@@ -352,7 +373,8 @@ class Tasks:
                 if key in stages:
                     stages[key]["status"] = "running"
         statuses = {stage["status"] for stage in stages.values()}
-        agent_status = self.bridge.statuses.get(task_id, "idle")
+        agent_status = self.bridge.statuses.get(project.get("conversation_id", task_id),
+                                                self.bridge.statuses.get(task_id, "idle"))
         status = (
             "completed"
             if release_ready(delivery, analysis) and not integrity

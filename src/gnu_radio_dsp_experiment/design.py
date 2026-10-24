@@ -120,13 +120,24 @@ def check_input_basis(
             message,
             scope="task",
             task_id=task_spec["task_id"],
-            task_spec_id=task_spec["task_spec_id"],
-            original_user_message_id=refs["original_user_message_id"],
-            latest_user_message_id=refs["latest_user_message_id"],
+            **refs,
         )
 
     if basis["task_spec_id"] != task_spec["task_spec_id"]:
         invalid("simulation input basis does not cite the current TaskSpec")
+    if task_spec.get("schema_version") == "task-spec/v4":
+        required = {r["id"] for r in task_spec["requirements"]}
+        cited = set()
+        for claim in basis["claims"]:
+            if claim["source_kind"] == "requirement" and claim["source_ref"] in required:
+                cited.add(claim["source_ref"])
+            elif claim["source_kind"] == "original_ir" and claim["source_ref"] == original["artifact"]["ir_id"]:
+                continue
+            else:
+                invalid("input basis must cite current design requirement IDs or the original IR")
+        if cited != required:
+            invalid("input basis must cover all current effective requirements")
+        return
     message_ids = {message["message_id"] for message in task_spec["messages"]}
     clarification_refs = {
         f"{item['message_id']}:{item['call_id']}:{question_index}"
@@ -331,6 +342,8 @@ def materialize(
 
 def validate_predictions(document: dict[str, Any]) -> None:
     plan = document["simulation_plan"]
+    if document.get("schema_version") == "dsp-experiment/v3":
+        plan = {**plan, "assets": document["simulation_flowgraph"]["assets"]}
     if plan.get("measurement_program"):
         validate_measurement_program(plan)
         outputs = {

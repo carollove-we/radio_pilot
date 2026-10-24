@@ -59,6 +59,13 @@ def load_reader(
                 if k not in {"instruction", "active_ir", "recorded", "handoff"}
             }
         }
+        if spec.get("schema_version") == "task-spec/v4":
+            from .reads import save_item
+            conversation = context["conversation"]
+            context["conversation"] = {**conversation, "messages": conversation["messages"][-20:],
+                                       "clarifications": conversation.get("clarifications", [])[-10:],
+                                       "event_order": conversation.get("event_order", [])[-30:]}
+            context["full_conversation_ref"] = {"artifact_id": save_item(state_dir, conversation)}
     elif scope == "original":
         from gnu_radio_flowgraph_ir.current import read_active_ir
 
@@ -127,6 +134,7 @@ def _pins(state_dir: Path, index: Path, environment: Path, dependencies=()) -> s
         state_dir / name
         for name in (
             "task-spec.json",
+            "task-epoch.json",
             "workflow-recovery.json",
             "active-ir.json",
             "flowgraph-ir.json",
@@ -365,6 +373,22 @@ def main(argv=None):
                 print(encoded(result).decode())
                 return 0
             stage = None
+            if args.scope == "task" and not (args.state_dir / "task-spec.json").exists():
+                from .task_spec import TaskSpecStore
+                from .designs import DesignStore
+                from .reads import save_item
+                conversation = TaskSpecStore().conversation(args.state_dir)
+                result = {
+                    "task_id": args.state_dir.name, "scope": "task", "stage": "chat",
+                    "task_spec": None, "designs": DesignStore(args.state_dir).catalog(),
+                    "conversation": {**conversation, "messages": conversation["messages"][-20:],
+                                     "clarifications": conversation.get("clarifications", [])[-10:],
+                                     "event_order": conversation.get("event_order", [])[-30:]},
+                    "full_conversation_ref": {"artifact_id": save_item(args.state_dir, conversation)},
+                    "instruction": "No design requirements exist. Answer ordinary questions directly. For a requested new design, summarize its current requirements from context and publish a structured handoff using workflow_design_create, citing trusted source references.",
+                }
+                print(encoded(result).decode())
+                return 0
             if not args.context_id and args.agent == "simulation-analyst":
                 from .planner_stage import stage_context
                 from .stages import STAGES

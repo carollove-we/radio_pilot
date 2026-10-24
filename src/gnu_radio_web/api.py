@@ -21,6 +21,7 @@ from .models import (
     QuestionReply,
 )
 from .tasks import TEMPLATES
+from gnu_radio_review.designs import DesignStore, conversation_state
 
 ALLOWED_ORIGINS = {
     "http://localhost:5173",
@@ -219,6 +220,19 @@ def routes(tasks, runtime, spawn):
     async def message(task_id: str, request: Message):
         await tasks.message(task_id, request.text)
         return {"accepted": True}
+
+    @router.get("/tasks/{task_id}/designs")
+    async def designs(task_id: str):
+        tasks.project(task_id)
+        return DesignStore(conversation_state(tasks.artifacts.state(task_id))).catalog()
+
+    @router.post("/tasks/{task_id}/designs/select")
+    async def select_design(task_id: str, request: dict):
+        project = tasks.project(task_id)
+        if await tasks.bridge.busy(task_id, project["session_id"]):
+            raise WebError("TASK_BUSY", "Wait for the current Agent turn before switching designs", 409)
+        store = DesignStore(conversation_state(tasks.artifacts.state(task_id)))
+        return store.select(request["design_id"], request.get("expected_active_design_id"))
 
     @router.post("/tasks/{task_id}/continue", status_code=202)
     async def continue_task(task_id: str):

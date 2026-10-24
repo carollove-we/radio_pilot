@@ -41,6 +41,17 @@ export function useEvents(
       socket.onmessage = (e) => {
         const event = JSON.parse(e.data);
         onEvent(event);
+        if (event.type === "design_activity") {
+          for (const key of [
+            "task",
+            "messages",
+            "agents",
+            "artifacts",
+            "agent-events",
+          ])
+            void client.invalidateQueries({ queryKey: [key, id] });
+          return;
+        }
         if (event.type === "state_updated")
           client.setQueryData(["task", id], event.state as State);
         if (

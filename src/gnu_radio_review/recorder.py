@@ -47,6 +47,8 @@ class DspReviewRecorder:
             raise ValueError(f"hardware review prevents plausible verdict: {issues}")
 
         artifact = copy.deepcopy(document)
+        if context.get("task_binding"):
+            artifact["task_binding"] = context["task_binding"]
         artifact["review_state_id"] = context["review_state_id"]
         if context["task_spec_id"] is not None:
             artifact["task_spec_id"] = context["task_spec_id"]

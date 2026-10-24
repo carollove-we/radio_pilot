@@ -72,10 +72,15 @@ def chunk_response(data: bytes, base: dict, start: int, limit: int, reserve=256)
 
 
 def reference_index(spec: dict) -> dict:
+    if spec.get("schema_version") == "task-spec/v4":
+        return {"task_spec_id": spec["task_spec_id"], "design_id": spec["design_id"],
+                "requirement_ids": [r["id"] for r in spec["requirements"]]}
     return {
         "task_spec_id": spec["task_spec_id"],
         "original_user_message_id": spec["messages"][0]["message_id"],
         "latest_user_message_id": spec["messages"][-1]["message_id"],
+        **({"requirement_ids": [r["id"] for r in spec["requirements"]],
+            "design_id": spec["design_id"]} if spec.get("schema_version") == "task-spec/v4" else {}),
         "answered_clarification_refs": [
             f"{item['message_id']}:{item['call_id']}:{index}"
             for item in spec.get("clarifications", [])
@@ -244,7 +249,7 @@ def bundle(scope: str, context: dict, spec: dict, stage: str | None = None) -> d
         else:
             complete_original = stage == "experiment_design" or (
                 stage == "experiment_review" and (not experiment or
-                    experiment["document"].get("schema_version") == "dsp-experiment/v2")
+                    experiment["document"].get("schema_version") in {"dsp-experiment/v2", "dsp-experiment/v3"})
             )
             original = content.pop("original_ir", None) if not complete_original else None
             if original:
@@ -273,6 +278,8 @@ def bundle(scope: str, context: dict, spec: dict, stage: str | None = None) -> d
                     for k, v in experiment.items()
                     if k not in {"core", "simulation_flowgraph"}
                 }
+                if experiment["document"].get("schema_version") == "dsp-experiment/v3":
+                    content["experiment"]["document"].pop("simulation_flowgraph", None)
                 content["simulation_graph"] = experiment["simulation_flowgraph"]
         blocks = content.get("block_descriptions", [])
         if core and stage != "core_selection":
@@ -353,6 +360,11 @@ class EvidenceReader:
         self.state_dir, self.scope, self.spec = state_dir, scope, spec
         self.limit = output_budget()
         if not assembled:
+            if spec.get("schema_version") == "task-spec/v4":
+                from .task_spec import TaskSpecStore
+                from gnu_radio_flowgraph_ir.current import task_binding
+                context = {**context, "task_binding": task_binding(state_dir),
+                           "requirement_sources": TaskSpecStore().requirement_sources(state_dir, spec)}
             from .sources import source_evidence
 
             external = source_evidence(state_dir, scope)

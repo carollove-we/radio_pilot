@@ -1,11 +1,14 @@
 import copy
 import re
+from contextlib import contextmanager
 
 from gnu_radio_artifact_schema import validate_flowgraph_draft
+from gnu_radio_artifacts.attempts import execution_lease
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.current import (
     advance_active_ir,
     read_active_ir,
+    require_task_epoch,
     task_state_lock,
     write_pointer,
 )
@@ -13,6 +16,15 @@ from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 
 from .errors import WebError
 from .repository import now
+
+
+@contextmanager
+def _edit_lease(state):
+    try:
+        with execution_lease(state):
+            yield
+    except BlockingIOError as error:
+        raise WebError("TASK_BUSY", "Wait for the current execution or edit before changing this design", 409) from error
 
 
 class GraphService:
@@ -93,7 +105,11 @@ class GraphService:
 
     def mutate(self, task_id, request):
         state = self.artifacts.state(task_id)
-        with task_state_lock(state):
+        with _edit_lease(state), task_state_lock(state):
+            try:
+                require_task_epoch(state, request.expected_epoch)
+            except ValueError as error:
+                raise WebError("STALE_EPOCH", str(error), 409) from error
             active = read_active_ir(state)
             if active is None:
                 raise WebError("IR_MISSING", "Planner has not recorded an IR", 409)
@@ -149,6 +165,10 @@ class GraphService:
                 )
                 write_pointer(state / "flowgraph-ir.json", artifact)
                 active = advance_active_ir(state, new_id, changed=True, previous=active)
+                if (state / "design.json").exists():
+                    for old in (state / "flowgraphs").glob("*.json"):
+                        if old != history:
+                            old.unlink()
                 self.repository.copy_layout(task_id, request.base_ir_id, new_id)
                 self.repository.activity(task_id, "graph-edited")
             return {

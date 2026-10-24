@@ -193,6 +193,8 @@ class DspExperimentWorkflow:
 
     @validated
     def core_submit(self, document: dict[str, Any]) -> dict[str, Any]:
+        if (self.state_dir / "design.json").exists():
+            raise ValueError("independent designs use one complete experiment; core submission is legacy-only")
         validate_document(document, "dsp-core-selection-v1.schema.json", "DSP core selection")
         original, clearance, index, _ = self.original()
         task_spec = TaskSpecStore().load(self.state_dir)
@@ -323,6 +325,8 @@ class DspExperimentWorkflow:
     @validated
     def core_review(self, document: dict[str, Any], *, reviewer_session: str | None = None,
                     evidence_receipt: str | None = None) -> dict[str, Any]:
+        if (self.state_dir / "design.json").exists():
+            raise ValueError("independent designs use one complete experiment; core review is legacy-only")
         validate_document(document, "dsp-core-review-v1.schema.json", "DSP core review")
         core = self.core()
         if (document["flowgraph_ir_id"] != core["document"]["flowgraph_ir_id"] or
@@ -421,7 +425,8 @@ class DspExperimentWorkflow:
     @staticmethod
     def _attach_output_paths(document: dict[str, Any], graph: dict[str, Any]) -> None:
         """Use cwd-relative captures so direct execution never writes to host /tmp."""
-        declared = {asset["id"]: asset for asset in document["simulation_plan"]["assets"]}
+        from .complete import assets
+        declared = {asset["id"]: asset for asset in assets(document)}
         for asset in graph["assets"]:
             if asset["direction"] != "output":
                 continue
@@ -431,7 +436,12 @@ class DspExperimentWorkflow:
 
 
     @validated
-    def submit(self, document: dict[str, Any]) -> dict[str, Any]:
+    def submit(self, document: dict[str, Any], *, expected_epoch=None, expected_experiment_id=None) -> dict[str, Any]:
+        if (self.state_dir / "design.json").exists() and document.get("schema_version") != "dsp-experiment/v3":
+            raise ValueError("independent designs require one dsp-experiment/v3 document")
+        if document.get("schema_version") == "dsp-experiment/v3":
+            from .complete import submit
+            return submit(self, document, expected_epoch=expected_epoch, expected_experiment_id=expected_experiment_id)
         original, clearance, index, environment = self.original()
         approved_core, core_review = self.experiment_core(document)
         validate_dsp_experiment(document)
@@ -477,6 +487,9 @@ class DspExperimentWorkflow:
     def experiment(self) -> dict[str, Any]:
         artifact = _json(self.state_dir / "dsp-experiment.json")
         document = artifact["document"]
+        if document.get("schema_version") == "dsp-experiment/v3":
+            from .complete import experiment
+            return experiment(self, artifact)
         original, clearance, index, environment = self.original()
         approved_core, core_review = self.experiment_core(document)
         if document["core_review_id"] != (core_review["core_review_id"] if core_review else None):
@@ -507,6 +520,10 @@ class DspExperimentWorkflow:
 
     @verified
     def context(self) -> dict[str, Any]:
+        if (self.state_dir / "design.json").exists() or ((self.state_dir / "dsp-experiment.json").exists() and
+                _json(self.state_dir / "dsp-experiment.json")["document"].get("schema_version") == "dsp-experiment/v3"):
+            from .complete import context
+            return context(self)
         depend(self.state_dir / "dsp-experiment.json")
         core_context = self.core_context()
         if not (self.state_dir / "dsp-experiment.json").is_file():
@@ -555,6 +572,8 @@ class DspExperimentWorkflow:
     @verified
     def recorded_context(self) -> dict[str, Any]:
         """Current immutable metadata for display; never authorizes execution."""
+        if (self.state_dir / "design.json").exists():
+            return self.context()
         depend(self.state_dir / "dsp-experiment.json")
         base = self.core_context()
         if not (self.state_dir / "dsp-experiment.json").is_file():
@@ -788,7 +807,8 @@ class DspExperimentWorkflow:
         fixture_assets = {fixture["asset_id"] for fixture in
                           experiment["document"]["simulation_plan"]["fixtures"]}
         fixture_directory = self.experiment_directory(experiment) / "fixtures"
-        declared = {asset["id"]: asset for asset in experiment["document"]["simulation_plan"]["assets"]}
+        from .complete import assets
+        declared = {asset["id"]: asset for asset in assets(experiment["document"])}
         for asset in experiment["simulation_flowgraph"]["assets"]:
             path = absolute_path(asset["path"]) if asset["direction"] == "input" else Path(asset["path"])
             if asset["direction"] == "input":

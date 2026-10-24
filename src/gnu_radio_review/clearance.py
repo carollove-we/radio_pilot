@@ -46,6 +46,8 @@ class ReviewerClearanceRecorder:
             for field in ("task_spec_id", "active_ir_epoch"):
                 if review.get(field) != context[field]:
                     raise ValueError(f"review {field} does not match the current trusted context")
+        if context.get("task_binding") and review.get("task_binding") != context["task_binding"]:
+            raise ValueError("review session/task/epoch binding is stale")
         if review.get("verdict") != "plausible":
             raise ValueError("only a plausible review can clear a flowgraph for simulation")
         issues = hardware_review_issues(flowgraph_ir, block_index, environment)
@@ -72,6 +74,8 @@ class ReviewerClearanceRecorder:
         if context["task_spec_id"] is not None:
             clearance["task_spec_id"] = context["task_spec_id"]
             clearance["active_ir_epoch"] = context["active_ir_epoch"]
+        if context.get("task_binding"):
+            clearance["task_binding"] = context["task_binding"]
         clearance["artifact"] = {
             "clearance_id": self.content_id(clearance),
             "recorded_at": self.clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),

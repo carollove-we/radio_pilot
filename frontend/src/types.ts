@@ -79,7 +79,12 @@ export type Layout = {
   workspace: Record<string, unknown>;
 };
 export type State = {
-  artifact_diagnostics?: Array<{path: string; error: string}>;
+  designs?: {
+    conversation_id: string;
+    active_design_id: string | null;
+    designs: { design_id: string; title: string }[];
+  };
+  artifact_diagnostics?: Array<{ path: string; error: string }>;
   snapshot_stale?: boolean;
   project: Project;
   status: string;

@@ -62,6 +62,10 @@ class ReviewArtifactStore:
         versioned_path = self.history_dir / f"{review_id}.json"
         write_immutable(versioned_path, review)
         write_pointer(self.latest_path, review)
+        if (self.latest_path.parent / "design.json").exists():
+            for old in self.history_dir.glob("*.json"):
+                if old != versioned_path:
+                    old.unlink()
         return versioned_path
 
     def _paths(self) -> list[Path]:

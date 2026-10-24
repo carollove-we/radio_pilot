@@ -1,98 +1,70 @@
 ---
 name: gnu-radio-workflow
-description: Organize GNU Radio design, independent review, DSP experiments, explanations, requirement changes and blocked-task recovery inside this project's OpenCode host.
+description: Organize independent GNU Radio designs, current requirements, complete simulation experiments, review, execution and recovery in this OpenCode project.
 ---
 
-Use trusted TaskSpec for effective requirements and conversation for user intent.
-Read `gnu-radio-workflow_status` or task context when current evidence is needed.
-Status and recommended stages are advice; only backend checks grant permission.
+Conversation history is separate from effective requirements. Ordinary questions,
+explanations and control messages never create or expand TaskSpec.
 
-## Interpret the current request
+Planner synthesizes a concise structured handoff from the conversation for the
+requested design. Call workflow_design_create with title, summary and the complete
+current requirements: each item has a stable id, summarized text and sources
+(source_kind/source_ref). Summaries need not quote user wording. Reconcile later
+corrections, distinguish confirmed requirements from unresolved matters, and leave
+unrelated chat/questions and retired values out. Cite the trusted messages or
+clarification answers supporting each item; do not invent requirements. Backend
+checks structure and source membership; independent Reviewer checks the summary
+against the cited originals as well as the IR.
+Keep the handoff focused on engineering goals, signal/file specifications and
+effective constraints. Do not repeat this skill's tool-routing instructions as
+design requirements.
 
-Use the full conversation, including question context and negation. Do not classify
-intent by keywords. Explain a known report or progress directly; delegate a bounded
-investigation when it needs Analyst or Reviewer expertise. "Why did it fail?" and
-"Do not change the sample rate, just explain" require explanation without retry.
+To revise the selected design, call workflow_design_requirements with the current
+expected_task_spec_id, expected_epoch and the ENTIRE current handoff. Only the
+latest snapshot is kept. Each task owns a persistent epoch, advanced by effective
+requirement or original-IR edits, including a restore to earlier content. Read
+current task_binding.epoch before editing; emit also requires expected_epoch.
+A stale request must reload context, never substitute a fresh epoch blindly.
+Clearance binds the root session, design task and epoch. Approvals themselves do
+not advance it. Switching designs does not advance either task's epoch.
+Use workflow_design_list/select for explicit design switching. No requirements or
+approvals are inherited. Clarify ambiguous new-design versus patch intent. Always
+use the returned design task_id; child assignments stay bound to it.
 
-"Continue", "retry", and "the environment is fixed" are recovery/control requests.
-Call `gnu-radio-workflow_resume` against the current block ID, inspect the actual
-checks and stop if blocked. A resumable result allows delegation; it grants no
-execution permission. Use retry=true only for the verified transient failure.
+Planner authors the complete original IR → independent original Reviewer → Analyst
+authors ONE dsp-experiment/v3 → independent experiment Reviewer → Analyst executes
+and records analysis → Planner delivers verified artifacts. No core file, core
+submission or core review is used. Legacy cached tasks remain readable.
 
-A change to goals, metrics, input, interfaces or design constraints requires
-`gnu-radio-workflow_update_requirements` **before** redesign or execution. This
-also applies to "continue, but change sample rate to 96 kHz". Read the current
-TaskSpec ID and trusted conversation references; send expected_task_spec_id,
-source_message_ids and/or source_answer_refs (message_id:call_id). Never copy or
-invent user prose. Mark superseded_sources when an entire earlier requirement
-source is retired; for a partial correction retain its other requirements and
-apply the later correction. A clarification such as "center frequency is 433 MHz"
-belongs to requirements if it answers a design question. "Yes, retry now" is
-control information. Clarify ambiguous design changes before proceeding.
+The experiment document contains the COMPLETE simulation_flowgraph (all sources,
+processing, sinks, assets, variables and edges) and simulation_plan (input_basis,
+fixtures, measurement_program, typed predictions). input_basis claims must cover
+every current requirement ID listed in references.requirement_ids, using those
+IDs rather than user-message IDs. Also cite original_ir when relying on its facts.
+Submit with current expected_epoch and expected_experiment_id (null before the
+first experiment). Experiment replacements have their own increasing generation,
+so restoring a method does not revive its old review. Use generated fixture:// inputs and task-private relative output captures.
+Analyst owns representative inputs, measurements and analytic predictions. Reviewer
+checks the complete method against the requirements and approved original,
+including functional coverage and simulation substitutions. Keep review records
+short; do not repeat the graph or measurement source in their summaries.
 
-Conversation capture never changes requirements or approvals. The first request
-initializes TaskSpec. Existing v1/v2 specs remain the migration baseline. Record
-only material changes; identical trusted sources are idempotent.
+Host status is advisory. Current content IDs, independent complete-evidence
+receipts and passing frozen predictions govern execution. Changing any experiment
+content revokes its approval. Actual hardware retains explicit operator approval,
+preflight and a separate runner. Offline success proves no hardware behavior.
 
-## Default work and responsibilities
+For native task, use the suggested stage or prompt JSON with stage and a short goal.
+Formal stages are original_review, experiment_design, experiment_review and
+experiment_execution. Diagnostic assignments are read-only and cannot advance state.
+Children use the host's task_id/context_id and return concise persisted artifact refs.
 
-Planner authors the complete original IR → independent Reviewer reviews original
-→ Analyst selects the exact core **and designs the complete experiment in the same
-assignment** → independent Reviewer reviews complete experiment → Analyst executes,
-attributes failures and records release → Planner delivers verified artifacts.
-A separate core review is optional, chosen for complexity or cost.
+Analyst calls experiment_execute once with exact expected IDs, reads the results,
+and submits report with attribution, uncertainty and route. Omit prediction_results;
+the host attaches verified observations. Test or measurement errors return to
+Analyst design/review; demonstrated original faults return to Planner.
 
-Planner owns intent, questions, requirement updates and original design. Analyst
-owns core selection, representative fixtures, boundary adapters, measurement code,
-frozen predictions, execution and attribution. Reviewer independently challenges
-the assigned evidence; Planner and Analyst never approve themselves.
-
-Native `task` accepts a one-sentence goal for the suggested formal stage. To choose
-another stage explicitly, encode prompt as `{"stage":"experiment_design","goal":"Design a complete experiment"}`.
-Use subagent_type=simulation-analyst for design/execution, dsp-reviewer for review.
-Supported formal stages: original_review, core_selection (optional), core_review
-(optional), experiment_design, experiment_review, experiment_execution. For an
-investigation use `{"stage":"diagnostic","goal":"Explain the recorded compiler failure"}`.
-Diagnostic children are read-only, may return conclusions and never advance state.
-The host generates task IDs, contexts and immutable references. Child prose is not
-a formal artifact. A formal child without its persisted result is incomplete.
-
-## Review, execution and delivery
-
-Original review compares effective requirements, algorithms, parameters,
-connections, interfaces and required environment/hardware bindings.
-Complete experiment review covers core functional coverage, exact original
-projection, internal edges and crossing boundaries; adapters, representative
-input, measurement code and precommitted predictions/tolerances; what a passing
-experiment supports and what remains unproven. Reuse established original-review
-facts; investigate new contradictions. New experiments use dsp-experiment/v2 with
-core_review_id=null unless an optional core review is explicitly referenced.
-
-Backend checks current versions, exact projection, immutable artifacts/hashes,
-independent full-evidence review and execution results. Core changes revoke the
-experiment review. Unreviewed/stale experiments cannot run. Dispatch success,
-resume success and readable historical reports do not authorize execution.
-
-Analyst calls experiment_execute once, reads evidence and submits analysis. It
-may omit automatically determined compile/simulation IDs; explicit IDs must match.
-Release needs passing frozen predictions, current approvals, original compilation
-and the Analyst's verified release. Offline DSP success proves no SDR reception,
-GUI display or audible output. Actual hardware keeps its existing explicit
-operator approval, preflight and runner; this skill never supplies that approval.
-
-## Failures and recovery
-
-Analyst first checks its projection, adapters, signal assumptions, measurement and
-prediction derivation. Revise these through a new experiment/review; route proven
-original faults to Planner with evidence. Never edit predictions to force retry.
-Persist blocked with blockage.reason_code (execution_environment, evidence or
-user_input), reason and conditions. Mechanical conditions use executable/file
-(with optional sha256); external facts use user_fact and need trusted user evidence
-plus independent review. Do not accept Analyst's assertion as proof of repair.
-
-Resume checks the current blocker and requirement/IR/experiment identities, no
-active execution, actual conditions and approval dependencies, preserving history.
-Unchanged design/evidence can return to Analyst execution; changed dependencies
-return to the earliest affected review. Old blockers without structured conditions
-require fresh user evidence and re-review. An unresolved blocker ends the attempt;
-never retry indefinitely. Report the exact missing condition and evidence needed.
+Explain known failures without retrying. Explicit recovery uses workflow_resume
+against the current blocker. Resume verifies conditions and permits reassignment,
+never execution approval. Use retry=true only after a verified transient repair.
+Missing evidence or unresolved conditions stop the attempt; report what is missing.

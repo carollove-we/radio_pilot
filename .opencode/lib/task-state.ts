@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 
 export const taskIDPattern = /^task-[0-9a-f]{16}$/;
 
@@ -42,5 +43,20 @@ export function stateForSession(
   worktree: string,
   sessionID: string,
 ): TaskState {
-  return stateForTaskID(worktree, taskIDForSession(sessionID));
+  return sessionStates.get(sessionID) ?? activeState(worktree, sessionID);
+}
+
+export function activeState(
+  worktree: string,
+  rootSessionID: string,
+): TaskState {
+  const root = stateForTaskID(worktree, taskIDForSession(rootSessionID));
+  const file = path.join(root.stateDir, "designs.json");
+  if (!existsSync(file)) return root;
+  const catalog = JSON.parse(readFileSync(file, "utf8"));
+  const id = catalog.active_design_id;
+  if (!id) return root;
+  if (!catalog.designs.some((d: any) => d.design_id === id))
+    throw new Error("Invalid active design");
+  return stateForTaskID(worktree, id);
 }

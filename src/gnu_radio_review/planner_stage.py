@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from gnu_radio_flowgraph_ir.current import POINTERS, read_active_ir, task_state_lock
+from gnu_radio_flowgraph_ir.current import POINTERS, read_active_ir, task_binding, task_state_lock
 
 from .stages import STAGES, assignment
 
@@ -53,6 +53,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
             "execution_attempts": attempts,
             "stage": "planning",
             "task_spec_id": task_spec_id,
+            "task_binding": task_binding(state_dir),
             "artifact_refs": {"task_spec_id": task_spec_id},
             "recommended_next_step": "planning",
             "approval_status": {},
@@ -90,7 +91,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         )
         feedback = values["original_review"]
     elif "clearance" in values:
-        if "core" not in values or verdict("core_review") == "revise_analyst":
+        if not (state_dir / "design.json").exists() and ("core" not in values or verdict("core_review") == "revise_analyst"):
             phase = "experiment_design"
             agent = STAGES[phase][0]
             feedback = values.get("core_review")
@@ -205,6 +206,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         else None
     )
     return {
+        "task_binding": task_binding(state_dir),
         "execution_status": execution_status,
         "execution_attempts": attempts,
         "stage": "original_review" if "clearance" not in values else "downstream",
@@ -258,7 +260,7 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
     action = tool.removeprefix("gnu-radio-dsp-experiment_")
     if action == "core_review":
         require(POINTERS["core"], "record the DSP core selection first")
-    if action == "submit":
+    if action == "submit" and not (state_dir / "design.json").exists():
         require(POINTERS["core"], "record the DSP core selection first")
     if action in {
         "review",

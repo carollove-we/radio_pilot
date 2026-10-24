@@ -39,6 +39,9 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
     mutationFn: () =>
       api(path, "POST", {
         base_ir_id: state.active_ir?.flowgraph_ir_id,
+        ...(state.active_ir?.epoch === undefined
+          ? {}
+          : { expected_epoch: state.active_ir.epoch }),
         experiment_id: state.context?.experiment?.artifact.experiment_id,
         review_id: state.context?.review?.review_id,
       }),

@@ -107,6 +107,13 @@ class ReviewContextBuilder:
                     or active_ir_epoch < 1):
                 raise ValueError("active IR epoch is invalid")
 
+        binding = None
+        if task_spec is not None and task_spec.get("schema_version") == "task-spec/v4":
+            binding = {"session_id": task_spec["source_session_id"],
+                       "task_id": task_spec["task_id"], "epoch": active_ir_epoch}
+            if active_ir is None or active_ir.get("task_binding") != binding:
+                raise ValueError("active IR session/task/epoch binding is invalid")
+
         return {
             "schema_version": self.SCHEMA_VERSION,
             "request": request,
@@ -114,6 +121,7 @@ class ReviewContextBuilder:
             "planner_intent": intent,
             "task_spec_id": task_spec_id,
             "active_ir_epoch": active_ir_epoch,
+            **({"task_binding": binding} if binding else {}),
             "flowgraph_ir_id": flowgraph_ir_id,
             "review_state_id": self._review_state_id(
                 flowgraph_ir_id,
@@ -121,6 +129,7 @@ class ReviewContextBuilder:
                 environment_snapshot_id,
                 task_spec_id,
                 active_ir_epoch,
+                binding,
             ),
             "block_snapshot_id": block_snapshot_id,
             "environment_snapshot_id": environment_snapshot_id,
@@ -142,6 +151,7 @@ class ReviewContextBuilder:
         environment_snapshot_id: str,
         task_spec_id: str | None = None,
         active_ir_epoch: int | None = None,
+        task_binding: dict | None = None,
     ) -> str:
         fingerprint = json.dumps(
             {
@@ -150,6 +160,7 @@ class ReviewContextBuilder:
                 "environment_snapshot_id": environment_snapshot_id,
                 "task_spec_id": task_spec_id,
                 "active_ir_epoch": active_ir_epoch,
+                **({"task_binding": task_binding} if task_binding else {}),
             },
             sort_keys=True,
             separators=(",", ":"),

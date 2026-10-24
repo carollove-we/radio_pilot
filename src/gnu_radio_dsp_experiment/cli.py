@@ -27,6 +27,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument("--retry", action="store_true", help="Explicitly retry a failed execution attempt")
     parser.add_argument("--document")
+    parser.add_argument("--expected-epoch", type=int)
+    parser.add_argument("--expected-current-experiment-id")
     parser.add_argument("--expect-ir-id")
     parser.add_argument("--expect-experiment-id")
     parser.add_argument("--expect-review-id")
@@ -40,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
             args.expect_ir_id, args.expect_experiment_id, args.expect_review_id,
         )):
             raise ValueError("execution stages require expected IR, experiment, and review IDs")
-        with execution_lease(args.state_dir) if args.action in {"execute", "compile", "run", "finalize"} else nullcontext(), task_state_lock(args.state_dir):
+        with execution_lease(args.state_dir) if args.action in {"submit", "core-submit", "execute", "compile", "run", "finalize"} else nullcontext(), task_state_lock(args.state_dir):
             workflow = DspExperimentWorkflow(
                 args.state_dir, args.task_id, args.index, args.environment, args.timeout,
                 expected_ir_id=args.expect_ir_id,
@@ -59,6 +61,8 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError("document must be a JSON object")
                 kwargs = {"reviewer_session": args.reviewer_session,
                           "evidence_receipt": args.evidence_receipt} if args.action in {"core-review", "review"} else {}
+                if args.action == "submit":
+                    kwargs = {"expected_epoch": args.expected_epoch, "expected_experiment_id": args.expected_current_experiment_id or None}
                 result = {"core-submit": workflow.core_submit,
                           "core-review": workflow.core_review,
                           "submit": workflow.submit, "review": workflow.review,

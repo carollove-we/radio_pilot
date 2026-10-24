@@ -204,7 +204,7 @@ IR 版本推进时按节点 ID 复制旧位置到新 IR 的布局键。
 
 空对话只创建主 session 和项目元数据，不写用户消息、不建 TaskSpec、不运行模型。
 首条用户消息：`/session/:id/message` 的 `noReply=true` → 原有
-trusted-task-spec 插件持久化用户消息 → 校验 TaskSpec 存在 → `prompt_async` 启动
+trusted-task-spec 插件持久化用户消息 → 校验可信 conversation 存在 → `prompt_async` 启动
 顶层 Planner。继续执行使用 `synthetic=true` 的控制消息，它不会混入真实用户消息。
 追问通过原有 question reply 接口回答，插件保留消息、问答及 `event_order` 的来源。
 
@@ -271,13 +271,13 @@ Dashboard 提供空白、实信号增益、IQ 幅度、硬件设计需求模板�
 Blocked / Archived 分类。需求模板交给 Planner 生成合法 IR，走全部审批，不内置审批。
 
 Workspace 显示九个流程阶段，三栏为 Registry / React Flow /
-Properties 或 Agent。内容 Tab 有 Graph、Agent、TaskSpec、IR、DSP Core、Experiment、
-Simulation、Execution、Generated GRC、Generated Python、Logs、Artifacts。端口显示 domain /
+Properties 或 Agent。内容 Tab 有 Graph、Agent、TaskSpec、IR、Experiment、
+Execution、Generated GRC、Generated Python、Logs、Artifacts。端口显示 domain /
 dtype，连接使用 IR 的实际 source / target handle ID；后端负责语义验证。
 
 工作区已移除整个执行顶栏及其说明 / 操作反馈。流程由既定 Planner → Reviewer →
 Analyst 链路推进，用户通过 Agent 对话提出修改、继续任务或回答追问。校验结果随
-任务状态显示在 Properties；Simulation / Artifacts 等内容页继续查看正式报告。
+任务状态显示在 Properties；Experiment 显示只读完整模拟图，右栏合并仿真结果、预测、实测值和推导。独立 Simulation 和 DSP Core 导航已移除。设计选择器在同一会话的独立任务之间切换，最终执行始终携带所选 task_id 与 epoch。
 内容导航中的 Projects 返回项目列表，底栏显示任务名称、当前 IR ID / epoch 和运行
 状态。Agent / Web runtime 忙碌状态仍独立于 completed / blocked 结论，运行中
 Agent 消息发送继续禁用。后端既有诊断 / 控制接口保留，但内容导航不触发这些操作。
@@ -289,13 +289,13 @@ API 还按精确任务状态目录及项目工作目录清理旧版编译、仿�
 该入口控制 Agent；Execution 页发起的独立最终流图或硬件运行仍通过各自停止按钮控制。
 
 同一项目的后续消息使用原 OpenCode 主会话 ID，既有消息、可信 TaskSpec、IR 和持久化
-产物保留。停止本身不修改需求或使审批失效；新增用户消息会更新 TaskSpec，并按既有
+产物保留。停止本身不修改需求或使审批失效；新增用户消息只保存对话；仅 Planner 显式提交有效交接才更新 TaskSpec，并按既有
 规则使旧审批失效。API 的最近 100 条消息是 UI 显示范围，不是模型的上下文截断规则。
 模型上下文由 OpenCode 管理，长会话可自动压缩。Reviewer / Analyst 是独立子会话；
 `task` 使用原 child session ID 才复用子会话历史，新 child session 只接收交接内容及工具
 读取的正式证据，Planner 不会自动取得全部子会话对话。停止时尚未产出的内容不能恢复。
 
-Simulation 展示实验 / 可选核心审批身份、输入依据、fixture / hashes、适配器、冻结预测 / 容差、
+Experiment 用不可编辑的 Canvas 显示全部模拟节点与连线，右栏展示实验审批、冻结预测 / 容差、
 实际输出 / 指标比较以及日志。页面明确：仿真仅验证获批 DSP 核心的冻结测试条件。
 GRC / Python 和所有 trust-critical JSON 默认只读。
 

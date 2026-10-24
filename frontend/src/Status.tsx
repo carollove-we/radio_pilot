@@ -8,7 +8,7 @@ export function executionRunning(state: State) {
 const labels: Record<string, string> = {
   original_ir: "Design",
   original_review: "1 · Original review",
-  experiment: "Core & experiment design",
+  experiment: "Experiment design",
   experiment_review: "2 · Full experiment review",
   simulation: "Simulation",
   delivery: "Delivery",

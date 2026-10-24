@@ -29,10 +29,10 @@ def _canonical(document: dict[str, Any]) -> bytes:
 
 
 class TaskSpecStore:
-    """Capture trusted conversation; explicitly publish immutable requirements.
+    """Capture trusted conversation; load explicitly published design handoffs.
 
-    The OpenCode plugin obtains the root session's messages using the host SDK.
-    No Planner or Reviewer tool accepts a replacement request as an argument.
+    The host captures originals; Planner summarizes only the selected design.
+    Legacy transcript-based snapshots remain readable.
     """
 
     @staticmethod
@@ -54,6 +54,7 @@ class TaskSpecStore:
         messages: list[dict[str, Any]],
         clarifications: list[dict[str, Any]] | None = None,
         event_order: list[dict[str, Any]] | None = None,
+        *, capture_only: bool = False,
     ) -> dict[str, Any]:
         task_id = self.task_id_for_session(source_session_id)
         if state_dir.name != task_id or not TASK_ID.fullmatch(task_id):
@@ -115,6 +116,8 @@ class TaskSpecStore:
                 if conversation[key][:len(old)] != old:
                     raise ValueError(f"trusted {dict(messages='user-message history', clarifications='question-answer history', event_order='interaction order')[key]} changed or was truncated")
         self._atomic_write(log, json.dumps(conversation, ensure_ascii=False, indent=2) + "\n")
+        if capture_only:
+            return previous or {"task_id": task_id, "task_spec_id": None}
         if previous is not None:
             # Migration uses the immutable old spec as baseline; capture alone
             # never revokes an approval or reinterprets historical conversation.
@@ -131,6 +134,8 @@ class TaskSpecStore:
         return self._publish(state_dir, spec)
 
     def conversation(self, state_dir: Path) -> dict[str, Any]:
+        from .designs import conversation_state
+        state_dir = conversation_state(state_dir)
         path = state_dir / "conversation.json"
         if path.is_symlink():
             raise ValueError("conversation must not be a symlink")
@@ -215,7 +220,7 @@ class TaskSpecStore:
             raise ValueError("current TaskSpec pointer must not be a symlink")
         spec = read_json(current)
         if not isinstance(spec, dict) or spec.get("schema_version") not in {
-            TASK_SPEC_VERSION, PREVIOUS_TASK_SPEC_VERSION, LEGACY_TASK_SPEC_VERSION,
+            TASK_SPEC_VERSION, PREVIOUS_TASK_SPEC_VERSION, LEGACY_TASK_SPEC_VERSION, "task-spec/v4",
         }:
             raise ValueError("current TaskSpec has an invalid schema version")
         expected_source = (
@@ -224,12 +229,17 @@ class TaskSpecStore:
         )
         if spec.get("source") != expected_source:
             raise ValueError("current TaskSpec has no trusted source declaration")
-        if spec.get("task_id") != state_dir.name or spec.get("task_id") != self.task_id_for_session(
-            spec.get("source_session_id")
-        ):
+        owner = spec.get("conversation_id", spec.get("task_id"))
+        if spec.get("task_id") != state_dir.name or owner != self.task_id_for_session(spec.get("source_session_id")):
             raise ValueError("current TaskSpec does not belong to this task")
         if spec.get("task_spec_id") != self.content_id(spec):
             raise ValueError("current TaskSpec content does not match its ID")
+        if spec["schema_version"] == "task-spec/v4":
+            from .designs import DesignStore
+            DesignStore(state_dir.parent / owner).state(state_dir.name)
+            if not spec.get("summary") or not spec.get("requirements"):
+                raise ValueError("design has no effective requirements")
+            return spec
         messages = spec.get("messages")
         if not isinstance(messages, list) or not messages:
             raise ValueError("current TaskSpec has no user messages")
@@ -254,7 +264,28 @@ class TaskSpecStore:
         return spec
 
     @staticmethod
+    def requirement_sources(state_dir: Path, spec: dict) -> list[dict]:
+        """Resolve only cited originals for independent checks of model summaries."""
+        conversation = TaskSpecStore().conversation(state_dir)
+        messages = {m["message_id"]: m for m in conversation["messages"]}
+        answers = {f"{a['message_id']}:{a['call_id']}:{i}": {"question": a["questions"][i], "answers": a["answers"][i]}
+                   for a in conversation.get("clarifications", []) for i in range(len(a["answers"]))}
+        sources = {}
+        for requirement in spec["requirements"]:
+            for source in requirement["sources"]:
+                kind, ref = source["source_kind"], source["source_ref"]
+                value = messages.get(ref) if kind == "user_message" else answers.get(ref) if kind == "clarification_answer" else None
+                if value is None:
+                    raise ValueError("TaskSpec references an unknown trusted source")
+                sources[(kind, ref)] = {**source, "original": value}
+        return list(sources.values())
+
+    @staticmethod
     def request_text(spec: dict[str, Any]) -> str:
+        if spec.get("schema_version") == "task-spec/v4":
+            return "\n\n".join([spec["summary"], *(
+                f"{item['id']}: {item['text']}" for item in spec["requirements"]
+            )])
         parts: list[str] = []
         messages = {item["message_id"]: item for item in spec["messages"]}
         clarifications = {
@@ -386,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gra-task-spec")
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--source-session-id", required=True)
+    parser.add_argument("--capture-only", action="store_true")
     args = parser.parse_args(argv)
     try:
         document = json.load(sys.stdin)
@@ -404,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
         with task_state_lock(args.state_dir):
             spec = TaskSpecStore().record(
                 args.state_dir, args.source_session_id, messages, clarifications, event_order,
+                capture_only=args.capture_only,
             )
         json.dump({"task_id": spec["task_id"], "task_spec_id": spec["task_spec_id"]}, sys.stdout)
         sys.stdout.write("\n")

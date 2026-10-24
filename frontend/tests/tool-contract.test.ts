@@ -28,8 +28,15 @@ with tempfile.TemporaryDirectory() as d:
     context = {'task_spec': {'task_spec_id': 'task-spec-'+'b'*16, 'messages': [{'message_id':'msg_original'}]},
                'core': {'artifact': {'core_id':'dsp-core-'+'c'*16}},
                'core_review': {'core_review_id':'dsp-core-review-'+'d'*16}}
+    experiment = _document(SimpleNamespace(state_dir=state,core_context=lambda:context))
+    plan = experiment['simulation_plan']
+    for claim in plan['input_basis']['claims']:
+        if claim['source_kind'] != 'original_ir': claim.update(source_kind='requirement',source_ref='goal')
+    graph = flowgraph_document()
+    graph.update(assets=plan['assets'], variables=plan['variables'], nodes=plan['adapter_nodes'] + [graph['nodes'][1]], connections=plan['adapter_connections'])
+    experiment = {'schema_version':'dsp-experiment/v3','flowgraph_ir_id':experiment['flowgraph_ir_id'], 'simulation_flowgraph': graph, 'simulation_plan': {k:v for k,v in plan.items() if k in {'input_basis','fixtures','measurement_program','predictions'}}}
     print(json.dumps({'ir':flowgraph_document(), 'review':review_document('flowgraph-ir-'+'a'*16),
-                      'experiment': _document(SimpleNamespace(state_dir=state,core_context=lambda:context))}))
+                      'experiment': experiment}))
 `,
     ],
     { cwd: root, encoding: "utf8" },
@@ -116,18 +123,27 @@ it("matches Python JSON Schema validation on full objects and rejects errors bef
       args: {
         ...(name === "gnu-radio-flowgraph-ir_emit" ? {} : { task_id }),
         document,
+        ...([
+          "gnu-radio-flowgraph-ir_emit",
+          "gnu-radio-dsp-experiment_submit",
+        ].includes(name)
+          ? { expected_epoch: 1 }
+          : {}),
+        ...(name === "gnu-radio-dsp-experiment_submit"
+          ? { expected_experiment_id: null }
+          : {}),
       },
       valid,
     });
   }
   add("gnu-radio-dsp-experiment_submit", fixtures.experiment, true);
   const relativeCapture = structuredClone(fixtures.experiment);
-  relativeCapture.simulation_plan.assets[1].path = "captures/result.f32";
+  relativeCapture.simulation_flowgraph.assets[1].path = "captures/result.f32";
   add("gnu-radio-dsp-experiment_submit", relativeCapture, true);
   for (const mutate of [
     (d: any) => (d.simulation_plan.fixtures[0].sample_count = 1200000),
-    (d: any) => (d.simulation_plan.assets[0].path = "relative.cf32"),
-    (d: any) => (d.simulation_plan.assets[1].path = "/etc/result.f32"),
+    (d: any) => (d.simulation_flowgraph.assets[0].path = "relative.cf32"),
+    (d: any) => (d.simulation_flowgraph.assets[1].path = "/etc/result.f32"),
     (d: any) => (d.simulation_plan.measurement_program.timeout_seconds = 180),
     (d: any) => delete d.simulation_plan.measurement_program,
     (d: any) => (d.simulation_plan.predictions[0].expected = 1),
@@ -216,28 +232,44 @@ print(json.dumps([Draft202012Validator(v['schemas'][c['name']]).is_valid(c['args
   }
 });
 
-it("allows v2 experiments without core review and confines requirement updates to Planner references", async () => {
+it("accepts a single complete experiment and confines effective snapshots to Planner sources", async () => {
   const experiment = structuredClone(fixtures.experiment);
-  experiment.schema_version = "dsp-experiment/v2";
-  experiment.core_review_id = null;
   const execute = vi.fn(() => "recorded");
   const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
     description: "submit",
     execute,
   });
-  await submit.execute({ task_id, document: experiment } as never, {
-    ...ctx,
-    agent: "simulation-analyst",
-  });
+  await submit.execute(
+    {
+      task_id,
+      document: experiment,
+      expected_epoch: 1,
+      expected_experiment_id: null,
+    } as never,
+    {
+      ...ctx,
+      agent: "simulation-analyst",
+    },
+  );
   expect(execute).toHaveBeenCalledTimes(1);
-  const update = jsonTool("gnu-radio-workflow_update_requirements", {
+  const update = jsonTool("gnu-radio-workflow_design_requirements", {
     description: "update",
     execute,
   });
   const args = {
     task_id,
     expected_task_spec_id: "task-spec-" + "a".repeat(16),
-    source_message_ids: ["trusted-message"],
+    expected_epoch: 1,
+    summary: "An offline receiver design.",
+    requirements: [
+      {
+        id: "goal",
+        text: "Build an offline receiver.",
+        sources: [
+          { source_kind: "user_message", source_ref: "trusted-message" },
+        ],
+      },
+    ],
   };
   await expect(update.execute(args as never, ctx)).rejects.toThrow(
     "restricted",

@@ -101,17 +101,23 @@ export function Canvas({
   saveLayout,
   error,
   ports,
+  readOnly = false,
 }: {
   ir: IR;
   registry: Block[];
   layout: Layout | null;
-  mutate: (ops: Operation[]) => void;
-  saveLayout: (layout: Layout) => void;
+  mutate?: (ops: Operation[]) => void;
+  saveLayout?: (layout: Layout) => void;
   error?: string;
   ports?: InstancePorts;
+  readOnly?: boolean;
 }) {
-  const [nodes, setNodes] = useState<FlowNode[]>([]),
-    [edges, setEdges] = useState<Edge[]>([]);
+  const [nodes, setNodes] = useState<FlowNode[]>(
+      () => mapIR(ir, registry, layout, ports).nodes,
+    ),
+    [edges, setEdges] = useState<Edge[]>(
+      () => mapIR(ir, registry, layout, ports).edges,
+    );
   const setSelected = useWorkspace((s) => s.setSelected);
   useEffect(() => {
     const mapped = mapIR(ir, registry, layout, ports);
@@ -120,7 +126,7 @@ export function Canvas({
   }, [ir.artifact.ir_id, registry, ports]);
   const connect = (c: Connection) => {
     if (c.sourceHandle !== null && c.targetHandle !== null)
-      mutate([
+      mutate?.([
         {
           op: "connect",
           src: { block: c.source, port: c.sourceHandle },
@@ -142,18 +148,24 @@ export function Canvas({
         onNodesChange={(changes) =>
           setNodes((n) => applyNodeChanges(changes, n))
         }
-        onNodeClick={(_, n) => setSelected(n.id)}
-        onPaneClick={() => setSelected(null)}
-        onConnect={connect}
+        onNodeClick={readOnly ? undefined : (_, n) => setSelected(n.id)}
+        onPaneClick={readOnly ? undefined : () => setSelected(null)}
+        onConnect={readOnly ? undefined : connect}
+        nodesDraggable={!readOnly}
+        nodesConnectable={!readOnly}
+        edgesReconnectable={!readOnly}
+        elementsSelectable={!readOnly}
         onNodeDragStop={(_, n) =>
-          saveLayout({
+          !readOnly &&
+          saveLayout?.({
             ir_id: ir.artifact.ir_id,
             positions: { ...positions(), [n.id]: n.position },
             workspace: {},
           })
         }
         onMoveEnd={(_, viewport) =>
-          saveLayout({
+          !readOnly &&
+          saveLayout?.({
             ir_id: ir.artifact.ir_id,
             positions: positions(),
             workspace: { viewport },
@@ -164,6 +176,7 @@ export function Canvas({
             { x: number; y: number; zoom: number } | undefined
         }
         onBeforeDelete={({ nodes: deleted, edges: removed }) => {
+          if (readOnly) return Promise.resolve(false);
           const ids = new Set(deleted.map((n) => n.id));
           const ops: Operation[] = deleted.map((n) => ({
             op: "remove_block",
@@ -178,18 +191,19 @@ export function Canvas({
                 dst: { block: e.target, port: e.targetHandle ?? "0" },
               }),
             );
-          if (ops.length) mutate(ops);
+          if (ops.length) mutate?.(ops);
           return Promise.resolve(false);
         }}
         fitView={!layout?.workspace.viewport}
         minZoom={0.15}
         maxZoom={2}
-        deleteKeyCode={["Backspace", "Delete"]}
+        deleteKeyCode={readOnly ? null : ["Backspace", "Delete"]}
       >
         <Background gap={24} size={1} />
-        <Controls />
+        <Controls showInteractive={!readOnly} />
         <MiniMap nodeColor="#80b9b4" />
         <div className="canvas-caption">
+          {readOnly && "Read only · "}
           {ir.nodes.length} blocks · {ir.connections.length} connections
         </div>
       </ReactFlow>

@@ -238,12 +238,15 @@ class ActivityEvidence:
             rf"task-spec-{_HEX}", identity
         ):
             raise ValueError("invalid TaskSpec identity")
-        spec = read(f"task-specs/{identity}.json")
+        try:
+            spec = read(f"task-specs/{identity}.json")
+        except (OSError, WebError):
+            spec = read("task-spec.json")
         if (
-            spec.get("schema_version") not in {"task-spec/v1", "task-spec/v2", "task-spec/v3"}
+            spec.get("schema_version") not in {"task-spec/v1", "task-spec/v2", "task-spec/v3", "task-spec/v4"}
             or spec.get("task_id") != task_id
             or TaskSpecStore.task_id_for_session(spec.get("source_session_id"))
-            != task_id
+            != spec.get("conversation_id", task_id)
             or spec.get("task_spec_id") != identity
             or TaskSpecStore.content_id(spec) != identity
         ):
@@ -308,9 +311,13 @@ class ActivityEvidence:
                     "capture_layout": DspExperimentWorkflow.CAPTURE_LAYOUT,
                 },
             )
+            if document.get("schema_version") == "dsp-experiment/v3":
+                expected = _id("dsp-experiment", {"content_id": expected,
+                    "task_binding": metadata["task_binding"], "experiment_epoch": metadata["experiment_epoch"]})
             source_time, history = (
                 metadata.get("recorded_at"),
-                f"dsp-experiments/{identity}/experiment.json",
+                "dsp-experiment.json" if document.get("schema_version") == "dsp-experiment/v3"
+                else f"dsp-experiments/{identity}/experiment.json",
             )
         elif kind in _DOCUMENTS:
             prefix, field, parent_field, directory, subdirectory = _DOCUMENTS[kind]

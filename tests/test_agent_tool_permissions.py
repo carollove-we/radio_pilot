@@ -21,7 +21,7 @@ class AgentToolPermissionsTests(unittest.TestCase):
         )["$defs"]
         exports = set()
         for path in (ROOT / ".opencode/tools").glob("*.ts"):
-            exports.update(re.findall(r'jsonTool\("([^"]+)"', path.read_text()))
+            exports.update(re.findall(r'jsonTool\(\s*"([^"]+)"', path.read_text()))
         policies = {}
         for name in ("gnu-radio-block-planner", "simulation-analyst", "dsp-reviewer"):
             document = (ROOT / ".opencode/agents" / (name + ".md")).read_text()
@@ -34,7 +34,9 @@ class AgentToolPermissionsTests(unittest.TestCase):
                     self.assertIn(tool, exports)
             recovery = EvidenceError("missing evidence").details["recover_with"]
             self.assertEqual("allow", policy[recovery])
-        for role, scope, submit, result, *_ in STAGES.values():
+        for stage, (role, scope, submit, result, *_) in STAGES.items():
+            if stage in {"core_selection", "core_review"}:
+                continue  # Legacy readers remain supported; core tools are no longer exported.
             self.assertEqual("allow", policies[role][submit])
             self.assertIn(submit, exports)
         execution = "gnu-radio-dsp-experiment_execute"

@@ -87,6 +87,7 @@ def main():
         args.task_id,
         workflow.block_index,
         workflow.environment,
+        expected_epoch=status["active_ir"]["epoch"],
         expected_ir_id=status["active_ir"]["flowgraph_ir_id"],
         expected_experiment_id=experiment["artifact"]["experiment_id"],
         expected_review_id=review["review_id"],
@@ -118,6 +119,9 @@ def main():
         "reviewer_sessions": reviewer_ids,
         "independent_reviews": 2,
         "standalone_core_review": False,
+        "task_binding": status.get("task_binding"),
+        "structured_model_handoff": spec.get("schema_version") == "task-spec/v4",
+        "no_core_file": not (state / "dsp-core.json").exists(),
         "prediction_checks": simulation["prediction_checks"],
         "final_execution_outcome": execution["outcome"],
         "output_samples": len(actual),
@@ -132,7 +136,8 @@ def main():
         "dsp-core.json", "dsp-experiment.json", "dsp-experiment-review.json",
         "dsp-analysis.json",
     ):
-        shutil.copy2(state / filename, output / filename)
+        if (state / filename).exists():
+            shutil.copy2(state / filename, output / filename)
     delivery = read_object(workflow.experiment_directory(experiment) / "delivery.json")
     for key in ("grc_path", "python_path"):
         source = absolute_path(delivery[key])

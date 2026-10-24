@@ -41,6 +41,8 @@ class ReviewerClearanceResolver:
             raise ValueError("clearance TaskSpec is not the current user request")
         if clearance.get("active_ir_epoch") != active_ir["epoch"]:
             raise ValueError("clearance active IR epoch is stale")
+        if active_ir.get("task_binding") and clearance.get("task_binding") != active_ir["task_binding"]:
+            raise ValueError("clearance session/task/epoch binding is stale")
         flowgraph_ir_id = clearance["flowgraph_ir_id"]
         review_id = clearance["review_id"]
         flowgraph = self._read(
@@ -105,6 +107,10 @@ class ReviewerClearanceResolver:
         context = ReviewContextBuilder().build(
             flowgraph, block_index, environment, task_spec, active_ir,
         )
+        if context.get("task_binding"):
+            if (clearance.get("task_binding") != context["task_binding"] or
+                    review.get("task_binding") != context["task_binding"]):
+                raise ValueError("approval session/task/epoch binding is stale")
         provenance = clearance["provenance"]
         expected = {
             "flowgraph_ir_id": context["flowgraph_ir_id"],

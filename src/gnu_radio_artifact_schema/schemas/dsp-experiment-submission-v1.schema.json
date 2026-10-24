@@ -8,6 +8,9 @@
         },
         {
           "$ref": "dsp-experiment-v2.schema.json"
+        },
+        {
+          "$ref": "dsp-experiment-v3.schema.json"
         }
       ]
     },

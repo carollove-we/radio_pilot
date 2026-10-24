@@ -1,9 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { read } from "../../.opencode/tools/gnu-radio-context";
-import {
-  core_review,
-  review,
-} from "../../.opencode/tools/gnu-radio-dsp-experiment";
+import { review } from "../../.opencode/tools/gnu-radio-dsp-experiment";
 import { submit } from "../../.opencode/tools/gnu-radio-dsp-review";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -53,7 +50,7 @@ it("passes host identity and paging arguments to one supervised reader", async (
 it("rejects independent review submissions by the Planner before starting Python", async () => {
   const spawn = vi.fn();
   vi.stubGlobal("Bun", { spawn });
-  for (const definition of [core_review, review, submit]) {
+  for (const definition of [review, submit]) {
     await expect(
       definition.execute(
         { task_id: taskID, document: {} },
@@ -71,12 +68,8 @@ it("routes context and status aliases through the reader without an environment 
     get,
     resolve,
   } = await import("../../.opencode/tools/gnu-radio-dsp-review");
-  const {
-    core_context,
-    core_status,
-    context: experiment,
-    status: experiment_status,
-  } = await import("../../.opencode/tools/gnu-radio-dsp-experiment");
+  const { context: experiment, status: experiment_status } =
+    await import("../../.opencode/tools/gnu-radio-dsp-experiment");
   const spawn = vi.fn(() => ({
     stdout: new Response(JSON.stringify({ task_id: taskID, complete: true }))
       .body,
@@ -100,18 +93,14 @@ it("routes context and status aliases through the reader without an environment 
     status,
     get,
     resolve,
-    core_context,
-    core_status,
     experiment,
     experiment_status,
   ])
     await definition.execute(
-      [original, core_context, experiment].includes(definition)
-        ? { task_id: ownID }
-        : {},
+      [original, experiment].includes(definition) ? { task_id: ownID } : {},
       ctx,
     );
-  expect(spawn).toHaveBeenCalledTimes(8);
+  expect(spawn).toHaveBeenCalledTimes(6);
   for (const [command] of spawn.mock.calls) {
     expect(command).toContain("gnu_radio_review.evidence");
     expect(command).not.toContain("gnu_radio_environment");

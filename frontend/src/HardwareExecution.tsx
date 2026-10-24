@@ -58,6 +58,9 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
   }, [id, state.active_ir?.flowgraph_ir_id, preflight?.preflight_id]);
   const request = {
     base_ir_id: state.active_ir?.flowgraph_ir_id,
+    ...(state.active_ir?.epoch === undefined
+      ? {}
+      : { expected_epoch: state.active_ir.epoch }),
     experiment_id: state.context?.experiment?.artifact.experiment_id,
     review_id: state.context?.review?.review_id,
   };

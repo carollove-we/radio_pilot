@@ -8,7 +8,9 @@ import { Canvas } from "./Canvas";
 import { Palette } from "./Palette";
 import { Properties } from "./Properties";
 import { Chat } from "./Chat";
-import { ArtifactViewer, Simulation } from "./ArtifactViewer";
+import { ArtifactViewer } from "./ArtifactViewer";
+import { Experiment, ExperimentResults } from "./Experiment";
+import { DesignSelector } from "./DesignSelector";
 import { Variables } from "./Variables";
 import { ApiSettings } from "./ApiSettings";
 import { Execution } from "./Execution";
@@ -302,6 +304,7 @@ function Workspace({ id }: { id: string }) {
     mutationFn: (operations: Operation[]) =>
       api(taskPath(id) + "/operations", "POST", {
         base_ir_id: state.data?.active_ir?.flowgraph_ir_id,
+        expected_epoch: state.data?.active_ir?.epoch,
         operations,
       }),
     onSuccess: () => {
@@ -333,11 +336,16 @@ function Workspace({ id }: { id: string }) {
   useEffect(() => {
     if (!state.data || restored) return;
     const workspace = state.data.layout?.workspace ?? {};
+    const preferredTab = ["Simulation", "DSP Core"].includes(
+      workspace.tab as string,
+    )
+      ? "Experiment"
+      : workspace.tab;
     setTab(
-      tabs.includes(workspace.tab as Tab) &&
+      tabs.includes(preferredTab as Tab) &&
         (state.data.ir ||
           ["Agent", "Logs", "Artifacts"].includes(workspace.tab as string))
-        ? (workspace.tab as Tab)
+        ? (preferredTab as Tab)
         : state.data.ir
           ? "Graph"
           : "Agent",
@@ -350,6 +358,11 @@ function Workspace({ id }: { id: string }) {
     setSide(workspace.side === "agent" ? "agent" : "properties");
     setRestored(true);
   }, [state.data, restored, setTab]);
+  useEffect(() => {
+    const catalog = state.data?.designs;
+    if (catalog?.conversation_id === id && catalog.active_design_id)
+      location.hash = catalog.active_design_id;
+  }, [id, state.data?.designs?.active_design_id]);
   useEffect(() => {
     if (!restored || !state.data?.active_ir) return;
     const workspace = state.data.layout?.workspace ?? {};
@@ -378,7 +391,14 @@ function Workspace({ id }: { id: string }) {
     busy = executionRunning(data);
   return (
     <div
-      className={"workspace" + (tab === "Agent" ? " conversation-view" : "")}
+      className={
+        "workspace" +
+        (tab === "Agent"
+          ? " conversation-view"
+          : tab === "Experiment"
+            ? " experiment-view"
+            : "")
+      }
     >
       <Workflow state={data} />
       <GateNotice state={data} />
@@ -390,8 +410,14 @@ function Workspace({ id }: { id: string }) {
         <button disabled={create.isPending} onClick={() => create.mutate({})}>
           ＋ New conversation
         </button>
+        <DesignSelector id={id} state={data} onError={setError} />
         {tabs
-          .filter((t) => ir || ["Agent", "Logs", "Artifacts"].includes(t))
+          .filter(
+            (t) =>
+              ir ||
+              ["Agent", "Logs", "Artifacts"].includes(t) ||
+              (t === "TaskSpec" && data.task_spec),
+          )
           .map((t) => (
             <button
               className={t === tab ? "active" : ""}
@@ -404,12 +430,14 @@ function Workspace({ id }: { id: string }) {
         <ApiSettings />
       </nav>
       <div className="workspace-body">
-        <Palette
-          blocks={blocks}
-          ir={ir}
-          mutate={(o) => mutation.mutate(o)}
-          busy={mutation.isPending}
-        />
+        {tab !== "Experiment" && (
+          <Palette
+            blocks={blocks}
+            ir={ir}
+            mutate={(o) => mutation.mutate(o)}
+            busy={mutation.isPending}
+          />
+        )}
         <section className="main-panel">
           {tab === "Graph" ? (
             ir ? (
@@ -445,8 +473,8 @@ function Workspace({ id }: { id: string }) {
               agentStatus={data.agent_status}
               onError={setError}
             />
-          ) : tab === "Simulation" ? (
-            <Simulation state={data} />
+          ) : tab === "Experiment" ? (
+            <Experiment state={data} blocks={blocks} />
           ) : tab === "Execution" ? (
             <Execution id={id} state={data} />
           ) : tab === "Logs" ? (
@@ -469,66 +497,74 @@ function Workspace({ id }: { id: string }) {
           )}
         </section>
         <aside className="right-panel">
-          <div className="side-tabs">
-            <button
-              className={side === "properties" ? "active" : ""}
-              onClick={() => setSide("properties")}
-            >
-              Properties
-            </button>
-            <button
-              className={side === "agent" ? "active" : ""}
-              onClick={() => setSide("agent")}
-            >
-              Agent
-            </button>
-          </div>
-          {side === "agent" ? (
-            <Chat
-              id={id}
-              title={data.project.title}
-              busy={busy}
-              agentStatus={data.agent_status}
-              onError={setError}
-            />
+          {tab === "Experiment" ? (
+            <ExperimentResults state={data} />
           ) : (
             <>
-              {ir && (
-                <Properties
-                  ports={
-                    selected ? data.validation.ports?.[selected] : undefined
-                  }
-                  key={selected ?? "empty"}
-                  node={ir.nodes.find((n) => n.id === selected)}
-                  registry={blocks.find(
-                    (b) =>
-                      b.id ===
-                      ir.nodes.find((n) => n.id === selected)?.block_id,
-                  )}
-                  ir={ir}
-                  mutate={(o) => mutation.mutate(o)}
-                  busy={mutation.isPending}
-                />
-              )}
-              <div className="validation-panel">
-                <h4>Validation</h4>
-                <p>
-                  Schema <Badge status={data.validation.schema} />
-                </p>
-                <p>
-                  Semantic <Badge status={data.validation.semantic} />
-                </p>
-                {data.validation.errors.map((e, index) => (
-                  <p className="error" key={index}>
-                    {e.message}
-                  </p>
-                ))}
-                <small>
-                  Catalog structure validation. Independent reviews and frozen
-                  simulation establish further evidence.
-                </small>
+              <div className="side-tabs">
+                <button
+                  className={side === "properties" ? "active" : ""}
+                  onClick={() => setSide("properties")}
+                >
+                  Properties
+                </button>
+                <button
+                  className={side === "agent" ? "active" : ""}
+                  onClick={() => setSide("agent")}
+                >
+                  Agent
+                </button>
               </div>
-              {ir && <Variables ir={ir} mutate={(o) => mutation.mutate(o)} />}
+              {side === "agent" ? (
+                <Chat
+                  id={id}
+                  title={data.project.title}
+                  busy={busy}
+                  agentStatus={data.agent_status}
+                  onError={setError}
+                />
+              ) : (
+                <>
+                  {ir && (
+                    <Properties
+                      ports={
+                        selected ? data.validation.ports?.[selected] : undefined
+                      }
+                      key={selected ?? "empty"}
+                      node={ir.nodes.find((n) => n.id === selected)}
+                      registry={blocks.find(
+                        (b) =>
+                          b.id ===
+                          ir.nodes.find((n) => n.id === selected)?.block_id,
+                      )}
+                      ir={ir}
+                      mutate={(o) => mutation.mutate(o)}
+                      busy={mutation.isPending}
+                    />
+                  )}
+                  <div className="validation-panel">
+                    <h4>Validation</h4>
+                    <p>
+                      Schema <Badge status={data.validation.schema} />
+                    </p>
+                    <p>
+                      Semantic <Badge status={data.validation.semantic} />
+                    </p>
+                    {data.validation.errors.map((e, index) => (
+                      <p className="error" key={index}>
+                        {e.message}
+                      </p>
+                    ))}
+                    <small>
+                      Catalog structure validation. Independent reviews and
+                      frozen simulation establish further evidence.
+                    </small>
+                  </div>
+                  {ir && (
+                    <Variables ir={ir} mutate={(o) => mutation.mutate(o)} />
+                  )}
+                </>
+              )}
             </>
           )}
         </aside>

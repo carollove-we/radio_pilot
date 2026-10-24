@@ -7,6 +7,8 @@ import {
   stateForSession,
   bindSessionState,
   type TaskState,
+  activeState,
+  stateForTaskID,
 } from "../lib/task-state";
 import {
   claimedArtifactTask,
@@ -53,6 +55,14 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       "review-evidence",
       "delegations",
       createHash("sha256").update(session).digest("hex") + ".json",
+    );
+  const conversationBindings = (root: string, session: string) =>
+    path.join(
+      worktree,
+      ".cache/gnu-radio-agent/runs",
+      taskIDForSession(root),
+      "design-bindings",
+      session + ".json",
     );
   async function binding(state: TaskState, session: string) {
     try {
@@ -241,12 +251,21 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     claimedTaskID?: string,
   ) {
     const root = await rootSession(sessionID);
-    const taskID = taskIDForSession(root.id);
-    if (claimedTaskID && claimedTaskID !== taskID) {
+    let state = activeState(worktree, root.id);
+    if (sessionID !== root.id) {
+      try {
+        const pinned = JSON.parse(
+          await readFile(conversationBindings(root.id, sessionID), "utf8"),
+        );
+        state = stateForTaskID(worktree, pinned.taskID);
+      } catch (error) {
+        if ((error as any).code !== "ENOENT") throw error;
+      }
+    }
+    if (claimedTaskID && claimedTaskID !== state.taskID) {
       throw new Error("tool task_id is not the verified root session's task");
     }
     if (!current && captured.has(root.id)) {
-      const state = captured.get(root.id)!;
       bindSessionState(sessionID, state);
       return state;
     }
@@ -292,16 +311,17 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     if (!messages.length)
       throw new Error("no user-authored Planner request is available");
 
-    const state = stateForSession(worktree, root.id);
+    const conversation = stateForTaskID(worktree, taskIDForSession(root.id));
     const child = Bun.spawn(
       [
         path.join(worktree, ".venv/bin/python"),
         "-m",
         "gnu_radio_review.task_spec",
         "--state-dir",
-        state.stateDir,
+        conversation.stateDir,
         "--source-session-id",
         root.id,
+        "--capture-only",
       ],
       {
         cwd: worktree,
@@ -334,13 +354,24 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     event: async ({ event }) => {
       if (event.type !== "session.created") return;
       const info = event.properties.info;
-      const calls = [...pending.values()].filter(p => p.parentSession === info.parentID);
-      if (calls.some(p => p.assignment.stage === "diagnostic")) {
+      const calls = [...pending.values()].filter(
+        (p) => p.parentSession === info.parentID,
+      );
+      if (calls.length === 1 && info.parentID) {
+        const file = conversationBindings(info.parentID, info.id);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, JSON.stringify(calls[0].state));
+        bindSessionState(info.id, calls[0].state);
+      }
+      if (calls.some((p) => p.assignment.stage === "diagnostic")) {
         diagnosticSessions.add(info.id);
-        const call = calls.find(p => p.assignment.stage === "diagnostic")!;
+        const call = calls.find((p) => p.assignment.stage === "diagnostic")!;
         const file = bindingPath(call.state, info.id);
         await mkdir(path.dirname(file), { recursive: true });
-        await writeFile(file, JSON.stringify({role: call.role, assignment: call.assignment}));
+        await writeFile(
+          file,
+          JSON.stringify({ role: call.role, assignment: call.assignment }),
+        );
       }
     },
     tool: {
@@ -381,11 +412,8 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       if (!input.sessionID) return;
       const root = await rootSession(input.sessionID);
       if (root.id !== input.sessionID) return;
-      const state = stateForSession(worktree, root.id);
-      if (
-        !(await Bun.file(path.join(state.stateDir, "task-spec.json")).exists())
-      )
-        return;
+      const state = activeState(worktree, root.id);
+      bindSessionState(root.id, state);
       const stage = await plannerStage(state);
       output.system.push(
         `Verified artifact_task_id=${state.taskID}. Use this task ID for workflow and context tools. Respond to the user's current intent; ordinary conversation does not require a flowgraph or workflow execution. Load skill gnu-radio-workflow when organizing design, review or recovery. Host status is advisory: ${stage.instruction}`,
@@ -417,26 +445,54 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       )
         return;
       const root = await rootSession(input.sessionID);
+      const state = await capture(
+        input.sessionID,
+        undefined,
+        claimedArtifactTask(input.tool, output.args),
+      );
       if (root.id !== input.sessionID) {
-        let diagnostic = diagnosticSessions.has(input.sessionID) || [...pending.values()].some(p => p.parentSession === root.id && p.assignment.stage === "diagnostic");
+        let diagnostic =
+          diagnosticSessions.has(input.sessionID) ||
+          [...pending.values()].some(
+            (p) =>
+              p.parentSession === root.id &&
+              p.assignment.stage === "diagnostic",
+          );
         if (!diagnostic) {
-          try { diagnostic = (await binding(stateForSession(worktree, root.id), input.sessionID)).assignment.stage === "diagnostic"; } catch { /* normal new formal child */ }
+          try {
+            diagnostic =
+              (await binding(state, input.sessionID)).assignment.stage ===
+              "diagnostic";
+          } catch {
+            /* normal new formal child */
+          }
         }
-        const readOnly = input.tool === "gnu-radio-context_read" || /_(get|search|describe|status)$/.test(input.tool);
-        if (diagnostic && !readOnly) throw new Error("Diagnostic delegation is read-only; submit formal work in a separate assignment");
+        const readOnly =
+          input.tool === "gnu-radio-context_read" ||
+          /_(get|search|describe|status)$/.test(input.tool);
+        if (diagnostic && !readOnly)
+          throw new Error(
+            "Diagnostic delegation is read-only; submit formal work in a separate assignment",
+          );
       }
-      bindSessionState(input.sessionID, stateForSession(worktree, root.id));
       const preflight = failureAttempt(input.tool, output.args, {
         worktree,
         sessionID: input.sessionID,
       });
       preflight.check();
       try {
-        const state = await capture(
-          input.sessionID,
-          undefined,
-          claimedArtifactTask(input.tool, output.args),
-        );
+        if (input.tool.startsWith("gnu-radio-workflow_design_")) {
+          if (root.id !== input.sessionID)
+            throw new Error("Only Planner manages designs and requirements");
+          return;
+        }
+        if (
+          input.tool === "gnu-radio-workflow_update_requirements" &&
+          (await Bun.file(path.join(state.stateDir, "design.json")).exists())
+        )
+          throw new Error(
+            "Use design_requirements to replace this design's effective requirements",
+          );
         if (
           input.tool === "gnu-radio-context_read" ||
           input.tool.startsWith("gnu-radio-blocks_")
@@ -449,12 +505,26 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
           delegation
             ? [
                 "--goal",
-                goalSentence((() => { try { return JSON.parse(output.args.prompt).goal; } catch { return output.args.prompt; } })() ?? output.args.description ?? ""),
+                goalSentence(
+                  (() => {
+                    try {
+                      return JSON.parse(output.args.prompt).goal;
+                    } catch {
+                      return output.args.prompt;
+                    }
+                  })() ??
+                    output.args.description ??
+                    "",
+                ),
                 ...(() => {
                   try {
                     const chosen = JSON.parse(output.args.prompt);
-                    return chosen.stage ? ["--stage", String(chosen.stage)] : [];
-                  } catch { return []; }
+                    return chosen.stage
+                      ? ["--stage", String(chosen.stage)]
+                      : [];
+                  } catch {
+                    return [];
+                  }
                 })(),
               ]
             : [],
@@ -467,13 +537,14 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
           }
           const resume =
             output.args.task_id ??
-            (subagent === "simulation-analyst" && stage.handoff.stage !== "diagnostic"
+            (subagent === "simulation-analyst" &&
+            stage.handoff.stage !== "diagnostic"
               ? analysts.get(state.taskID)
               : undefined);
           let refs = stage.handoff.artifact_refs;
           if (resume) {
             const resumedRoot = await rootSession(resume);
-            if (taskIDForSession(resumedRoot.id) !== state.taskID)
+            if (resumedRoot.id !== root.id)
               throw new Error(
                 "Cannot resume a subagent from another GNU Radio task",
               );
@@ -538,6 +609,9 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         return;
       }
       const file = bindingPath(delegated.state, session);
+      const pin = conversationBindings(delegated.parentSession, session);
+      await mkdir(path.dirname(pin), { recursive: true });
+      await writeFile(pin, JSON.stringify(delegated.state));
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(
         file,
@@ -546,10 +620,19 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
           assignment: delegated.assignment,
         }),
       );
-      if (delegated.role === "simulation-analyst" && delegated.assignment.stage !== "diagnostic")
+      if (
+        delegated.role === "simulation-analyst" &&
+        delegated.assignment.stage !== "diagnostic"
+      )
         analysts.set(delegated.state.taskID, session);
       if (delegated.assignment.stage === "diagnostic") {
-        output.output = JSON.stringify({stage: "diagnostic", status: "diagnostic_only", route: "report", conclusion: output.output, authorization: false});
+        output.output = JSON.stringify({
+          stage: "diagnostic",
+          status: "diagnostic_only",
+          route: "report",
+          conclusion: output.output,
+          authorization: false,
+        });
         return;
       }
       const result: any = await plannerStage(

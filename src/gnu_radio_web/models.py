@@ -83,6 +83,7 @@ Operation = Annotated[
 
 class GraphOperations(Strict):
     base_ir_id: str
+    expected_epoch: int | None = Field(default=None, ge=1)
     operations: list[Operation] = Field(min_length=1, max_length=100)
 
 
@@ -98,6 +99,7 @@ class Layout(Strict):
 
 
 class Execute(Strict):
+    expected_epoch: int | None = Field(default=None, ge=1)
     action: Literal["simulate", "finalize"]
     base_ir_id: str
     experiment_id: str
@@ -106,12 +108,14 @@ class Execute(Strict):
 
 
 class FinalExecute(Strict):
+    expected_epoch: int | None = Field(default=None, ge=1)
     base_ir_id: str
     experiment_id: str
     review_id: str
 
 
 class HardwarePreflight(Strict):
+    expected_epoch: int | None = Field(default=None, ge=1)
     base_ir_id: str
     experiment_id: str
     review_id: str
