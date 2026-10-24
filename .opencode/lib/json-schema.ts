@@ -87,6 +87,9 @@ export function publishContract(
   name: string,
   output: { parameters: any; jsonSchema?: any },
 ) {
+  // $defs also contains shared arguments (notably `task` for artifact task_id).
+  // Those names must never replace native tools such as OpenCode's `task`.
+  if (!name.startsWith("gnu-radio-") && name !== "webfetch") return;
   // OpenCode 1.18.31 keeps its internal Effect schema in `parameters` and
   // publishes `jsonSchema` verbatim. Replacing parameters with JSON would make
   // the runtime attempt to decode JSON as an Effect schema.

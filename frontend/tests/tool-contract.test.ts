@@ -42,6 +42,25 @@ const ctx = {
   agent: "dsp-reviewer",
 } as any;
 
+it("keeps native task schemas separate from shared argument definitions", () => {
+  for (const name of ["task", "task_id", "empty", "receipt", "question"]) {
+    const parameters = { nativeRuntime: true };
+    const nativeSchema = {
+      type: "object",
+      properties: {
+        description: { type: "string" },
+        prompt: { type: "string" },
+        subagent_type: { type: "string" },
+      },
+      required: ["description", "prompt", "subagent_type"],
+    };
+    const output = { parameters, jsonSchema: nativeSchema };
+    publishContract(name, output);
+    expect(output.parameters).toBe(parameters);
+    expect(output.jsonSchema).toBe(nativeSchema);
+  }
+});
+
 it("does not suggest a document wrapper for tools without that argument", async () => {
   const execute = vi.fn();
   const tool = jsonTool("gnu-radio-context_read", {
@@ -71,9 +90,10 @@ it("publishes unconverted JSON schemas for every project tool", () => {
       "utf8",
     ),
   ).$defs;
-  for (const name of Object.keys(defs).filter((k) =>
-    k.startsWith("gnu-radio-"),
-  )) {
+  for (const name of [
+    ...Object.keys(defs).filter((k) => k.startsWith("gnu-radio-")),
+    "webfetch",
+  ]) {
     const output: { parameters: any; jsonSchema?: any } = { parameters: {} };
     publishContract(name, output);
     expect(output.jsonSchema).toEqual(contractFor(name));
@@ -201,12 +221,35 @@ it("allows v2 experiments without core review and confines requirement updates t
   experiment.schema_version = "dsp-experiment/v2";
   experiment.core_review_id = null;
   const execute = vi.fn(() => "recorded");
-  const submit = jsonTool("gnu-radio-dsp-experiment_submit", {description:"submit",execute});
-  await submit.execute({task_id, document:experiment} as never, {...ctx,agent:"simulation-analyst"});
+  const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
+    description: "submit",
+    execute,
+  });
+  await submit.execute({ task_id, document: experiment } as never, {
+    ...ctx,
+    agent: "simulation-analyst",
+  });
   expect(execute).toHaveBeenCalledTimes(1);
-  const update = jsonTool("gnu-radio-workflow_update_requirements", {description:"update",execute});
-  const args = {task_id,expected_task_spec_id:"task-spec-"+"a".repeat(16),source_message_ids:["trusted-message"]};
-  await expect(update.execute(args as never,ctx)).rejects.toThrow("restricted");
-  await update.execute(args as never,{...ctx,agent:"gnu-radio-block-planner"});
-  await expect(update.execute({...args,text:"invented request"} as never,{...ctx,agent:"gnu-radio-block-planner"})).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
+  const update = jsonTool("gnu-radio-workflow_update_requirements", {
+    description: "update",
+    execute,
+  });
+  const args = {
+    task_id,
+    expected_task_spec_id: "task-spec-" + "a".repeat(16),
+    source_message_ids: ["trusted-message"],
+  };
+  await expect(update.execute(args as never, ctx)).rejects.toThrow(
+    "restricted",
+  );
+  await update.execute(args as never, {
+    ...ctx,
+    agent: "gnu-radio-block-planner",
+  });
+  await expect(
+    update.execute({ ...args, text: "invented request" } as never, {
+      ...ctx,
+      agent: "gnu-radio-block-planner",
+    }),
+  ).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
 });

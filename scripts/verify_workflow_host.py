@@ -3,6 +3,7 @@
 Runs skill discovery and a native skill tool call, without GNU Radio or hardware.
 """
 
+import argparse
 import json
 import os
 import re
@@ -19,15 +20,48 @@ BINARY = ROOT / ".cache/tools/opencode-v1.18.31/opencode"
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--audit-tool-errors", action="store_true",
+        help="Inject historical invalid calls into the isolated real host; verify schemas and rejection paths, not model reasoning.",
+    )
+    parser.add_argument("--contract-ref", help="Audit json-schema.ts from a historical commit SHA in the isolated copy.")
+    args = parser.parse_args()
+    if args.contract_ref and (not args.audit_tool_errors or not re.fullmatch(r"[0-9a-f]{7,40}", args.contract_ref)):
+        parser.error("--contract-ref requires --audit-tool-errors and a commit SHA")
     seen = {"listed": False, "loaded": False, "status": False, "updated": False}
+    contracts = {}
+    injected = []
+    call_number = 0
+    fault_cases = [
+        ("gnu-radio-workflow_status", {"task_id": "task-0000000000000000"}, "verified root session"),
+        ("gnu-radio-workflow_status", {}, "task_id"),
+        ("webfetch", {"url": "file:///tmp/not-a-network-source", "format": "text"}, "HTTP(S)"),
+        ("gnu-radio-compile_get", {}, "unavailable during planning"),
+        ("task", {"task_id": "task-0000000000000000"}, "description"),
+    ]
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
         def do_POST(self):
+            nonlocal call_number
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             tools = [t.get("function", {}).get("name") for t in body.get("tools", [])]
+            if "gnu-radio-workflow_status" in tools:
+                definitions = {t["function"]["name"]: t["function"]["parameters"] for t in body["tools"]}
+                contracts.update({
+                    "native_task_required": definitions["task"].get("required", []),
+                    "workflow_status_required": definitions["gnu-radio-workflow_status"].get("required", []),
+                    "compile_get_required": definitions["gnu-radio-compile_get"].get("required", []),
+                    "compile_get_properties": list(definitions["gnu-radio-compile_get"].get("properties", {})),
+                })
+                contracts["native_task_schema_correct"] = {"description", "prompt", "subagent_type"} <= set(contracts["native_task_required"])
+                if not args.contract_ref:
+                    assert contracts["native_task_schema_correct"], contracts
+                assert contracts["workflow_status_required"] == ["task_id"], contracts
+                assert not contracts["compile_get_properties"], contracts
             loaded = any(
                 m.get("role") == "tool"
                 and "gnu-radio-workflow" in str(m.get("content"))
@@ -49,6 +83,9 @@ def main():
             name = None
             if "skill" in tools and not loaded:
                 name, arguments = "skill", {"name": "gnu-radio-workflow"}
+            elif args.audit_tool_errors and "gnu-radio-workflow_status" in tools and len(injected) < len(fault_cases):
+                name, arguments, _ = fault_cases[len(injected)]
+                injected.append(name)
             elif "gnu-radio-workflow_status" in tools and not status_read:
                 identity = re.search(
                     r"Verified artifact_task_id=(task-[0-9a-f]{16})",
@@ -83,12 +120,13 @@ def main():
                 }
                 seen["updated"] = True
             if name:
+                call_number += 1
                 delta = {
                     "role": "assistant",
                     "tool_calls": [
                         {
                             "index": 0,
-                            "id": "call_" + name,
+                            "id": "call_" + name + "_" + str(call_number),
                             "type": "function",
                             "function": {
                                 "name": name,
@@ -129,12 +167,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix="gra-host-") as tmp:
         root = Path(tmp)
         subprocess.run(["git", "init", "-q", str(root)], check=True)
+        # Host state must not enter its own Git snapshots on every tool turn.
+        (root / ".gitignore").write_text("data/\nstate/\ncache/\n.cache/\n.venv/\n.opencode/node_modules/\n")
         # Isolated host state, same project skills/plugins/tools and Python code.
         shutil.copytree(
             ROOT / ".opencode",
             root / ".opencode",
             ignore=shutil.ignore_patterns("node_modules", "package-lock.json"),
         )
+        if args.contract_ref:
+            (root / ".opencode/lib/json-schema.ts").write_bytes(subprocess.check_output(
+                ["git", "show", args.contract_ref + ":.opencode/lib/json-schema.ts"], cwd=ROOT,
+            ))
         (root / ".opencode/node_modules").symlink_to(
             ROOT / ".opencode/node_modules", target_is_directory=True
         )
@@ -221,7 +265,7 @@ def main():
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=55,
+                timeout=90 if args.audit_tool_errors else 55,
             )
             if result.returncode or not all(
                 seen[k] for k in ("listed", "loaded", "status")
@@ -230,6 +274,18 @@ def main():
                     f"Host probe failed: {seen}\n{result.stderr[-3000:]}\n{result.stdout[-3000:]}"
                 )
             state = next((root / ".cache/gnu-radio-agent/runs").glob("task-*"))
+            audit = []
+            if args.audit_tool_errors:
+                events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+                calls = [event["part"] for event in events if event.get("type") == "tool_use"]
+                for tool, arguments, expected_error in fault_cases:
+                    matches = [part for part in calls if part.get("tool") == tool and part["state"].get("input") == arguments and part["state"].get("status") == "error"]
+                    assert len(matches) == 1, (tool, matches)
+                    error = matches[0]["state"]["error"]
+                    assert expected_error in error, (tool, error)
+                    audit.append({"tool": tool, "input": arguments, "rejected": True, "error": error})
+                assert not (state / "active-ir.json").exists()
+                assert not any(state.rglob("*.lifecycle.json")), "Invalid calls started execution"
             baseline = json.loads((state / "task-spec.json").read_text())
             with sqlite3.connect(root / "data/opencode/opencode.db") as database:
                 native_title = database.execute(
@@ -291,6 +347,9 @@ def main():
                         "explicit_requirement_tool_updated": seen["updated"],
                         "provider": "deterministic local fixture",
                         "real_model": False,
+                        "model_visible_contracts": contracts,
+                        "contract_source": args.contract_ref or "working_tree",
+                        **({"injected_error_replay": audit, "invalid_calls_started_execution": False} if args.audit_tool_errors else {}),
                     }
                 )
             )
