@@ -51,6 +51,8 @@ Analyst 还发生过一次旧 context_id 被拒绝：执行产生新证据后，
 
 但原生 task schema 冲突在 `9100eb2` 中仍然存在，本次调查才发现并修复。不能因历史任务后来成功或最新网络搜索成功而推断原生 task 契约已经正确。
 
+部署验证还发现，本机 OpenCode 1.18.31 在调用 `/instance/dispose` 后，`/experimental/tool` 仍返回旧的 `task.required=["task_id"]`，本地 TypeScript 插件代码没有随实例重载更新。确认没有运行会话后，保留原环境、数据目录和启动参数，完整重启 OpenCode 进程；同一工具端点随后返回 `["description", "prompt", "subagent_type"]`，项目 workflow_status 的必填 task_id 保持不变。实际端点证据见本地 `outputs/task-048-tool-audit-20261024/live-contract.json`。本地插件源码变更须完整重启服务，不能仅凭实例重载成功判断已部署。
+
 ## 隔离复现与验证
 
 ```bash
@@ -65,6 +67,8 @@ PYTHONPATH=src .venv/bin/python scripts/verify_workflow_host.py --audit-tool-err
 注入调用用于验证接口与门禁，不代表真实模型自行重复了相同决策。隔离目录排除宿主 data/cache/state，避免快照递归包含测试自身的运行数据；每次调用使用唯一 call ID。完整对照 JSON 保存于本地 `outputs/task-048-tool-audit-20261024/`。
 
 前端／工具契约 **70 项通过**，TypeScript／Vite 构建、Ruff E9/F 和差异检查通过。本次未修改 Python 工作流业务逻辑，额外以原始 IR 文档重放了目录绑定校验。
+
+完整重启后原任务仍为 completed，agent／runtime 均未运行，integrity_error 为空；9 份原任务正式产物哈希不变。预先记录的 417 份用户文件、配置及输出也全部保持不变。
 
 ## 另一个确认但未在本次修改的不足
 

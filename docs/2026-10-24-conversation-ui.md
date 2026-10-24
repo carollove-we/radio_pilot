@@ -34,4 +34,4 @@
 
 以上 UI 检查不等同于新的真实外部模型意图验收；此前真实 DeepSeek 软件实验见 [工作流验证记录](2026-10-23-workflow-validation.md)。未运行硬件，原有缓存、模型配置和实验数据保留。
 
-本地服务已加载本轮改动，已有页面刷新即可使用。以后部署时，前端需 `pnpm --dir frontend build`，Python Web 服务需重启；OpenCode 项目插件需重载实例或重启服务。
+本地服务已加载本轮改动，已有页面刷新即可使用。以后部署时，前端需 `pnpm --dir frontend build`，Python Web 服务需重启；修改 OpenCode 本地 TypeScript 项目插件后须完整重启 OpenCode 服务。`/instance/dispose` 的配置实例重载不能保证插件源码更新，详见 [工具调用调查](2026-10-24-task-048-tool-audit.md)。
