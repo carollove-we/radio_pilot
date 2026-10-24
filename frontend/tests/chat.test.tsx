@@ -115,6 +115,43 @@ it("presents an aborted historical turn as stopped without a failure alert", asy
   expect(screen.queryByText(/MessageAbortedError/)).toBeNull();
 });
 
+it("renders assistant Markdown while preserving user text and hiding synthetic prompts", async () => {
+  vi.mocked(api).mockImplementation(async (path) =>
+    path.endsWith("/messages")
+      ? [
+          {
+            info: { id: "user", role: "user" },
+            parts: [{ id: "request", type: "text", text: "**literal input**" }],
+          },
+          {
+            info: { id: "assistant", role: "assistant" },
+            parts: [
+              {
+                id: "bridge",
+                type: "text",
+                synthetic: true,
+                text: "Hidden host prompt",
+              },
+              {
+                id: "reply",
+                type: "text",
+                text: "## 转换结果\n\n**通过**\n\n| 输出 | 格式 |\n|---|---|\n| output.wav | PCM16 |",
+              },
+            ],
+          },
+        ]
+      : [],
+  );
+  show(false, "idle");
+  expect(await screen.findByRole("heading", { name: "转换结果" })).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "PCM16" })).toBeTruthy();
+  expect(screen.getByText("**literal input**").closest(".user")).toBeTruthy();
+  expect(screen.queryByText("Hidden host prompt")).toBeNull();
+  expect(
+    document.querySelector(".assistant .markdown-body strong")?.textContent,
+  ).toBe("通过");
+});
+
 it("keeps child dynamics at the exact point where Planner delegated in conversation order", async () => {
   vi.mocked(api).mockImplementation(async (path) => {
     if (path.endsWith("/messages"))

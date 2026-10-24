@@ -885,9 +885,133 @@ td small {
   background: #eaf4ef;
   border-radius: 8px;
 }
-.message p {
+.message-text,
+.tool-message p {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   margin-top: 7px;
+}
+.markdown-body {
+  min-width: 0;
+  max-width: 100%;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+.markdown-body p {
+  white-space: normal;
+  margin: 0.65em 0;
+  line-height: inherit;
+}
+.markdown-body :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.2em 0 0.55em;
+  line-height: 1.4;
+  letter-spacing: normal;
+  font-weight: 650;
+}
+.markdown-body h1 {
+  font-size: 1.6em;
+}
+.markdown-body h2 {
+  font-size: 1.4em;
+}
+.markdown-body h3 {
+  font-size: 1.2em;
+}
+.markdown-body :is(h4, h5, h6) {
+  font-size: 1em;
+}
+.markdown-body :is(ul, ol) {
+  padding-left: 1.65em;
+  margin: 0.65em 0;
+}
+.markdown-body li + li {
+  margin-top: 0.3em;
+}
+.markdown-body li > :is(ul, ol) {
+  margin: 0.3em 0;
+}
+.markdown-body a {
+  color: #087f78;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.markdown-body code {
+  font-size: 0.92em;
+  color: #30594f;
+  background: #edf3f0;
+  border-radius: 4px;
+  padding: 0.12em 0.35em;
+}
+.markdown-body pre {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 12px;
+  margin: 0.8em 0;
+  border: 1px solid #dce7e1;
+  border-radius: 7px;
+  background: #f3f7f5;
+  white-space: pre;
+  overflow-wrap: normal;
+  font-size: 11px;
+  line-height: 1.65;
+  tab-size: 4;
+}
+.markdown-body pre code {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  color: inherit;
+  font-size: inherit;
+}
+.markdown-body blockquote {
+  margin: 0.8em 0;
+  padding: 0.1em 1em;
+  border-left: 3px solid #94bcb1;
+  color: #59766b;
+}
+.markdown-table {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.8em 0;
+}
+.markdown-body table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: inherit;
+}
+.markdown-body :is(th, td) {
+  border: 1px solid #dce7e1;
+  padding: 7px 10px;
+  text-align: left;
+}
+.markdown-body th {
+  background: #eef5f1;
+}
+.markdown-body tbody tr:nth-child(even) {
+  background: #f8faf9;
+}
+.markdown-body .task-list-item {
+  list-style: none;
+}
+.markdown-body input[type="checkbox"] {
+  width: auto;
+  margin-right: 0.5em;
+}
+.markdown-body img {
+  max-width: 100%;
+  height: auto;
+}
+.markdown-body hr {
+  border: 0;
+  border-top: 1px solid #dce7e1;
+  margin: 1em 0;
 }
 .tool-message {
   display: flex;
@@ -1188,7 +1312,7 @@ td small {
   padding: 0 12px 12px;
   border-top: 1px solid #e4ece7;
 }
-.delegation-events ol {
+.delegation-events > ol {
   list-style: none;
   padding: 0 0 0 12px;
   margin: 8px 0;
@@ -1201,17 +1325,17 @@ td small {
   border-bottom: 1px solid #edf2f0;
   overflow-wrap: anywhere;
 }
-.agent-event > div {
+.agent-event.tool > div {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
-.agent-event code {
+.agent-event.tool > code {
   color: #789184;
   font-size: 10px;
 }
-.agent-event p {
+.agent-event > p {
   margin: 4px 0;
 }
 .agent-live-hint {

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import { Badge } from "./Status";
 import { AgentActivity, CurrentAgent, type Activity } from "./AgentActivity";
+import { MessageMarkdown } from "./MessageMarkdown";
 import type { AgentMessage, Question, State } from "./types";
 function aborted(error: unknown) {
   return (
@@ -143,7 +144,13 @@ export function Chat({
             )}
             {m.parts.map((p) =>
               p.type === "text" && !p.synthetic ? (
-                <p key={p.id}>{p.text}</p>
+                m.info.role === "assistant" ? (
+                  <MessageMarkdown key={p.id}>{p.text ?? ""}</MessageMarkdown>
+                ) : (
+                  <p className="message-text" key={p.id}>
+                    {p.text}
+                  </p>
+                )
               ) : p.type !== "tool" ? null : p.tool === "task" ? (
                 <AgentActivity
                   key={p.id}

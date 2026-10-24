@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import { Badge } from "./Status";
+import { MessageMarkdown } from "./MessageMarkdown";
 import type { AgentMessage } from "./types";
 
 export type Activity = {
@@ -226,10 +227,10 @@ export function AgentActivity({
                       <code>{event.tool}</code>
                       {event.error && <p className="error">{event.error}</p>}
                     </>
+                  ) : event.type === "error" ? (
+                    <p className="error">{event.text}</p>
                   ) : (
-                    <p className={event.type === "error" ? "error" : ""}>
-                      {event.text}
-                    </p>
+                    <MessageMarkdown>{event.text ?? ""}</MessageMarkdown>
                   )}
                   {event.truncated && (
                     <small className="muted">长消息已节选</small>

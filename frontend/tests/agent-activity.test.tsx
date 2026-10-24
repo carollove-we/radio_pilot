@@ -74,6 +74,37 @@ it("loads a child's live timeline only when its Planner delegation is expanded",
   expect(screen.getByText("gnu-radio-context_read")).toBeTruthy();
   expect(screen.getByText("动态持续更新")).toBeTruthy();
 });
+it("renders Markdown inside child dynamics without formatting tool errors", async () => {
+  vi.mocked(api).mockResolvedValue({
+    events: [
+      {
+        id: "report",
+        type: "text",
+        text: "### 实验核对\n\n1. 读取输入\n2. **通过**\n\n```text\n16000 Hz\n```",
+      },
+      {
+        id: "error",
+        type: "tool",
+        tool: "gnu-radio-context_read",
+        status: "error",
+        error: "**context changed**",
+      },
+    ],
+    next_before: null,
+  });
+  show();
+  fireEvent.click(screen.getByRole("button", { name: /Reviewer/ }));
+  expect(await screen.findByRole("heading", { name: "实验核对" })).toBeTruthy();
+  expect(
+    document.querySelector(".agent-event.text .markdown-body ol")?.textContent,
+  ).toContain("读取输入");
+  expect(
+    document.querySelector(".agent-event.text pre code")?.textContent,
+  ).toBe("16000 Hz\n");
+  expect(
+    screen.getByText("**context changed**").querySelector("strong"),
+  ).toBeNull();
+});
 it("updates an expanded timeline and keeps it collapsed after a live refresh", async () => {
   let events = [
     {
