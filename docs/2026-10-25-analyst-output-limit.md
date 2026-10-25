@@ -61,8 +61,10 @@ CLI 的 `run --agent simulation-analyst` 会退回主 Agent，不能用于本例
 `agent_interruption.reason=model_output_limit`、用量及禁止原样重试的说明。
 模拟测试不验证模型能否完成实验设计。
 
-真实验证使用 `--real`，最多只向已配置的 DeepSeek 官方端点转发一次 Analyst 请求，
-后续模型请求由本地模拟接口终止。工具只在副本内执行，不调用硬件。
+默认真实验证使用 `--real`，只向已配置的 DeepSeek 官方端点转发一次 Analyst 请求，
+后续模型请求由本地模拟接口终止。恢复工具反馈时可用 `--resume-from` 复制上一轮副本的
+完整状态，配合 `--max-provider-requests` 显式限制后续请求数量（最多 5 次）；成功提交后
+立即停止转发。工具只在副本内执行，不调用硬件。
 API key 不写入副本配置、请求记录或报告。
 
 ## 65,536 预算测试结果与停止点
@@ -98,3 +100,80 @@ DeepSeek 官方最大输出为 384K，即 393,216 token；65,536 仅为其六分
 `capture-original-api/`、`capture-fixed-api/`、`handoff-limit/`、`real-fixed-api/`。
 其中 `real-fixed-api/response.sse`、`final-message.json`、`summary.json` 记录真实失败；
 请求／响应原文仅保存在本地缓存，文档不复述推理内容。
+
+## 按官方容量再次验证
+
+用户随后明确要求补齐容量并重试。重新读取官方 `/models`，在当前本地
+`deepseek1/deepseek-flash` 配置中保留其余字段，补充：
+
+```json
+"limit": {
+  "context": 1048576,
+  "output": 393216,
+  "input": 655360
+}
+```
+
+`context` 与 `output` 来自官方接口。`input` 是客户端为完整输出预留空间后的输入预算，
+不是另一个厂商容量声明。OpenCode 的输入上限分支还预留压缩缓冲，避免较长对话按旧
+32,000 输出预算延迟压缩。依据见
+[OpenCode 1.18.31 overflow.ts](https://github.com/anomalyco/opencode/blob/v1.18.31/packages/opencode/src/session/overflow.ts)。
+
+`chat.params` 现在默认遵循显式声明的模型输出容量，未声明容量时仍保留宿主默认值。
+Agent 的 `outputTokenBudget` 及进程显式上限继续有效，不修改推理强度。
+复现脚本保留模型容量元数据，并将整轮超时延长至可配置的 3,600 秒，以免较大预算的
+测试先被旧的 600 秒计时器打断；`--original-budget` 显式模拟旧的 32,000 限制。
+
+85 项前端／插件测试及 TypeScript 检查通过。隔离宿主捕获的实际请求为
+`max_tokens=393216`。本地生产 OpenCode 经空闲检查后完整重启，容量读数已从
+`context=0/output=0` 更新为上面的配置，原任务未启动。
+
+再次真实验证命令：
+
+```bash
+.venv/bin/python scripts/replay_analyst_output_limit.py \
+  --output .cache/analyst-capacity-new/real --real
+```
+
+本轮原始证据保存在 `.cache/analyst-capacity-20261025/`；原配置备份只存放在该本地缓存，
+不提交用户的提供商配置或凭据。
+
+### 大预算下的实际结果
+
+同一中断快照在 `max_tokens=393216` 下返回 `tool_calls`，实际用量为：
+
+| 输入 | 推理输出 | 其余输出（含工具参数） | 总输出 | finish |
+| ---: | ---: | ---: | ---: | --- |
+| 91,776 | 62,128 | 12,377 | 74,505 | tool_calls |
+
+模型没有用满 384K；完整调用的实际总输出已超过之前的 65,536。这个结果证明在本次
+恢复中提高到官方容量使模型能够输出完整工具调用，纠正了之前关于增加预算的过强结论。
+
+第一次提交因输出 File Sink 的 `file` 使用 literal 字符串而被拒绝；正确形式应为
+`asset_ref`，相对文件名放在所引用输出资产的 path 中。这是提交格式校验错误，与 token
+截断不同。补充 Analyst 的文件绑定说明，让同一隔离会话读取真实工具反馈自行修正，
+没有手工代写模型实验或绕过校验。
+
+修正只使用了一次额外的真实模型请求，成功提交
+`dsp-experiment-0d6fdb90c58145d5`：12 个节点、11 条连接、41 条待验证预测，状态为
+`awaiting_independent_review`。隔离测试原任务文件哈希不变。提交成功不代表独立审核、
+仿真或硬件运行已经通过。
+
+证据分别位于 `real-capacity/`、`real-correction/`；后者的
+`accepted-submission.json` 保存模型实际提交且被后端接受的参数。
+
+### 原任务恢复完成
+
+随后通过原生会话 API 恢复原 Analyst，将已验证的模型候选交给它核对并提交。
+原 Analyst 成功重新读取 `experiment_design` 上下文
+`c51026d3033a9dcfceeafe1a283a36055c8c956f53c76ff2fecac7dc77c4de72`，
+再调用 `gnu-radio-dsp-experiment_submit`，工具返回 completed，最终会话正常 stop。
+
+原任务现有同一实验 `dsp-experiment-0d6fdb90c58145d5`，文档与隔离中通过校验的
+模型候选完全一致。Web API 确认实验已提交、独立实验审查 pending、simulation 为 null。
+原 TaskSpec、task epoch、active IR、原图、原图审查及 clearance 的文件哈希均未变化。
+没有编译、执行仿真或操作硬件。
+
+85 项前端／插件回归、TypeScript 检查、18 项 Agent 权限／工作流约束测试及脚本 Ruff
+检查通过。结构化验收保存在 `.cache/analyst-capacity-20261025/verification.json`，
+原生恢复最终消息保存在同目录 `live-recovery-final.json`。

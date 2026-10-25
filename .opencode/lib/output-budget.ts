@@ -1,11 +1,13 @@
 // OpenCode 1.18.31 clamps requests to 32,000 before chat.params runs.
-// An explicit agent budget can raise that default, within declared model limits.
+// Honor declared model capacity, with optional agent and operator ceilings.
 export function applyOutputBudget(
   model: { limit: { output: number } },
   params: { maxOutputTokens?: number; options: Record<string, unknown> },
   runtimeCeiling?: string,
 ) {
-  const requested = params.options.outputTokenBudget;
+  const requested =
+    params.options.outputTokenBudget ??
+    (model.limit.output > 0 ? model.limit.output : undefined);
   delete params.options.outputTokenBudget;
   if (requested === undefined) return;
   if (!Number.isSafeInteger(requested) || Number(requested) < 1)

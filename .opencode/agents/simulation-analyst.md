@@ -27,6 +27,8 @@ Use installed block IDs and catalog enum keys; inspect parameter-bound ports.
 Cite current requirement IDs in input_basis. Derive representative signals from
 the requirements, not from the Planner's selected chain. Mark assumptions.
 Use fixture://asset_id for every input and relative capture names for outputs.
+Bind every File Source/Sink file parameter with asset_ref, including output
+captures; put its fixture URI or relative capture name in the declared asset path.
 Freeze fixture parameters, measurement_program defining measure(captures), typed
 metric outputs, and predictions with derivations and justified tolerances.
 Measurements must read actual captures; never return predictions as observations.

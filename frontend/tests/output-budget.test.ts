@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { applyOutputBudget } from "../../.opencode/lib/output-budget";
 
-it("raises the host default only for an explicit agent budget and removes the local option", () => {
+it("applies an agent budget without forwarding the local option and retains fallback for unknown capacity", () => {
   const params = {
     maxOutputTokens: 32000,
     options: { outputTokenBudget: 65536, reasoningEffort: "high" },
@@ -10,8 +10,16 @@ it("raises the host default only for an explicit agent budget and removes the lo
   expect(params.maxOutputTokens).toBe(65536);
   expect(params.options).toEqual({ reasoningEffort: "high" });
   const unchanged = { maxOutputTokens: 32000, options: {} };
-  applyOutputBudget({ limit: { output: 393216 } }, unchanged);
+  applyOutputBudget({ limit: { output: 0 } }, unchanged);
   expect(unchanged.maxOutputTokens).toBe(32000);
+});
+
+it("uses configured model capacity instead of silently retaining the host's 32000 default", () => {
+  const params = { maxOutputTokens: 32000, options: {} };
+  applyOutputBudget({ limit: { output: 393216 } }, params);
+  expect(params.maxOutputTokens).toBe(393216);
+  applyOutputBudget({ limit: { output: 393216 } }, params, "32000");
+  expect(params.maxOutputTokens).toBe(32000);
 });
 
 it("honors declared model limits and an explicit operator ceiling", () => {

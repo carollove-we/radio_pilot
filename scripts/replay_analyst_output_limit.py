@@ -1,7 +1,7 @@
 """Replay the interrupted Analyst in a copied OpenCode DB and artifact workspace.
 
 Default mode captures the native request using a deterministic local provider.
---real forwards exactly one Analyst request to the project's configured DeepSeek
+--real forwards a bounded number of Analyst requests to the configured DeepSeek
 endpoint. Tools run only in the copied workspace; hardware tools remain denied.
 """
 
@@ -49,6 +49,18 @@ def main():
     )
     parser.add_argument("--real", action="store_true")
     parser.add_argument(
+        "--resume-from",
+        type=Path,
+        help="Continue an earlier isolated replay, retaining its tool feedback",
+    )
+    parser.add_argument("--max-provider-requests", type=int, default=1)
+    parser.add_argument(
+        "--timeout-seconds",
+        type=int,
+        default=3600,
+        help="Bound the whole native replay; allow a full-capacity response to finish",
+    )
+    parser.add_argument(
         "--test-handoff",
         action="store_true",
         help="Inject one synthetic length stop through the real parent/child host hooks",
@@ -56,6 +68,10 @@ def main():
     args = parser.parse_args()
     if args.real and args.test_handoff:
         parser.error("--real and --test-handoff are separate experiments")
+    if args.timeout_seconds < 1:
+        parser.error("--timeout-seconds must be positive")
+    if args.max_provider_requests < 1 or args.max_provider_requests > 5:
+        parser.error("--max-provider-requests must be between 1 and 5")
     if args.output_budget is not None and (
         args.output_budget < 1 or args.original_budget
     ):
@@ -66,10 +82,19 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     host = output / "host"
     host.mkdir()
+    snapshot = (args.resume_from.resolve() / "host") if args.resume_from else ROOT
+    if args.resume_from and (
+        not snapshot.is_relative_to(ROOT / ".cache")
+        or not (snapshot / "data/opencode/opencode.db").is_file()
+    ):
+        parser.error(
+            "--resume-from must be an existing replay beneath the project cache"
+        )
     before = fingerprints()
     (output / "source-fingerprints.json").write_text(json.dumps(before, indent=2))
     cfg = json.loads((ROOT / "opencode.json").read_text())
     provider, model = cfg["model"].split("/", 1)
+    model_config = cfg["provider"][provider]["models"][model]
     endpoint = cfg["provider"][provider]["options"]["baseURL"].rstrip("/")
     if endpoint != "https://api.deepseek.com":
         raise RuntimeError(
@@ -108,10 +133,10 @@ def main():
     for name in ["src", ".venv"]:
         (host / name).symlink_to(ROOT / name, target_is_directory=True)
     for name in ["gnu-radio-blocks", "gnu-radio-environment"]:
-        shutil.copytree(ROOT / ".cache" / name, host / ".cache" / name)
+        shutil.copytree(snapshot / ".cache" / name, host / ".cache" / name)
     for task in [TASK, CONVERSATION]:
         shutil.copytree(
-            ROOT / ".cache/gnu-radio-agent/runs" / task,
+            snapshot / ".cache/gnu-radio-agent/runs" / task,
             host / ".cache/gnu-radio-agent/runs" / task,
         )
     subprocess.run(["git", "init", "-q", str(host)], check=True)
@@ -120,25 +145,27 @@ def main():
     database.parent.mkdir(parents=True)
     with (
         sqlite3.connect(
-            f"file:{ROOT}/.cache/opencode-data/opencode/opencode.db?mode=ro", uri=True
+            f"file:{snapshot / ('data/opencode/opencode.db' if args.resume_from else '.cache/opencode-data/opencode/opencode.db')}?mode=ro",
+            uri=True,
         ) as source,
         sqlite3.connect(database) as copied,
     ):
         source.backup(copied)
-        copied.execute(
-            "DELETE FROM part WHERE message_id IN (SELECT id FROM message WHERE session_id=? AND time_created>=?)",
-            (SESSION, CUTOFF),
-        )
-        copied.execute(
-            "DELETE FROM message WHERE session_id=? AND time_created>=?",
-            (SESSION, CUTOFF),
-        )
+        if not args.resume_from:
+            copied.execute(
+                "DELETE FROM part WHERE message_id IN (SELECT id FROM message WHERE session_id=? AND time_created>=?)",
+                (SESSION, CUTOFF),
+            )
+            copied.execute(
+                "DELETE FROM message WHERE session_id=? AND time_created>=?",
+                (SESSION, CUTOFF),
+            )
         copied.execute(
             "UPDATE session SET directory=? WHERE directory=?",
-            (str(host), str(ROOT)),
+            (str(host), str(snapshot)),
         )
         copied.execute(
-            "UPDATE project SET worktree=? WHERE worktree=?", (str(host), str(ROOT))
+            "UPDATE project SET worktree=? WHERE worktree=?", (str(host), str(snapshot))
         )
 
     requests = []
@@ -166,7 +193,15 @@ def main():
                 (output / f"request-{len(requests)}.json").write_text(
                     json.dumps(body, ensure_ascii=False)
                 )
-            if args.real and analyst and forwarded == 0:
+            submitted = (
+                host / ".cache/gnu-radio-agent/runs" / TASK / "dsp-experiment.json"
+            ).exists()
+            if (
+                args.real
+                and analyst
+                and forwarded < args.max_provider_requests
+                and not submitted
+            ):
                 forwarded += 1
                 request = urllib.request.Request(
                     endpoint + "/chat/completions",
@@ -181,7 +216,12 @@ def main():
                         self.send_response(200)
                         self.send_header("Content-Type", "text/event-stream")
                         self.end_headers()
-                        with (output / "response.sse").open("wb") as wire:
+                        response_file = (
+                            "response.sse"
+                            if forwarded == 1
+                            else f"response-{forwarded}.sse"
+                        )
+                        with (output / response_file).open("wb") as wire:
                             while chunk := response.read1(16384):
                                 wire.write(chunk)
                                 wire.flush()
@@ -264,7 +304,7 @@ def main():
                 "baseURL": f"http://127.0.0.1:{server.server_port}",
                 "apiKey": "local-replay",
             },
-            "models": {model: {"name": model}},
+            "models": {model: model_config},
         }
     }
     cfg["enabled_providers"] = [provider]
@@ -280,6 +320,8 @@ def main():
         "OPENCODE_CONFIG_CONTENT": json.dumps(cfg),
     }
     env.pop("OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX", None)
+    if args.original_budget:
+        env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = "32000"
     with socket.socket() as port:
         port.bind(("127.0.0.1", 0))
         host_port = port.getsockname()[1]
@@ -334,7 +376,9 @@ def main():
                 data=json.dumps(body).encode(),
                 headers={"Content-Type": "application/json"},
             )
-            with urllib.request.urlopen(request, timeout=600) as response:
+            with urllib.request.urlopen(
+                request, timeout=args.timeout_seconds
+            ) as response:
                 (output / "final-message.json").write_bytes(response.read())
             with urllib.request.urlopen(
                 base + f"/session/{target_session}/message" + query, timeout=30
