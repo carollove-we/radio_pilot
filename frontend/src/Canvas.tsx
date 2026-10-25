@@ -121,7 +121,15 @@ export function Canvas({
   const setSelected = useWorkspace((s) => s.setSelected);
   useEffect(() => {
     const mapped = mapIR(ir, registry, layout, ports);
-    setNodes(mapped.nodes);
+    setNodes((current) => {
+      const previous = new Map(current.map((node) => [node.id, node]));
+      // Registry/port refreshes must retain dimensions used by Fit View.
+      return mapped.nodes.map((node) => ({
+        ...node,
+        measured: previous.get(node.id)?.measured,
+        selected: previous.get(node.id)?.selected,
+      }));
+    });
     setEdges(mapped.edges);
   }, [ir.artifact.ir_id, registry, ports]);
   const connect = (c: Connection) => {

@@ -344,7 +344,9 @@ function Workspace({ id }: { id: string }) {
     setTab(
       tabs.includes(preferredTab as Tab) &&
         (state.data.ir ||
-          ["Agent", "Logs", "Artifacts"].includes(workspace.tab as string))
+          ["Graph", "Agent", "Experiment", "Logs", "Artifacts"].includes(
+            preferredTab as string,
+          ))
         ? (preferredTab as Tab)
         : state.data.ir
           ? "Graph"
@@ -415,7 +417,9 @@ function Workspace({ id }: { id: string }) {
           .filter(
             (t) =>
               ir ||
-              ["Agent", "Logs", "Artifacts"].includes(t) ||
+              ["Graph", "Agent", "Experiment", "Logs", "Artifacts"].includes(
+                t,
+              ) ||
               (t === "TaskSpec" && data.task_spec),
           )
           .map((t) => (
@@ -474,7 +478,11 @@ function Workspace({ id }: { id: string }) {
               onError={setError}
             />
           ) : tab === "Experiment" ? (
-            <Experiment state={data} blocks={blocks} />
+            <Experiment
+              state={data}
+              blocks={blocks}
+              onOpenAgent={() => setTab("Agent")}
+            />
           ) : tab === "Execution" ? (
             <Execution id={id} state={data} />
           ) : tab === "Logs" ? (

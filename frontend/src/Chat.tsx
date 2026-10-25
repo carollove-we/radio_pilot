@@ -100,13 +100,6 @@ export function Chat({
           <h3>{title}</h3>
           <small>Questions, explanations and flowgraph design</small>
         </div>
-        <button
-          type="button"
-          disabled={agentStatus !== "running" || stopping}
-          onClick={() => stop.mutate()}
-        >
-          {stopping ? "Stopping Agent…" : "Stop Agent"}
-        </button>
       </div>
       {agentStatus === "stopped" && (
         <p className="notice">
@@ -182,6 +175,7 @@ export function Chat({
         <QuestionForm key={q.id} question={q} id={id} onError={onError} />
       ))}
       <form
+        className="chat-composer"
         onSubmit={(e) => {
           e.preventDefault();
           if (text.trim() && !busy && !stopping && !send.isPending)
@@ -194,17 +188,26 @@ export function Chat({
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
-        <button
-          className="primary"
-          disabled={!text.trim() || busy || stopping || send.isPending}
-        >
-          Send to Planner
-        </button>
+        <div className="chat-composer-actions">
+          <button
+            type="button"
+            disabled={agentStatus !== "running" || stopping}
+            onClick={() => stop.mutate()}
+          >
+            {stopping ? "Stopping Agent…" : "Stop Agent"}
+          </button>
+          <button
+            className="primary"
+            disabled={!text.trim() || busy || stopping || send.isPending}
+          >
+            Send to Planner
+          </button>
+        </div>
+        <small className="muted composer-note">
+          Conversation history is saved. Requirements change only through an
+          explicit workflow update.
+        </small>
       </form>
-      <small className="muted">
-        Conversation history is saved. Requirements change only through an
-        explicit workflow update.
-      </small>
     </div>
   );
 }

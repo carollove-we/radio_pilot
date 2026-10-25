@@ -47,6 +47,9 @@ it("stops a running Agent and disables sending until cancellation finishes", asy
     return [];
   });
   show(true, "running");
+  expect(
+    screen.getByRole("button", { name: "Stop Agent" }).closest("form"),
+  ).toBe(screen.getByLabelText("Agent message").closest("form"));
   fireEvent.change(screen.getByLabelText("Agent message"), {
     target: { value: "Continue" },
   });

@@ -5,9 +5,11 @@ import type { Block, IR, InstancePorts, State } from "./types";
 export function Experiment({
   state,
   blocks,
+  onOpenAgent,
 }: {
   state: State;
   blocks: Block[];
+  onOpenAgent?: () => void;
 }) {
   const experiment = state.context?.experiment as
     { simulation_flowgraph?: IR } | undefined;
@@ -17,8 +19,15 @@ export function Experiment({
       <div className="empty">
         <h2>No experiment yet</h2>
         <p>
-          Analyst submits one complete simulation graph for independent review.
+          No experiment has been submitted for this design. Its complete
+          simulation graph will appear here after Analyst submits it.
         </p>
+        {state.agent_status === "stopped" && (
+          <p>
+            The Agent is stopped. Continue in Agent to finish experiment design.
+          </p>
+        )}
+        {onOpenAgent && <button onClick={onOpenAgent}>Open Agent</button>}
       </div>
     );
   return (

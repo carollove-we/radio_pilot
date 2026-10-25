@@ -16,6 +16,11 @@ vi.mock("../src/api", async () => ({
   api: vi.fn(),
   useEvents: vi.fn(),
 }));
+vi.mock("../src/Canvas", () => ({
+  Canvas: ({ ir }: { ir: { nodes: { id: string }[] } }) => (
+    <div>{ir.nodes.map((node) => node.id).join(" → ")}</div>
+  ),
+}));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -98,12 +103,18 @@ it("opens empty conversations in chat without claiming the Planner is designing"
   ).toBeTruthy();
   expect(screen.queryByText(/Planner is designing/)).toBeNull();
   expect(screen.queryByLabelText("Workflow stages")).toBeNull();
+  expect(screen.getByRole("button", { name: "Graph" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Experiment" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Graph" }));
   expect(
-    screen.queryByRole("button", { name: "Graph" }),
-  ).toBeNull();
+    screen.getByRole("heading", { name: "No flowgraph yet" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Experiment" }));
   expect(
-    screen.queryByRole("button", { name: "DSP Core" }),
-  ).toBeNull();
+    screen.getByRole("heading", { name: "No experiment yet" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open Agent" }));
+  expect(screen.queryByRole("button", { name: "DSP Core" })).toBeNull();
   expect(document.title).toBe("New conversation · GNU Radio");
   expect(screen.getByLabelText("Agent message")).toBeTruthy();
 });
@@ -148,4 +159,57 @@ it("shows Unknown for historical tasks without a trustworthy activity time", asy
   expect(await screen.findByText("Unknown")).toBeTruthy();
   expect(screen.getByText(new Date(knownTime).toLocaleString())).toBeTruthy();
   expect(screen.queryByText("Invalid Date")).toBeNull();
+});
+
+it("opens a conversation's active design and exposes its original graph", async () => {
+  location.hash = "task-conversation";
+  const designs = {
+    conversation_id: "task-conversation",
+    active_design_id: "task-design",
+    designs: [{ design_id: "task-design", title: "FM receiver" }],
+  };
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === "/registry") return { blocks: [] };
+    if (path === "/tasks/task-conversation" || path === "/tasks/task-design") {
+      const active = path.endsWith("task-design");
+      return {
+        project: { title: active ? "FM receiver" : "Conversation" },
+        designs,
+        ir: active
+          ? {
+              artifact: { ir_id: "ir-current" },
+              nodes: [{ id: "receiver-source" }],
+              variables: [],
+              connections: [],
+            }
+          : null,
+        active_ir: active ? { flowgraph_ir_id: "ir-current", epoch: 2 } : null,
+        stages: {},
+        validation: { errors: [] },
+        hardware: { status: "pending", issues: [] },
+        status: "pending",
+        layout: null,
+        context: null,
+      };
+    }
+    return [];
+  });
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <App />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(location.hash).toBe("#task-design"));
+  expect(await screen.findByText("receiver-source")).toBeTruthy();
+  expect(
+    (screen.getByLabelText("Current design") as HTMLSelectElement).value,
+  ).toBe("task-design");
+  fireEvent.click(screen.getByRole("button", { name: "Experiment" }));
+  expect(
+    screen.getByRole("heading", { name: "No experiment yet" }),
+  ).toBeTruthy();
 });
