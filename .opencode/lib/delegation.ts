@@ -13,10 +13,12 @@ export function interruptedDelegate(message: any): string | undefined {
       reason: "model_output_limit",
       session_id: message.info.sessionID,
       report_persisted: false,
+      token_usage: message.info.tokens,
       instruction:
         "Inspect persisted stage status. Do not query an absent report or " +
-        "repeat the same delegation. Stop and report the interrupted stage unless " +
-        "new authoritative evidence supports a different recovery step.",
+        "repeat the same delegation with the same model budget. Stop and report " +
+        "the interrupted stage; recovery requires an explicit budget/context " +
+        "change or other new authoritative evidence.",
     },
   });
 }
@@ -47,7 +49,9 @@ export function checkResume(
   )
     throw new Error("Cannot resume a different role or artifact task");
   if (prior.assignment.stage === "diagnostic" && current.stage !== "diagnostic")
-    throw new Error("Formal work requires a new session after diagnostic delegation");
+    throw new Error(
+      "Formal work requires a new session after diagnostic delegation",
+    );
   if (
     role === "dsp-reviewer" &&
     (prior.assignment.stage !== current.stage ||

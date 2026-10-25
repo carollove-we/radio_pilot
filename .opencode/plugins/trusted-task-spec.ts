@@ -14,11 +14,13 @@ import {
   claimedArtifactTask,
   checkResume,
   goalSentence,
+  interruptedDelegate,
   type Assignment,
 } from "../lib/delegation";
 import { publishContract, jsonTool } from "../lib/json-schema";
 import { readContext } from "../lib/context-reader";
 import { failureAttempt } from "../lib/failure-progress";
+import { applyOutputBudget } from "../lib/output-budget";
 
 const guardedTools = new Set([
   "gnu-radio-flowgraph-ir_emit",
@@ -408,6 +410,13 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     "tool.definition": async (input, output) => {
       publishContract(input.toolID, output);
     },
+    "chat.params": async (input, output) => {
+      applyOutputBudget(
+        input.model,
+        output,
+        process.env.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX,
+      );
+    },
     "experimental.chat.system.transform": async (input, output) => {
       if (!input.sessionID) return;
       const root = await rootSession(input.sessionID);
@@ -668,6 +677,21 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       else if (delegated.attempt.noteFailure()) {
         result.status = "blocked";
         result.error = JSON.parse(delegated.attempt.blocked()).error;
+      }
+      if (result.status !== "recorded") {
+        const messages = await client.session.messages({
+          path: { id: session },
+          query: { limit: 1 },
+        });
+        const latest = [...(messages.data ?? [])]
+          .reverse()
+          .find((message) => message.info.role === "assistant");
+        const interruption = interruptedDelegate(latest);
+        if (interruption) {
+          result.error =
+            "Model output limit reached before persisting stage result";
+          Object.assign(result, JSON.parse(interruption));
+        }
       }
       output.output = JSON.stringify(result);
     },
