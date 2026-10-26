@@ -71,6 +71,8 @@ class ConfigurationTests(unittest.TestCase):
                     "kind": "sdr",
                     "driver": "uhd",
                     "serial": "TEST-ONLY",
+                    "direction_status": "verified",
+                    "capabilities": ["rx", "tx"],
                 }
             ]
         }
@@ -152,6 +154,30 @@ class ConfigurationTests(unittest.TestCase):
         found, errors = requests(self.ir, self.index, self.env)
         self.assertEqual([], found)
         self.assertIn("exactly one", errors[0]["message"])
+
+    def test_uhd_and_soapy_backends_do_not_confuse_same_driver_and_serial(self):
+        native = self.env["devices"][0]
+        native["discovery_backend"] = "uhd"
+        self.env["devices"].append({
+            **native, "device_id": "soapy-uhd", "discovery_backend": "soapy"
+        })
+        found, errors = requests(self.ir, self.index, self.env)
+        self.assertEqual([], errors)
+        self.assertEqual("device-test", found[0]["device_id"])
+        self.assertEqual([], hardware_review_issues(self.ir, self.index, self.env))
+
+    def test_scanned_direction_must_be_verified_and_supported(self):
+        device = self.env["devices"][0]
+        device["capabilities"] = ["rx"]
+        self.ir["nodes"][0]["block_id"] = "uhd_usrp_sink"
+        found, errors = requests(self.ir, self.index, self.env)
+        self.assertEqual([], found)
+        self.assertIn("does not support TX", errors[0]["message"])
+        self.ir["nodes"][0]["block_id"] = "uhd_usrp_source"
+        device["direction_status"] = "unknown"
+        found, errors = requests(self.ir, self.index, self.env)
+        self.assertEqual([], found)
+        self.assertIn("not verified", errors[0]["message"])
 
 
 class Range:
@@ -608,6 +634,7 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
                     "driver": "uhd",
                     "serial": "TEST-ONLY",
                     "capabilities": ["rx"],
+                    "direction_status": "verified",
                 }
             ]
             document = flowgraph_document()
@@ -801,6 +828,8 @@ class HardwareAliasTests(unittest.TestCase):
                     "kind": "sdr",
                     "driver": "uhd",
                     "serial": "TEST-ONLY",
+                    "direction_status": "verified",
+                    "capabilities": ["rx", "tx"],
                 }
             ]
         }

@@ -72,7 +72,7 @@ describe("trust status presentation", () => {
       />,
     );
     expect(screen.getByText("1 · Original review")).toBeTruthy();
-    expect(screen.getByText("2 · Full experiment review")).toBeTruthy();
+    expect(screen.getByText("Experiment")).toBeTruthy();
     expect(screen.queryByText("Additional core review")).toBeNull();
     expect(screen.getByText("Experiment design")).toBeTruthy();
     cleanup();

@@ -573,6 +573,7 @@ class DspExperimentTests(unittest.TestCase):
             environment = copy.deepcopy(ENVIRONMENT)
             environment["devices"] = [{
                 "device_id": "device-uhd-test", "kind": "sdr", "driver": "uhd",
+                "direction_status": "verified",
                 "capabilities": ["rx", "tx"],
             }]
             original = flowgraph_document()

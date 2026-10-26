@@ -26,9 +26,21 @@
 
 ## 支持范围与配置
 
-当前支持 UHD USRP source/sink、Soapy source/sink，以及 Linux ALSA audio_sink 适配器。Soapy 的具体插件从安装的 GRC 模板或 custom 块的 `driver` 参数取得，不为每种型号写一份 runner。需要系统提供 `gnuradio.uhd` 或 `gnuradio.soapy`；Soapy 预检优先使用 `.venv` 可导入的 `SoapySDR` 控制绑定；没有这个 Python 包时，使用 `SoapySDRUtil` 精确枚举身份及 gr-soapy 查询能力，构造时使用空设置参数，并不调用 start。具体设备插件仍必须已安装。某些本机 gr-soapy Python 版本不暴露硬件身份 getter，此时身份依据是精确枚举、批准的选择参数和启动前复检，报告明确记录这个依据。本次没有安装系统驱动。
+当前支持 UHD USRP source/sink、Soapy source/sink，以及 Linux ALSA audio_sink 适配器。Soapy 的具体插件从安装的 GRC 模板或 custom 块的 `driver` 参数取得，不为每种型号写一份 runner。需要系统提供 `gnuradio.uhd` 或 `gnuradio.soapy`；Soapy 预检优先使用 `.venv` 可导入的 `SoapySDR` 控制绑定；没有这个 Python 包时，使用 `SoapySDRUtil` 精确枚举身份及 gr-soapy 查询能力，构造时使用空设置参数，并不调用 start。具体设备插件仍必须已安装。某些本机 gr-soapy Python 版本不暴露硬件身份 getter，此时身份依据是精确枚举、批准的选择参数和启动前复检，报告明确记录这个依据。系统驱动和主机工具需单独安装，项目依赖同步不会自动安装它们。
+
+Ubuntu 24.04 的原生 UHD 发现需要 `uhd-host` 提供 `uhd_find_devices` 和 `uhd_usrp_probe`。主机环境可按以下步骤补齐，镜像下载器使用已安装 UHD 版本自带的清单，校验下载内容后将默认 FPGA/固件文件保存到主机：
+
+```bash
+sudo apt-get install --no-install-recommends uhd-host
+sudo uhd_images_downloader --types '(fpga|fw)_default$'
+sudo udevadm control --reload-rules
+```
+
+安装后用 `uhd_config_info --version`、`uhd_config_info --images-dir` 和 `make environment-scan` 验证，已连接的 USB 设备可重新插拔以应用权限规则。Agent 通过 `gnu-radio-environment_scan` 触发发现，确定性预检通过 `gnuradio.uhd` 查询能力。`uhd_find_devices` 的 `No UHD Devices Found`（退出码 1）表示本次没有发现设备，扫描记录为 `available=true`、`error=exit_1`，不同于工具缺失时的 `command_not_found`。
 
 扫描结果直接返回原始 `serial`，不再提供序列号指纹。UHD `dev_addr`/`dev_args`、Soapy `dev_args` 必须明确包含 `serial=...`，其 serial、驱动必须唯一匹配 IR 绑定的扫描设备；Planner 使用扫描值，无需让用户重复填写。重复 serial 不会被扫描器合并，也不能默认选择“第一个设备”。预检、运行前核对与跨任务设备锁统一使用 driver + serial。历史报告不改写；旧指纹快照需要重新扫描并修订 IR、重新审查和预检批准后才能执行。频率、采样率和通道配置从获审查 IR 与安装块默认值解析，不执行任意参数表达式。合法目录枚举（包括空枚举）可解析；UHD `fc32` 与 `complex` 等端口按本机 GRC 的别名和 item width 比对。
+
+设备发现现在对同一发现后端内唯一 driver + serial 的 SDR 做限时方向探测：Soapy 使用 `SoapySDRUtil --probe` 的 RX/TX 通道数，UHD 使用 `uhd_usrp_probe` 的 RX/TX 通道列表。`discovery_backend` 区分原生 UHD 与同名 Soapy 插件。快照的 `stream_channels` 记录数量，`capabilities` 只列出数量大于零的方向，`direction_status=verified` 表示已从探测确认；Soapy audio 的 RX/TX 分别映射为 input/output。序列号缺失或重复、探测命令缺失/失败、输出无法解析时标为 `direction_status=unknown` 且不声明任何流方向。ALSA 方向仍来自独立的录音/播放枚举。方向探测会打开设备控制句柄，可能初始化设备，但不设置收发参数或启动数据流。原图审查和硬件预检均拒绝方向未知或不支持的 SDR；旧快照没有方向确认状态，需重新扫描和审查。
 
 UHD 当前支持单主板、默认时钟与默认 subdevice 映射。预检仅接受设备身份选择参数（UHD：serial/addr/type/name；Soapy：serial/driver/label/addr），会阻止可能在驱动打开时更改硬件状态的额外设备参数。修改 master clock/subdevice、多主板及没有适配器的其他 audio/IIO/Osmocom 硬件图会被阻止，需要增加可以验证对应配置的适配器后才能运行。预检证明驱动声称支持请求值，不能证明 USB/网络持续吞吐、实际信号质量或 DSP 预测。运行前、设备对象完成配置后，runner 再读取实际频率与采样率；若驱动自动调整请求值，数据流不会启动。
 

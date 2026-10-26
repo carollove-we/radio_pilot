@@ -259,11 +259,17 @@ def requests(ir, index, environment):
                 if d.get("kind") == "sdr"
                 and d.get("driver") == driver
                 and d.get("serial") == serial
+                and d.get("discovery_backend", backend) == backend
             ]
             if len(candidates) != 1 or candidates[0] not in bound:
                 raise ValueError(
                     "serial and driver do not identify exactly one scanned, IR-bound device"
                 )
+            direction = "rx" if name.endswith("_source") else "tx"
+            if candidates[0].get("direction_status") != "verified":
+                raise ValueError(f"{driver} device stream direction is not verified by discovery")
+            if direction not in candidates[0].get("capabilities", []):
+                raise ValueError(f"{driver} device does not support {direction.upper()} streaming")
             result.append(
                 {
                     "node_id": node["id"],
@@ -273,7 +279,7 @@ def requests(ir, index, environment):
                     "device_id": candidates[0]["device_id"],
                     "serial": serial,
                     "selectors": address,
-                    "direction": "rx" if name.endswith("_source") else "tx",
+                    "direction": direction,
                     "channels": channels,
                     "sample_rate_hz": rate,
                     "frequencies_hz": frequencies,

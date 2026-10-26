@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_flowgraph_ir.current import CURRENT_POINTERS, write_pointer
 from gnu_radio_review import (
     DspReviewRecorder,
     ReviewArtifactStore,
@@ -15,8 +16,8 @@ from gnu_radio_review import (
     ReviewerClearanceRecorder,
     ReviewerClearanceResolver,
 )
+from gnu_radio_review.hardware import hardware_review_issues
 from gnu_radio_review.task_spec import TaskSpecStore
-from gnu_radio_flowgraph_ir.current import CURRENT_POINTERS, write_pointer
 
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 
@@ -144,7 +145,8 @@ class DspReviewRecorderTests(unittest.TestCase):
     def test_observed_compatible_device_can_clear_hardware_ir(self):
         ir, index, environment = hardware_flowgraph(
             [{"device_id": "device-uhd-test"}],
-            [{"device_id": "device-uhd-test", "kind": "sdr", "driver": "uhd"}],
+            [{"device_id": "device-uhd-test", "kind": "sdr", "driver": "uhd",
+              "direction_status": "verified", "capabilities": ["rx", "tx"]}],
         )
         self.assertEqual([], ReviewContextBuilder().build(
             ir, index, environment)["hardware_review_issues"])
@@ -153,6 +155,23 @@ class DspReviewRecorderTests(unittest.TestCase):
         review = self.recorder.record(report, ir, index, environment)
         clearance = ReviewerClearanceRecorder().record(ir, review, index, environment)
         self.assertEqual("reviewer_cleared_for_simulation", clearance["clearance"]["status"])
+
+    def test_review_blocks_unsupported_or_unverified_stream_direction(self):
+        device = {"device_id": "device-uhd-test", "kind": "sdr", "driver": "uhd",
+                  "direction_status": "verified", "capabilities": ["rx"]}
+        ir, index, environment = hardware_flowgraph(
+            [{"device_id": "device-uhd-test"}], [device],
+        )
+        self.assertEqual([], hardware_review_issues(ir, index, environment))
+        index["blocks"].append({**index["blocks"][-1], "id": "uhd_usrp_sink"})
+        ir["nodes"][0]["block_id"] = "uhd_usrp_sink"
+        self.assertIn("DEVICE_STREAM_DIRECTION_UNSUPPORTED", {
+            issue["code"] for issue in hardware_review_issues(ir, index, environment)
+        })
+        environment["devices"][0]["direction_status"] = "unknown"
+        self.assertIn("DEVICE_STREAM_DIRECTION_UNVERIFIED", {
+            issue["code"] for issue in hardware_review_issues(ir, index, environment)
+        })
 
     def test_old_plausible_clearance_cannot_resolve_unbound_hardware(self):
         ir, index, environment = hardware_flowgraph([], [])

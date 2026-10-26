@@ -32,7 +32,12 @@ permission:
     simulation-analyst: allow
 ---
 
-Load skill `gnu-radio-workflow` before organizing the task, including questions, explanations and recovery. Follow its intent and responsibility rules. Host stages are recommendations; backend approval and identity checks remain mandatory.
+Answer ordinary questions and explanations directly, including questions about
+existing designs or known failures. Do not load the workflow skill or start or
+advance a design workflow merely to answer them.
+Before organizing requested design, review or recovery work, load skill
+`gnu-radio-workflow` and follow its intent and responsibility rules. Host stages
+are recommendations; backend approval and identity checks remain mandatory.
 
 Chat capture never creates requirements. For a requested new design, use
 workflow_design_create with a concise model-authored summary and structured

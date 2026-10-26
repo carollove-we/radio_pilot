@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-
 HARDWARE_PREFIXES = {
     "uhd_": ("sdr", "uhd"),
     # Soapy scan records the plugin (rtlsdr/hackrf/...); preflight verifies it.
@@ -43,7 +42,7 @@ def hardware_review_issues(
             issues.append({"code": "DEVICE_NOT_IN_LATEST_SCAN", "evidence": device_id})
             continue
         for key, value in binding.items():
-            if key in {"kind", "driver", "model", "address", "serial", "capabilities"} and observed.get(key) != value:
+            if key in {"kind", "driver", "discovery_backend", "model", "address", "serial", "capabilities"} and observed.get(key) != value:
                 issues.append({
                     "code": "DEVICE_CLAIM_DIFFERS_FROM_SCAN",
                     "evidence": f"{device_id}.{key}",
@@ -87,13 +86,36 @@ def hardware_review_issues(
             })
             continue
         kind, driver = requirement
-        if not any(
+        backend = "uhd" if block_id.startswith("uhd_") else "soapy" if block_id.startswith("soapy_") else None
+        candidates = [device for device in matched if (
             device.get("kind") == kind
             and (driver is None or device.get("driver") == driver)
-            for device in matched
-        ):
+            and (backend is None or device.get("discovery_backend", backend) == backend)
+        )]
+        if not candidates:
             issues.append({
                 "code": "NO_MATCHING_SCANNED_DEVICE_FOR_BLOCK",
                 "evidence": f"{node['id']}:{node['block_id']}",
             })
+            continue
+        direction = None
+        if block_id.endswith("_source"):
+            direction = "input" if kind == "audio" else "rx"
+        elif block_id.endswith("_sink"):
+            direction = "output" if kind == "audio" else "tx"
+        if direction is None:
+            continue
+        if any(
+            (device.get("kind") == "audio" and device.get("driver") == "alsa"
+             or device.get("direction_status") == "verified")
+            and direction in device.get("capabilities", [])
+            for device in candidates
+        ):
+            continue
+        code = ("DEVICE_STREAM_DIRECTION_UNVERIFIED" if any(
+            device.get("direction_status") != "verified"
+            and not (device.get("kind") == "audio" and device.get("driver") == "alsa")
+            for device in candidates
+        ) else "DEVICE_STREAM_DIRECTION_UNSUPPORTED")
+        issues.append({"code": code, "evidence": f"{node['id']}:{direction}"})
     return issues

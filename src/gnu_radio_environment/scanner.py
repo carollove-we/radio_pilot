@@ -88,6 +88,35 @@ class EnvironmentScanner:
             found, probe = self._probe_hardware(name, command, parser)
             devices.extend(found)
             probes.append(probe)
+        identities = [
+            (d.get("discovery_backend"), d.get("driver"), d.get("serial"))
+            for d in devices
+        ]
+        for device in devices:
+            if device.get("driver") == "alsa":
+                continue
+            identity = (
+                device.get("discovery_backend"), device.get("driver"), device.get("serial")
+            )
+            if (identities.count(identity) != 1
+                    or not self._safe_selector(device.get("serial"))
+                    or not self._safe_selector(device.get("driver"))):
+                probes.append(self._probe_record(
+                    f"{device['driver']}_direction", [], False, False, None, 0,
+                    "unique_serial_required",
+                ))
+                continue
+            channels, probe = self._probe_directions(device)
+            probes.append(probe)
+            if channels is not None:
+                device["stream_channels"] = channels
+                device["direction_status"] = "verified"
+                names = (
+                    {"rx": "input", "tx": "output"}
+                    if device["kind"] == "audio"
+                    else {"rx": "rx", "tx": "tx"}
+                )
+                device["capabilities"] = [names[key] for key in ("rx", "tx") if channels[key] > 0]
         devices = self._merge_devices(devices)
 
         fingerprint = {
@@ -142,6 +171,49 @@ class EnvironmentScanner:
             devices = []
         return devices, self._probe_record(name, command, True, success, result.return_code, len(devices), error)
 
+    @staticmethod
+    def _safe_selector(serial: Any) -> bool:
+        return isinstance(serial, str) and bool(serial) and not any(
+            character in serial for character in ",=\r\n"
+        )
+
+    def _probe_directions(self, device: dict[str, Any]) -> tuple[dict[str, int] | None, dict[str, Any]]:
+        driver, serial = device["driver"], device["serial"]
+        if device["discovery_backend"] == "uhd":
+            name = "uhd_direction"
+            command = ["uhd_usrp_probe", f"--args=serial={serial}"]
+            parser = self._parse_uhd_directions
+        else:
+            name = "soapy_direction"
+            command = ["SoapySDRUtil", f"--probe=driver={driver},serial={serial}"]
+            parser = self._parse_soapy_directions
+        executable = self.command_finder(command[0])
+        if not executable:
+            return None, self._probe_record(name, command, False, False, None, 0, "command_not_found")
+        result = self.runner.run([executable, *command[1:]], self.timeout_seconds)
+        channels = parser(ANSI.sub("", f"{result.stdout}\n{result.stderr}")) if result.return_code == 0 else None
+        error = result.error or (f"exit_{result.return_code}" if result.return_code != 0 else None)
+        if channels is None and error is None:
+            error = "direction_unavailable"
+        return channels, self._probe_record(
+            name, command, True, channels is not None, result.return_code,
+            int(channels is not None), error,
+        )
+
+    @staticmethod
+    def _parse_soapy_directions(output: str) -> dict[str, int] | None:
+        matches = re.findall(r"^\s*Channels:\s*(\d+)\s+Rx,\s*(\d+)\s+Tx\b", output, re.IGNORECASE | re.MULTILINE)
+        if len(matches) != 1:
+            return None
+        rx, tx = matches[0]
+        return {"rx": int(rx), "tx": int(tx)}
+
+    @staticmethod
+    def _parse_uhd_directions(output: str) -> dict[str, int] | None:
+        rx = len(re.findall(r"\bRX Channel:\s*\d+\b", output, re.IGNORECASE))
+        tx = len(re.findall(r"\bTX Channel:\s*\d+\b", output, re.IGNORECASE))
+        return {"rx": rx, "tx": tx} if rx or tx else None
+
     @classmethod
     def _parse_uhd(cls, output: str) -> list[dict[str, Any]]:
         devices: list[dict[str, Any]] = []
@@ -150,13 +222,13 @@ class EnvironmentScanner:
             line = raw_line.strip()
             if re.match(r"-- UHD Device \d+", line):
                 if current is not None:
-                    devices.append(cls._radio_device("uhd", current))
+                    devices.append(cls._radio_device("uhd", current, "uhd"))
                 current = {}
             elif current is not None and ":" in line:
                 key, value = line.split(":", 1)
                 current[key.strip().lower()] = value.strip()
         if current is not None:
-            devices.append(cls._radio_device("uhd", current))
+            devices.append(cls._radio_device("uhd", current, "uhd"))
         return devices
 
     @classmethod
@@ -167,13 +239,13 @@ class EnvironmentScanner:
             line = raw_line.strip()
             if re.match(r"Found device \d+", line, re.IGNORECASE):
                 if current and current.get("driver"):
-                    devices.append(cls._radio_device(current["driver"], current))
+                    devices.append(cls._radio_device(current["driver"], current, "soapy"))
                 current = {}
             elif current is not None and "=" in line:
                 key, value = line.split("=", 1)
                 current[key.strip().lower()] = value.strip()
         if current and current.get("driver"):
-            devices.append(cls._radio_device(current["driver"], current))
+            devices.append(cls._radio_device(current["driver"], current, "soapy"))
         return devices
 
     @staticmethod
@@ -201,12 +273,14 @@ class EnvironmentScanner:
         return devices
 
     @classmethod
-    def _radio_device(cls, driver: str, values: dict[str, str]) -> dict[str, Any]:
+    def _radio_device(cls, driver: str, values: dict[str, str], backend: str) -> dict[str, Any]:
         is_audio = driver.lower() == "audio"
         device: dict[str, Any] = {
             "kind": "audio" if is_audio else "sdr",
             "driver": driver,
-            "capabilities": ["input", "output"] if is_audio else ["rx", "tx"],
+            "discovery_backend": backend,
+            "capabilities": [],
+            "direction_status": "unknown",
         }
         model = values.get("hardware") or values.get("product") or values.get("type") or values.get("label") or values.get("name")
         if model:
@@ -222,7 +296,9 @@ class EnvironmentScanner:
         counts: dict[str, int] = {}
         for device in devices:
             identity = json.dumps(
-                {key: device.get(key) for key in ("kind", "driver", "model", "address", "serial")},
+                {key: device.get(key) for key in (
+                    "kind", "driver", "discovery_backend", "model", "address", "serial"
+                )},
                 sort_keys=True,
                 separators=(",", ":"),
             )

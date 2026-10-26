@@ -9,7 +9,7 @@ const labels: Record<string, string> = {
   original_ir: "Design",
   original_review: "1 · Original review",
   experiment: "Experiment design",
-  experiment_review: "2 · Full experiment review",
+  experiment_review: "Experiment",
   simulation: "Simulation",
   delivery: "Delivery",
 };

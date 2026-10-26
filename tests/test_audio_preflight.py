@@ -66,6 +66,8 @@ class AudioPreflightTests(unittest.TestCase):
             "kind": "sdr",
             "driver": "rtlsdr",
             "serial": "TEST-ONLY",
+            "direction_status": "verified",
+            "capabilities": ["rx"],
         }
         self.env["devices"] = [device]
         self.ir["hardware_binding"]["devices"] = [{"device_id": "rtl"}]
