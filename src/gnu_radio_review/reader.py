@@ -27,6 +27,8 @@ def load_reader(
 ) -> EvidenceReader:
     from .task_spec import TaskSpecStore
 
+    if scope not in {"task", "original", "experiment"}:
+        raise ValueError("Unknown evidence scope")
     spec = TaskSpecStore().load(state_dir)
     if scope == "task":
         from .planner_stage import stage_context
@@ -82,15 +84,15 @@ def load_reader(
         from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
 
         workflow = DspExperimentWorkflow(state_dir, spec["task_id"], index, environment)
-        context = workflow.core_context() if scope == "core" else workflow.context()
+        context = workflow.context()
     if scope == "original":
         from .workflow_control import recovery_evidence
         context.update(recovery_evidence(state_dir, scope))
-    if stage in {"core_selection", "experiment_design"}:
+    if stage == "experiment_design":
         from .planner_stage import stage_context
 
         current = stage_context(state_dir)
-        if (current.get("phase") == stage or stage == "core_selection" and current.get("phase") == "experiment_design") and current.get("feedback"):
+        if current.get("phase") == stage and current.get("feedback"):
             feedback = current["feedback"]
             context["revision"] = {
                 k: v
@@ -193,7 +195,6 @@ def page_reader(
     if context_id is None and stage is None and scope != "task":
         stage = {
             "original": "original_review",
-            "core": "core_review",
             "experiment": "experiment_review",
         }.get(scope)
     base = state_dir / "review-evidence" / "contexts"
@@ -218,6 +219,8 @@ def page_reader(
         scope = assigned
     if scope is None:
         raise EvidenceError("Provide a known context_id or an explicit scope")
+    if scope not in {"task", "original", "experiment"}:
+        raise EvidenceError("Unknown evidence scope", scope=scope)
     if (
         cached.get("pins") == pins
         and cached.get("content", {}).get("scope") == scope
@@ -279,7 +282,7 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, required=True)
-    parser.add_argument("--scope", choices=("task", "original", "core", "experiment"))
+    parser.add_argument("--scope", choices=("task", "original", "experiment"))
     parser.add_argument("--session-id", required=True)
     parser.add_argument("--agent", required=True)
     parser.add_argument("--context-id")
@@ -315,7 +318,7 @@ def main(argv=None):
                     # Bind to this session's actual last-read scope, never Planner prose.
                     scope = "task"
                     candidates = []
-                    for candidate in ("original", "core", "experiment"):
+                    for candidate in ("original", "experiment"):
                         key = hashlib.sha256(args.session_id.encode()).hexdigest()
                         p = (
                             args.state_dir

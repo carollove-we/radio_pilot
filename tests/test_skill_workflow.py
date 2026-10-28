@@ -1,3 +1,5 @@
+
+from .current_workflow import submit_current
 """Workflow behavior using trusted records and real backend integration boundaries."""
 
 import asyncio
@@ -126,10 +128,7 @@ class TwoReviewTests(unittest.TestCase):
             Path(self.tmp.name)
         )
         self.state = self.workflow.state_dir
-        # Existing helper builds legacy history. New authorization must not use it.
-        (self.state / "dsp-core-review.json").unlink()
-        self.document.update(schema_version="dsp-experiment/v2", core_review_id=None)
-        self.submitted = self.workflow.submit(self.document)
+        self.submitted = submit_current(self.workflow, self.document)
 
     def approve(self):
         fixtures._review_after_read(
@@ -175,8 +174,7 @@ class TwoReviewTests(unittest.TestCase):
         )
         self.assertEqual(3, len(reviewer.content["original_ir"]["nodes"]))
         self.assertEqual(2, len(reviewer.content["original_ir"]["connections"]))
-        for filename in ("dsp-experiment.json", "dsp-core.json"):
-            (self.state / filename).unlink()
+        (self.state / "dsp-experiment.json").unlink()
         designer = load_reader(
             self.state,
             "experiment",
@@ -247,62 +245,27 @@ class TwoReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "blocked"):
             self.workflow.generate()
 
-    def test_core_tamper_cannot_reuse_experiment_review(self):
+    def test_experiment_tamper_cannot_reuse_experiment_review(self):
         self.approve()
-        pointer = self.state / "dsp-core.json"
-        core = read_object(pointer)
-        core["core"]["nodes"][0]["role"] = "tampered"
-        write_pointer(pointer, core)
-        with self.assertRaisesRegex(ValueError, "modified"):
+        pointer = self.state / "dsp-experiment.json"
+        experiment = read_object(pointer)
+        experiment["document"]["simulation_flowgraph"]["nodes"][0]["role"] = "tampered"
+        write_pointer(pointer, experiment)
+        with self.assertRaisesRegex(ValueError, "changed|modified"):
             self.workflow.generate()
 
-    def test_valid_core_change_revokes_experiment_and_keeps_history(self):
-        from .test_flowgraph_ir import flowgraph_document
 
-        def parallel_graph():
-            graph = flowgraph_document()
-            node = copy.deepcopy(graph["nodes"][1])
-            node["id"] = "extra_envelope"
-            sink = copy.deepcopy(graph["nodes"][2])
-            sink["id"] = "extra_sink"
-            asset = copy.deepcopy(graph["assets"][1])
-            asset.update(id="extra_output", path="/tmp/extra-output.wav")
-            sink["parameters"]["file"]["asset_id"] = "extra_output"
-            graph["nodes"].extend([node, sink])
-            graph["assets"].append(asset)
-            graph["connections"].extend(
-                [
-                    {
-                        "from": {"node": "source", "port": "0"},
-                        "to": {"node": "extra_envelope", "port": "0"},
-                    },
-                    {
-                        "from": {"node": "extra_envelope", "port": "0"},
-                        "to": {"node": "extra_sink", "port": "0"},
-                    },
-                ]
-            )
-            return graph
-
-        with patch(
-            "tests.test_simulation.flowgraph_document", side_effect=parallel_graph
-        ):
-            workflow, document = fixtures.DspExperimentTests()._workflow(
-                Path(self.tmp.name) / "parallel"
-            )
-        document.update(schema_version="dsp-experiment/v2", core_review_id=None)
-        (workflow.state_dir / "dsp-core-review.json").unlink()
-        receipt = workflow.submit(document)
-        reviewed = fixtures._review_after_read(
-            workflow, fixtures._review(document, receipt["experiment_id"])
-        )
-        selection = copy.deepcopy(workflow.core()["document"])
-        selection["core_node_ids"].append("extra_envelope")
-        workflow.core_submit(selection)
-        self.assertFalse((workflow.state_dir / "dsp-experiment-review.json").exists())
-        self.assertTrue(Path(reviewed["artifact_path"]).exists())
+    def test_experiment_replacement_revokes_review_and_removes_prior_evidence(self):
+        self.approve()
+        old = self.workflow.experiment_directory(self.workflow.experiment())
+        changed = copy.deepcopy(self.document)
+        changed["simulation_plan"]["predictions"][0]["derivation"] += " Revised method."
+        submit_current(self.workflow, changed)
+        self.assertFalse((self.state / "dsp-experiment-review.json").exists())
+        self.assertFalse(old.exists())
         with self.assertRaises((ValueError, OSError)):
-            workflow.generate()
+            self.workflow.generate()
+
 
     def test_changed_actual_compiler_returns_to_experiment_review(self):
         self.approve()
@@ -387,8 +350,9 @@ class TwoReviewTests(unittest.TestCase):
         store = TaskSpecStore()
         conversation = store.conversation(self.state)
         spec = store.load(self.state)
+        from gnu_radio_review.designs import conversation_state
         store.record(
-            self.state,
+            conversation_state(self.state),
             spec["source_session_id"],
             [
                 *conversation["messages"],

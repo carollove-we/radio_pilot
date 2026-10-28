@@ -30,9 +30,6 @@ REVIEW_SCHEMA_VERSION = _schema("dsp-review-v1.schema.json")["properties"]["sche
 CLEARANCE_SCHEMA_VERSION = _schema("reviewer-clearance-v1.schema.json")["properties"][
     "schema_version"
 ]["const"]
-SIMULATION_SCHEMA_VERSION = _schema("simulation-run-v1.schema.json")["properties"][
-    "schema_version"
-]["const"]
 COMPILE_SCHEMA_VERSION = _schema("compile-run-v1.schema.json")["properties"][
     "schema_version"
 ]["const"]
@@ -68,17 +65,12 @@ def validate_clearance_artifact(document: Any) -> None:
     )
 
 
-def validate_simulation_report(document: Any) -> None:
-    validate_document(document, "simulation-run-v1.schema.json", "simulation report")
-
-
 def validate_compile_report(document: Any) -> None:
     validate_document(document, "compile-run-v1.schema.json", "compile report")
 
 
 def validate_dsp_experiment(document: Any) -> None:
-    filename = {"dsp-experiment/v3": "dsp-experiment-v3.schema.json", "dsp-experiment/v2": "dsp-experiment-v2.schema.json"}.get(document.get("schema_version"), "dsp-experiment-v1.schema.json")
-    validate_document(document, filename, "DSP experiment")
+    validate_document(document, "dsp-experiment-v3.schema.json", "DSP experiment")
 
 
 def validate_dsp_experiment_review(document: Any) -> None:

@@ -1,3 +1,4 @@
+> 当前方案替换会删除旧方案及相关审查／运行目录，不承诺保留完整历史；同方案重试 attempt 保留至替换。异常诊断通过 context_read 直接读取错误返回的 artifact_id。
 > 当前工作流已改为项目 skill 调度与默认两次审核；诊断／显式阶段选择见 [工作流重构](2026-10-23-workflow-refactor.md)。本文保留上下文证据传输协议说明。
 
 # 阶段交接与证据读取
@@ -8,7 +9,7 @@
 
 `planner_stage.STAGES` 集中定义阶段角色、reader scope、提交工具和结果指针。宿主根据当前持久化状态生成交接，只包含 `artifact_task_id`、`stage`、`context_id`、`artifact_refs`、一句话 `goal`。Planner 的 prompt 可提供一句话目标，或 stage/goal JSON 显式选择正式／diagnostic 阶段。恢复 Analyst 时自动复用本任务中已知的同角色会话，只补变化的引用；显式恢复也会校验任务与角色。Reviewer 仅能续用同阶段、同证据版本的独立会话。GNU 工具的 `task_id` 仍指产物任务，OpenCode `task.task_id` 仍指恢复会话。
 
-子 Agent 的长返回文本不会再复制给 Planner。宿主校验持久化原始审查／core／实验／分析产物及相应阅读凭据，返回 `stage/status/artifact_refs/route/error?`。子 Agent 没有提交、提交已过期、Reviewer 会话不符，或 Analyst 仅返回旧产物，均不能作为完成依据。
+子 Agent 的长返回文本不会再复制给 Planner。宿主校验持久化原始审查／完整实验／分析产物及相应阅读凭据，返回 `stage/status/artifact_refs/route/error?`。子 Agent 没有提交、提交已过期、Reviewer 会话不符，或 Analyst 仅返回旧产物，均不能作为完成依据。
 
 所有 Agent context/status 别名复用 `gnu-radio-context_read`；这些读取入口不再扫描环境。环境刷新仍通过显式 environment_scan 完成。原有 Python workflow 方法继续供内部校验及诊断使用，不构成另一套 Agent 读取协议。
 
@@ -23,7 +24,7 @@ Planner 的 task 上下文只附近期聊天及完整对话引用，避免长期
 原图审查比较交接、引用原文及完整 IR。实验审查比较获批原图与 ONE dsp-experiment/v3，
 其中包含完整模拟流图、所有 sources/sinks、处理节点、变量、资产、边、夹具、测量程序
 及冻结预测；不再单独交接或核验 core。前置审批用身份、SHA-256 和结论引用，完整图
-在包内仅保留一份，重复块定义使用 JSON Pointer 引用。旧 core scope 仅兼容旧缓存。
+在包内仅保留一份，重复块定义使用 JSON Pointer 引用。旧 core scope 与协议入口已删除。
 
 默认一次返回完整的 `content`，`complete=true`。本项目 OpenCode 1.18.31 默认工具输出上限为 51,200 字节；也读取项目 `opencode.json` 中的 `tool_output.max_bytes`。输出使用一行紧凑 JSON，无额外行数分页。
 

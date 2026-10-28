@@ -40,6 +40,8 @@ submit report with self-check, uncertainty and release/revise_analyst/revise_pla
 blocked. Omit prediction_results; the host attaches verified observations.
 A transient retry requires explicit authorization and unchanged approved content.
 Correct test/measurement errors by replacing the experiment and obtaining review.
+When a tool raises, inspect diagnostic_excerpt and use its read_with artifact
+reference for the persisted logs and traceback before replacing the experiment.
 Route demonstrated original faults to Planner. Persist missing dependencies as
 structured blockage conditions. Offline success does not prove hardware behavior.
 

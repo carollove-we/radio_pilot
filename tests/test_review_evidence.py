@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-import copy
+from .current_workflow import submit_current
+
 import hashlib
 import io
 import json
@@ -152,7 +153,7 @@ class EvidenceProtocolTests(unittest.TestCase):
             self.state, "experiment", {"source": "changed"}, self.spec
         )
         self.assertFalse(changed.covered("dsp-experiment-review-test"))
-        other = EvidenceReader(self.state, "core", {"source": "x" * 12000}, self.spec)
+        other = EvidenceReader(self.state, "original", {"source": "x" * 12000}, self.spec)
         with self.assertRaises(EvidenceError):
             other.approve("reviewer-A", kwargs["evidence_receipt"])
         for session, agent in [
@@ -359,16 +360,16 @@ class EvidenceProtocolTests(unittest.TestCase):
             )
 
     def test_missing_review_object_never_issues_receipt(self):
-        reader = EvidenceReader(self.state, "core", {"core": None}, self.spec)
+        reader = EvidenceReader(self.state, "experiment", {"experiment": None}, self.spec)
         args, _ = read_all(reader)
         self.assertIsNone(args["evidence_receipt"])
         with self.assertRaises(EvidenceError) as caught:
             reader.approve(args["reviewer_session"], "fake")
-        self.assertIn("core", caught.exception.details["missing"])
+        self.assertIn("experiment", caught.exception.details["missing"])
 
     def test_design_context_does_not_require_its_uncreated_result(self):
         for stage, scope, result in (
-            ("core_selection", "core", "core"),
+            ("experiment_design", "experiment", "experiment"),
             ("experiment_design", "experiment", "experiment"),
         ):
             with self.subTest(stage=stage):
@@ -448,7 +449,7 @@ class EvidenceProtocolTests(unittest.TestCase):
         self.assertEqual(reader.context_id, routed.context_id)
         with self.assertRaises(EvidenceError) as caught:
             page_reader(
-                self.state, "core", self.index, self.environment, reader.context_id
+                self.state, "experiment", self.index, self.environment, reader.context_id
             )
         self.assertEqual("task", caught.exception.details["scope"])
         self.assertEqual(
@@ -465,10 +466,10 @@ class EvidenceProtocolTests(unittest.TestCase):
     def test_task_context_reports_actual_phase_and_planner_reader_role(self):
         with mock.patch(
             "gnu_radio_review.planner_stage.stage_context",
-            return_value={"phase": "core_selection"},
+            return_value={"phase": "experiment_design"},
         ):
             reader = load_reader(self.state, "task", self.index, self.environment)
-        self.assertEqual("core_selection", reader.stage)
+        self.assertEqual("experiment_design", reader.stage)
         self.assertEqual(
             "gnu-radio-block-planner", reader.content["assignment"]["role"]
         )
@@ -481,10 +482,10 @@ class EvidenceProtocolTests(unittest.TestCase):
 
         with mock.patch("gnu_radio_review.reader.load_reader", side_effect=build):
             analyst = page_reader(
-                self.state, "core", self.index, self.environment, stage="core_selection"
+                self.state, "experiment", self.index, self.environment, stage="experiment_design"
             )
-            reviewer = page_reader(self.state, "core", self.index, self.environment)
-        self.assertEqual("core_review", reviewer.stage)
+            reviewer = page_reader(self.state, "experiment", self.index, self.environment)
+        self.assertEqual("experiment_review", reviewer.stage)
         self.assertNotEqual(analyst.context_id, reviewer.context_id)
 
 
@@ -498,7 +499,7 @@ class ReviewEvidenceIntegrationTests(unittest.TestCase):
             document["simulation_plan"]["measurement_program"]["source"] += (
                 "\n# " + "测量方法 " * 5000
             )
-            receipt = workflow.submit(document)
+            receipt = submit_current(workflow, document)
             review = _review(document, receipt["experiment_id"])
             with self.assertRaisesRegex(EvidenceError, "read receipt"):
                 workflow.review(review)
@@ -532,7 +533,7 @@ class ReviewEvidenceIntegrationTests(unittest.TestCase):
             document["simulation_plan"]["measurement_program"]["source"] += (
                 "\n# changed"
             )
-            new = workflow.submit(document)
+            new = submit_current(workflow, document)
             with self.assertRaisesRegex(EvidenceError, "not read all"):
                 workflow.review(_review(document, new["experiment_id"]), **args)
 
@@ -541,7 +542,7 @@ class ReviewEvidenceIntegrationTests(unittest.TestCase):
             workflow, document = dsp_tests.DspExperimentTests()._workflow(
                 Path(directory)
             )
-            receipt = workflow.submit(document)
+            receipt = submit_current(workflow, document)
             reader = load_reader(
                 workflow.state_dir,
                 "experiment",
@@ -593,64 +594,30 @@ class ReviewEvidenceIntegrationTests(unittest.TestCase):
 
     def test_analyst_revision_has_findings_without_changing_review_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
-            workflow, _ = dsp_tests.DspExperimentTests()._workflow(Path(directory))
-            before = load_reader(
-                workflow.state_dir, "core", workflow.block_index, workflow.environment
-            )
-            review = copy.deepcopy(workflow.core_review_artifact()["document"])
-            review.update(
-                verdict="revise_analyst",
-                findings=[
-                    {
-                        "code": "BOUNDARY",
-                        "evidence": "core",
-                        "reason": "Explain boundary coverage",
-                    }
-                ],
-            )
-            workflow.core_review(review)
-            analyst = load_reader(
-                workflow.state_dir,
-                "core",
-                workflow.block_index,
-                workflow.environment,
-                stage="core_selection",
-            )
-            self.assertEqual("core_selection", analyst.stage)
-            self.assertEqual(
-                "simulation-analyst", analyst.content["assignment"]["role"]
-            )
-            self.assertEqual(
-                review["findings"], analyst.content["revision"]["findings"]
-            )
-            current = load_reader(
-                workflow.state_dir, "core", workflow.block_index, workflow.environment
-            )
+            workflow, document = dsp_tests.DspExperimentTests()._workflow(Path(directory))
+            receipt = submit_current(workflow, document)
+            before = load_reader(workflow.state_dir, "experiment", workflow.block_index, workflow.environment)
+            review = _review(document, receipt["experiment_id"], "revise_analyst")
+            workflow.review(review)
+            analyst = load_reader(workflow.state_dir, "experiment", workflow.block_index, workflow.environment, stage="experiment_design")
+            self.assertEqual("simulation-analyst", analyst.content["assignment"]["role"])
+            self.assertEqual(review["findings"], analyst.content["revision"]["findings"])
+            current = load_reader(workflow.state_dir, "experiment", workflow.block_index, workflow.environment)
             self.assertEqual(before.context_id, current.context_id)
             self.assertNotIn("revision", current.content)
             self.assertNotEqual(analyst.context_id, current.context_id)
 
+
     def test_host_result_requires_current_artifact_and_actual_reviewer_session(self):
         from gnu_radio_review.planner_stage import persisted_result
-
         with tempfile.TemporaryDirectory() as directory:
-            workflow, _ = dsp_tests.DspExperimentTests()._workflow(Path(directory))
-            kwargs = {
-                "index": workflow.block_index,
-                "environment": workflow.environment,
-            }
-            result = persisted_result(
-                workflow.state_dir, "core_review", "test-independent-reviewer", **kwargs
-            )
+            workflow, document = dsp_tests.DspExperimentTests()._workflow(Path(directory))
+            receipt = submit_current(workflow, document)
+            dsp_tests._review_after_read(workflow, _review(document, receipt["experiment_id"]))
+            kwargs = {"index": workflow.block_index, "environment": workflow.environment}
+            result = persisted_result(workflow.state_dir,"experiment_review","test-independent-reviewer",**kwargs)
             self.assertEqual("recorded", result["status"])
-            wrong = persisted_result(
-                workflow.state_dir, "core_review", "planner-session", **kwargs
-            )
-            self.assertEqual("incomplete", wrong["status"])
-            (workflow.state_dir / "dsp-core.json").unlink()
-            self.assertEqual(
-                "incomplete",
-                persisted_result(workflow.state_dir, "core_selection", **kwargs)[
-                    "status"
-                ],
-            )
+            wrong = persisted_result(workflow.state_dir,"experiment_review","planner-session",**kwargs)
+            self.assertEqual("incomplete",wrong["status"])
+            (workflow.state_dir / "dsp-experiment.json").unlink()
+            self.assertEqual("incomplete",persisted_result(workflow.state_dir,"experiment_design",**kwargs)["status"])

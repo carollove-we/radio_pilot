@@ -56,8 +56,8 @@ URL、提供商和模型写入项目 `opencode.json`，密钥写入 OpenCode 本
 
 按照本次用户的后续指令，WebUI 正式执行链路采用 **host_direct**，复用现有编译和
 运行器。保留时间、进程和输出大小限制，不使用 Bubblewrap，不提供任意 Python
-上传或执行接口。独立的旧 `SimulationRunner` 兼容诊断路径保留；它不是 WebUI 或
-当前 OpenCode 主链路。
+上传或执行接口。旧 `SimulationRunner`、core 路线和实验 v1/v2 兼容入口已删除。
+当前编译、实验、测量与最终执行共用后代监督器，正常退出也清理脱离进程组的后代。
 
 ## 模块边界
 
@@ -172,15 +172,15 @@ Dashboard 的 Last modified 读取 SQLite `projects.updated_at`，服务端以 U
 
 操作批次最多 100 项。在与现有 CLI 相同的 `task_state_lock` 内执行：读取并验证
 当前 IR → 比较 base ID → 深拷贝并确定性应用 → 原有 Schema / Reference Validator
-→ 原有 Recorder → 不可变历史 → 当前指针 → `advance_active_ir`。
+→ Recorder → 当前产物与指针 → `advance_active_ir`。
 校验失败整个批次不发布。新增块与接线可在同一批次完成，避免放行 orphan node。
 新增和手工编辑均不会创建审批，须交给现有 Reviewer。
 
 手工操作血缘保存在 `graph-operations/<epoch>-<ir-id>.json`；Planner 根据审查 findings
 修订时仍使用原有 review lineage。手工操作不伪造一个 Reviewer finding。内容相同的
-操作不推进 epoch；IR 内容改变会清除当前 original review、clearance、core、core review、
-experiment、experiment review、analysis 指针。历史报告和交付保留，但不再作为当前
-授权；Web 状态只通过当前精确身份链显示可用仿真和交付。拖动、缩放、选择或 Tab
+操作不推进 epoch；IR 内容改变会清除当前 original review、clearance、
+experiment、experiment review、analysis 指针，并清理被替代方案的审查和运行目录。
+同一方案重试保留 attempt，方案替换不保留旧方案完整历史。Web 通过当前精确身份链显示可用仿真和交付。拖动、缩放、选择或 Tab
 变化不写 IR，也不作审批失效。
 
 验证还保留 Registry 端口的 `vlen`，比较可从参数 / 变量解析的整数向量长度。
@@ -224,16 +224,16 @@ OpenCode SSE 事件映射回主任务，包括其 Reviewer / Analyst 子会话�
 
 Agent 上下文工具现在默认返回小索引：原始及最新用户消息 ID、由程序生成的澄清引用、
 产物身份和当前审查覆盖。`gnu-radio-context_read` 用同一协议读取 TaskSpec、原图、
-DSP core 或实验资料；TaskSpec 不依赖 IR。正文每页同时限制字节数和行数，调用者
+完整实验资料；TaskSpec 不依赖 IR。正文每页同时限制字节数和行数，调用者
 带上 `context_id` 和 `next_cursor` 续读，最后一页返回 `evidence_receipt`。大量引用
 也保存在分页正文的 `references` 中。引用错误会指出当前 TaskSpec、首尾消息 ID
 及恢复工具，Agent 应读取当前资料再修正，不应猜 ID 或原样重试。
 
-原图 `plausible`、core / experiment `approved` 必须提供实际 Reviewer 子会话读完
+原图 `plausible`、experiment `approved` 必须提供实际 Reviewer 子会话读完
 当前版本后取得的凭据。会话和角色取自 OpenCode ToolContext，不能由模型参数冒充；
 另一会话、另一审查层、旧版本或已知截断的源码均不能放行。审批覆盖作为独立旁证
 保存在任务的 `review-evidence` 目录，不改写历史审查。继续生成、编译、仿真或交付时
-仍检查当前三层覆盖，旧审批缺少旁证时需要补审；历史报告继续可读。
+仍检查当前两层覆盖；过期审批不能放行。
 
 正文采用规范化内容散列，审批本身与环境扫描时间不参与证据身份。分页缓存只在
 当前输入不变时复用，避免每一页重新生成 IQ 校验数据；批准前重新核对完整资料、
@@ -257,7 +257,7 @@ DSP core 或实验资料；TaskSpec 不依赖 IR。正文每页同时限制字�
 
 事件包括 `connected`、`heartbeat`、`agent_started`、`agent_message`、`agent_question`、
 `task_spec_updated`、`ir_updated`、`state_updated`、`review_started`、`review_completed`、
-`core_generated`、`experiment_generated`、`simulation_started`、`simulation_stdout`、
+`experiment_generated`、`simulation_started`、`simulation_stdout`、
 `simulation_stderr`、`simulation_log`、`simulation_result`、`compile_started`、
 `compile_result`、`delivery_ready`、`tool_error`、`blocked`。
 完整流图执行还发布 `execution_started`、`execution_stdout`、`execution_stderr`、

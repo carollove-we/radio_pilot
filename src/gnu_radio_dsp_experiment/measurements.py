@@ -9,11 +9,12 @@ The experiment review approves the supplied measurement method before execution.
 
 from __future__ import annotations
 
+from gnu_radio_artifacts.process import launch, finish
+
 import hashlib
 import json
 import math
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -351,23 +352,6 @@ def _results(value: Any, contract: dict[str, dict[str, str]]) -> dict[str, Any]:
     return value
 
 
-def _terminate_group(process: subprocess.Popen) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    try:
-        process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        pass
-    # Also reap descendants left behind after the measurement parent exits.
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    process.wait()
-
-
 def measure_program(
     plan: dict[str, Any], captures: Any, workspace: Path
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -408,14 +392,13 @@ def measure_program(
     started, timed_out, exit_code, error = time.monotonic(), False, None, None
     with out_path.open("wb") as out, err_path.open("wb") as err:
         try:
-            process = subprocess.Popen(
+            process = launch(
                 [sys.executable, str(wrapper_path), str(source_path)],
                 cwd=workspace,
                 env=env,
                 stdin=subprocess.PIPE,
                 stdout=out,
                 stderr=err,
-                start_new_session=True,
             )
             try:
                 process.communicate(stdin, timeout=program.get("timeout_seconds", 10))
@@ -423,7 +406,7 @@ def measure_program(
                 timed_out = True
                 error = "measurement program timed out"
             finally:
-                _terminate_group(process)
+                finish(process)
             exit_code = process.returncode
         except OSError as failure:
             error = f"measurement process could not start: {failure}"

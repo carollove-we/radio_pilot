@@ -448,7 +448,6 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         !input.tool.startsWith("gnu-radio-blocks_") &&
         !input.tool.startsWith("gnu-radio-dsp-experiment_") &&
         !input.tool.startsWith("gnu-radio-compile_") &&
-        !input.tool.startsWith("gnu-radio-simulation_") &&
         !input.tool.startsWith("gnu-radio-grc_") &&
         !delegation
       )
@@ -658,7 +657,6 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       // Only the stage's primary artifact establishes a new Analyst result.
       const primary = (
         {
-          core_selection: "core_id",
           experiment_design: "experiment_id",
           experiment_execution: "analysis_id",
         } as Record<string, string>

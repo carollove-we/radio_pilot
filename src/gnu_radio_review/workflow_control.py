@@ -20,7 +20,6 @@ def block(state):
     for filename, key, stage in (
         ("dsp-analysis.json", "analysis_id", "experiment_execution"),
         ("dsp-experiment-review.json", "review_id", "experiment_review"),
-        ("dsp-core-review.json", "core_review_id", "experiment_design"),
         ("dsp-review.json", "review_id", "original_review"),
     ):
         path = state / filename
@@ -60,12 +59,6 @@ def verify_block(state, block_id, document):
             / f"{block_id}.json"
         )
         expected = content_id("dsp-experiment-review", document)
-    elif block_id.startswith("dsp-core-review-"):
-        filename, schema = "dsp-core-review.json", "dsp-core-review-v1.schema.json"
-        history = (
-            state / "dsp-cores" / document["core_id"] / "reviews" / f"{block_id}.json"
-        )
-        expected = content_id("dsp-core-review", document)
     else:
         filename, schema = "dsp-review.json", "dsp-review-v1.schema.json"
         history = state / "reviews" / f"{block_id}.json"

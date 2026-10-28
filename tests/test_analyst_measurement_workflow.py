@@ -1,12 +1,18 @@
+
+from .current_workflow import submit_current
 import json
+import io
 import math
 import tempfile
 import unittest
 from pathlib import Path
+from contextlib import redirect_stderr, redirect_stdout
 
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
+from gnu_radio_dsp_experiment.cli import main as experiment_cli
+from gnu_radio_review.reader import main as context_cli
 from tests.test_dsp_experiment import (
-    _approve_core,
+    _ready_original,
     _document,
     _review,
     _review_after_read,
@@ -22,12 +28,58 @@ class AnalystMeasurementWorkflowTests(unittest.TestCase):
             workflow = DspExperimentWorkflow(
                 runner.state_dir, runner.task_id, runner.block_index, runner.environment
             )
-            _approve_core(workflow)
+            _ready_original(workflow)
             document = _document(workflow)
             document["simulation_plan"].pop("measurement_program", None)
-            with self.assertRaisesRegex(ValueError, "new experiments require"):
-                workflow.submit(document)
+            with self.assertRaisesRegex(ValueError, "measurement_program.*required"):
+                submit_current(workflow, document)
             self.assertFalse((workflow.state_dir / "dsp-experiment.json").exists())
+
+    def test_rejected_capture_mutation_reaches_agent_with_persisted_diagnostics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner, _ = _fixture(Path(directory))
+            workflow = DspExperimentWorkflow(runner.state_dir, runner.task_id, runner.block_index, runner.environment)
+            document = _document(workflow)
+            plan = document["simulation_plan"]
+            plan["measurement_program"]["source"] = """import sys
+def measure(captures):
+    print('capture mutation diagnostic', file=sys.stderr, flush=True)
+    with open(captures['test_output']['path'], 'ab') as stream:
+        stream.write(b'changed')
+    return {'test_output': {'frames': 0, 'dominant_frequency_hz': 0,
+                           'peak_amplitude': 0, 'rms_amplitude': 0}}
+"""
+            receipt = submit_current(workflow, document)
+            review = _review_after_read(workflow, _review(document, receipt["experiment_id"]))
+            workflow.generate()
+            self.assertEqual("compiled", workflow.compile()["outcome"])
+            err = io.StringIO()
+            with redirect_stderr(err), redirect_stdout(io.StringIO()):
+                code = experiment_cli([
+                    "run", "--state-dir", str(workflow.state_dir), "--task-id", workflow.task_id,
+                    "--index", str(workflow.block_index), "--environment", str(workflow.environment),
+                    "--expect-ir-id", document["flowgraph_ir_id"],
+                    "--expect-experiment-id", receipt["experiment_id"],
+                    "--expect-review-id", review["review_id"],
+                ])
+            self.assertEqual(2, code)
+            feedback = json.loads(err.getvalue())
+            self.assertIn("changed captured output", feedback["message"])
+            attempt = Path(feedback["diagnostic_directory"])
+            self.assertTrue((attempt / "runtime.log").is_file())
+            self.assertFalse((attempt.parent.parent / "report.json").exists())
+            response = io.StringIO()
+            # This is the same reader used by gnu-radio-context_read, with no
+            # context_id: the error's artifact can be fetched directly.
+            with redirect_stdout(response), redirect_stderr(io.StringIO()):
+                code = context_cli([
+                    "--state-dir", str(workflow.state_dir), "--session-id", "analyst-failure",
+                    "--agent", "simulation-analyst", "--artifact-id", feedback["failure_artifact_id"],
+                ])
+            self.assertEqual(0, code)
+            diagnostic = json.loads(response.getvalue())
+            self.assertIn("capture mutation diagnostic", json.dumps(diagnostic))
+            self.assertIn("ValueError", json.dumps(diagnostic))
 
     def test_custom_typed_measurement_is_reviewed_executed_and_delivered(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -36,7 +88,7 @@ class AnalystMeasurementWorkflowTests(unittest.TestCase):
             workflow = DspExperimentWorkflow(
                 runner.state_dir, runner.task_id, runner.block_index, runner.environment
             )
-            _approve_core(workflow)
+            _ready_original(workflow)
             document = _document(workflow)
             plan = document["simulation_plan"]
             names = {
@@ -91,7 +143,7 @@ def measure(captures):
                 }
                 for name, kind in names.items()
             ]
-            receipt = workflow.submit(document)
+            receipt = submit_current(workflow, document)
             with self.assertRaises(ValueError):
                 workflow.generate()
             review = _review_after_read(workflow, _review(document, receipt["experiment_id"]))
@@ -150,7 +202,7 @@ def measure(captures):
             workflow = DspExperimentWorkflow(
                 runner.state_dir, runner.task_id, runner.block_index, runner.environment
             )
-            _approve_core(workflow)
+            _ready_original(workflow)
             document = _document(workflow)
             plan = document["simulation_plan"]
             plan["measurement_program"] = {
@@ -173,10 +225,10 @@ def measure(captures):
                     "derivation": "Test revision identity only",
                 }
             ]
-            receipt = workflow.submit(document)
+            receipt = submit_current(workflow, document)
             _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             plan["measurement_program"]["source"] += "# revised measurement source\n"
-            revised = workflow.submit(document)
+            revised = submit_current(workflow, document)
             self.assertNotEqual(receipt["experiment_id"], revised["experiment_id"])
             with self.assertRaises(ValueError):
                 workflow.generate()

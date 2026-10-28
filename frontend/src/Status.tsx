@@ -18,7 +18,6 @@ export function Badge({ status }: { status: string }) {
 }
 export function Workflow({ state }: { state: State }) {
   if (state.ir === null && !state.active_ir) return null;
-  const additional = state.stages.core_review;
   return (
     <div className="workflow" aria-label="Workflow stages">
       {Object.entries(labels)
@@ -36,13 +35,6 @@ export function Workflow({ state }: { state: State }) {
             </div>
           );
         })}
-      {additional?.artifact_id && (
-        <details className="additional-review">
-          <summary>Additional core review</summary>
-          <Badge status={additional.status} />
-          <small>{additional.artifact_id}</small>
-        </details>
-      )}
     </div>
   );
 }

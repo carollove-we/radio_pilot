@@ -1,8 +1,10 @@
 # 对话入口与两次审核 UI（2026-10-24）
 
+2026-10-26 更新：已删除旧 core／独立 simulation 路线及兼容显示。当前页签是 Graph、TaskSpec、Experiment、Execution 等，Experiment 合并只读完整图和运行结果；下方日期化验收结果说明当时版本。
+
 `New conversation` 直接打开空会话，不弹出名称或设计要求表单。首页也可输入任意 GNU Radio 问题发送；设计示例只预填可编辑消息，不立即启动设计。工作区提供相同的新建入口。
 
-无原图时默认进入聊天，收起 Graph、TaskSpec、DSP Core、Experiment、Simulation、Execution 等设计页签，不显示待完成的设计流水线，也不将“没有 IR”判为阻塞。有原图后原有编辑、校验、执行及产物页面继续可用。普通问题在后端桥接提示与插件系统上下文中均按意图处理，不依赖 skill 已加载来避免强制设计；用户请求设计、审核或恢复后再进入相应流程。执行与审核门禁保持不变。
+无原图时默认进入聊天，收起 Graph、TaskSpec、Experiment、Execution 等设计页签，不显示待完成的设计流水线，也不将“没有 IR”判为阻塞。有原图后原有编辑、校验、执行及产物页面继续可用。普通问题在后端桥接提示与插件系统上下文中均按意图处理，不依赖 skill 已加载来避免强制设计；用户请求设计、审核或恢复后再进入相应流程。执行与审核门禁保持不变。
 
 ## 接口、标题与来源
 
@@ -10,15 +12,15 @@
 - `title`、`prompt` 均可省略，保留原有带名称／首条消息的 API 用法；不再接受空白聊天消息。
 - 创建原生 session 时省略 title，让 OpenCode 保留默认标题并在首条真实消息后调用原生 title Agent。本机 1.18.31 的实际实现已核对，真实宿主集成测试验证了生成结果。
 - 新会话用 `automatic_titles` 标记。监听原生 `session.updated`（使用 `info.id`），并在连接恢复时读取 session 标题，更新列表、会话标题和浏览器标签。手动改名后停止自动覆盖；旧任务默认不改名。标题同步不伪造任务活动时间。
-- 首条真实消息仍由可信插件建立兼容的 TaskSpec 来源基线，可能只是问题。空白会话不会创建这个基线；聊天不会自动产生新需求版本。后续设计要求由 Planner 按实际可信消息显式更新，没有关键词式“问题／设计”分类器。
+- 首条真实消息由可信插件记录到 conversation；普通问题不生成设计 TaskSpec。设计由 Planner 总结并通过 design_create／design_requirements 显式提交，没有关键词式“问题／设计”分类器。
 
 整体检查还修复了聊天活动时间的一个问题：不能再用 TaskSpec 的最后一条消息为所有后续聊天去重；现在从完整可信 conversation 取得当前消息来源，因此多次普通聊天会更新活动时间，同时保持需求版本不变。
 
 ## 两次审核的显示
 
-默认进度为：Design → **1 · Original review** → Core & experiment design → **2 · Full experiment review** → Simulation → Delivery。核心选择与实验设计属于同一设计阶段；单独核心审核不再占默认必经步骤。
+默认进度为：Design → **1 · Original review** → Experiment design → **Experiment** → Simulation → Delivery。只有原图和完整实验两次独立审核。
 
-已有独立核心审核显示在 `Additional core review` 补充详情中，保留原有身份及通过／拒绝状态。Simulation 页面显示完整实验对核心的审批依据，不再把单独核心审批呈现为默认必要条件。原生委派事件会更新对应审核／设计阶段的 running 状态，结束后由持久化产物重新决定结果。
+不再显示 Additional core review，也不读取旧 core 文件。Experiment 页面展示完整图、实验审批和合并的仿真结果。原生委派事件会更新对应审核／设计阶段的 running 状态，结束后由持久化产物重新决定结果。
 
 ## 验证
 

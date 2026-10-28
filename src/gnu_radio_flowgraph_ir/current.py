@@ -17,13 +17,11 @@ from gnu_radio_artifacts.storage import write_immutable, write_pointer  # noqa: 
 from gnu_radio_validation import depend, read_json
 
 ACTIVE_IR_VERSION = "active-ir/v1"
-# Only current pointers are invalidated; immutable history is never removed.
+# Invalidation removes pointers. Design/experiment replacement also prunes superseded artifacts.
 DEPENDENTS = {
     "task": ("original_review", "clearance"),
     "original_review": ("clearance",),
-    "clearance": ("core",),
-    "core": ("core_review", "experiment"),
-    "core_review": ("experiment",),
+    "clearance": ("experiment",),
     "experiment": ("experiment_review",),
     "experiment_review": ("analysis",),
     "analysis": ("hardware_preflight",),
@@ -31,7 +29,6 @@ DEPENDENTS = {
 }
 POINTERS = {
     "original_review": "dsp-review.json", "clearance": "reviewer-clearance.json",
-    "core": "dsp-core.json", "core_review": "dsp-core-review.json",
     "experiment": "dsp-experiment.json", "experiment_review": "dsp-experiment-review.json",
     "analysis": "dsp-analysis.json", "hardware_preflight": "hardware-preflight.json",
     "hardware_approval": "hardware-approval.json",

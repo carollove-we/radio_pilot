@@ -1,3 +1,5 @@
+
+from .current_workflow import submit_current
 import copy
 import json
 import os
@@ -14,7 +16,7 @@ from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_web.activity import ActivityEvidence, message_activity
 from gnu_radio_web.artifacts import Artifacts
 
-from .test_dsp_experiment import _approve_core, _document, _review, _review_after_read
+from .test_dsp_experiment import _ready_original, _document, _review, _review_after_read
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 from .test_simulation import _fixture
 
@@ -204,16 +206,16 @@ class ActivityEvidenceTests(unittest.TestCase):
         self.assertEqual((), self.evidence.signature(TASK))
         self.assertEqual([], self.evidence.collect(TASK))
 
-    def test_history_survives_changed_current_workflow(self):
+    def test_current_experiment_has_no_duplicate_history_copy(self):
         runner, grc = _fixture(self.root / "workflow")
         grc.unlink()
         workflow = DspExperimentWorkflow(
             runner.state_dir, runner.task_id, runner.block_index, runner.environment
         )
-        with patch("gnu_radio_dsp_experiment.workflow._now", return_value=WHEN):
-            _approve_core(workflow)
+        with patch("gnu_radio_dsp_experiment.workflow._now", return_value=WHEN), patch("gnu_radio_dsp_experiment.complete.utc_now", return_value=WHEN):
+            _ready_original(workflow)
             document = _document(workflow)
-            receipt = workflow.submit(document)
+            receipt = submit_current(workflow, document)
             _review_after_read(workflow, _review(document, receipt["experiment_id"]))
         artifacts = Artifacts(SimpleNamespace(runs=runner.state_dir.parent))
         evidence = ActivityEvidence(artifacts)
@@ -221,17 +223,16 @@ class ActivityEvidenceTests(unittest.TestCase):
         self.assertIn("artifact:" + receipt["experiment_id"], records)
         self.assertEqual(WHEN, records["artifact:" + receipt["experiment_id"]])
         self.assertEqual(
-            7, len(records)
-        )  # IR, review, clearance, core, core review, experiment, experiment review.
+            5, len(records)
+        )  # IR, original review, clearance, experiment, experiment review.
         for pointer in (
             "flowgraph-ir.json",
             "active-ir.json",
-            "dsp-core.json",
-            "dsp-core-review.json",
             "dsp-experiment.json",
             "dsp-experiment-review.json",
         ):
             (runner.state_dir / pointer).unlink()
+        records.pop("artifact:" + receipt["experiment_id"])
         self.assertEqual(records, dict(evidence.collect(runner.task_id)))
 
     def test_approval_uses_approved_at_and_later_failed_preflight_counts(self):

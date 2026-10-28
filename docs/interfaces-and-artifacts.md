@@ -1,6 +1,6 @@
 # OpenCode 工具、Python 接口与产物
 
-工作流语义维护在项目 [skill](../.opencode/skills/gnu-radio-workflow/SKILL.md)。新设计使用独立任务、最新结构化交接和完整 experiment；历史协议仅用于读取旧任务。
+工作流语义维护在项目 [skill](../.opencode/skills/gnu-radio-workflow/SKILL.md)。新设计使用独立任务、最新结构化交接和完整 experiment；旧 core、实验 v1/v2 和独立 simulation 路线已删除。
 
 ## 会话、设计与 epoch
 
@@ -41,7 +41,7 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 | context_read | gnu_radio_review.reader | task/original/experiment 或指定不可变证据；返回 task_binding 与当前交接。 |
 | 原生 task | OpenCode + 插件 | 简短目标或 stage/goal；阶段为 original_review、experiment_design、experiment_review、experiment_execution。诊断委派只读。 |
 
-表内自定义工具均带 `gnu-radio-` 前缀，workflow 工具实际使用 `gnu-radio-workflow_`。旧 update_requirements 和 core scope 仅兼容旧任务；新设计禁止使用旧需求更新入口。
+表内自定义工具均带 `gnu-radio-` 前缀，workflow 工具实际使用 `gnu-radio-workflow_`。需求交接使用 design_requirements；新设计禁止使用旧 update_requirements 入口，core scope 已删除。
 
 ## DSP 与执行接口
 
@@ -60,10 +60,12 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 
 编译、仿真及最终运行继续校验来源许可、独立阅读凭据、当前身份、输入/输出、生成文件及报告哈希。任一步失败即停止，不能以子代理自然语言总结代替持久化产物。实际硬件仍需显式 preflight 与用户批准。
 
-## 文件布局与兼容
+## 文件布局与替换策略
 
 会话目录：conversation.json、designs.json、子会话设计绑定。独立设计目录：design.json、task-epoch.json、task-spec.json、active-ir.json、flowgraph-ir.json、dsp-review.json、reviewer-clearance.json、dsp-experiment.json、experiment-epoch.json、dsp-experiment-review.json、dsp-analysis.json。最新原图和原审查在 flowgraphs/、reviews/ 中提供核验引用；新版本替换旧设计文件。
 
 当前实验的 dsp-experiments/<id>/ 保存 fixtures、generated、reviews、analyses、compilation、simulation 和 delivery.json。图在交接 document 中保存一份，运行时派生绝对资产路径，不再保存另一份相同实验 JSON。执行 attempt 保存真实报告、日志、捕获和生命周期；这些是运行证据，不是多份可选设计版本。
 
-旧 task-spec/v1–v3、dsp-experiment/v1–v2、core 文件与历史报告保留原样读取；不批量改写旧缓存，也不把旧审批升级为新设计许可。进程中断且无最终报告显示 interrupted，不能当作成功。更多证据分页和阅读凭据规则见 [context-handoffs.md](context-handoffs.md)。
+同一设计替换需求、原图或实验时删除被替代方案及相关审查／运行目录，不保证旧方案完整可追溯。同一当前方案重试保留 attempt，直至方案替换；聊天和偶存上下文不构成历史归档。旧 core／实验 v1–v2／独立 simulation 没有兼容入口；现存缓存不自动迁移或清除，需要新建当前设计。进程中断且无最终报告显示 interrupted，不能当作成功。更多证据分页和阅读凭据规则见 [context-handoffs.md](context-handoffs.md)。
+
+异常在返回前持久化 attempt 工作区、日志及 traceback；CLI／工具返回 failure_artifact_id 与 read_with，Agent 可通过 context_read 直接取回诊断。失败 marker 不发布成功报告。编译、实验、测量与最终执行共用后代监督器，正常退出也会回收脱离进程组的后代。

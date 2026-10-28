@@ -23,14 +23,8 @@ class DesignStore:
         path = self.conversation / "designs.json"
         if path.exists():
             return read_object(path)
-        legacy = (self.conversation / "task-spec.json").exists()
-        return {
-            "conversation_id": self.conversation.name,
-            "active_design_id": self.conversation.name if legacy else None,
-            "designs": [{"design_id": self.conversation.name,
-                         "conversation_id": self.conversation.name,
-                         "title": "Existing design", "legacy": True}] if legacy else [],
-        }
+        return {"conversation_id": self.conversation.name,
+                "active_design_id": None, "designs": []}
 
     def create(self, title, requirements, expected_active_design_id=None, *, summary):
         if not isinstance(title, str) or not title.strip():

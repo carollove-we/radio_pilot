@@ -6,6 +6,7 @@
   "additionalProperties": false,
   "required": [
     "schema_version",
+    "attempt_id",
     "compile_id",
     "report_id",
     "task_id",

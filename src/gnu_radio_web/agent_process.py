@@ -16,25 +16,7 @@ import time
 from pathlib import Path
 
 
-def children(roots: set[int] | None = None) -> dict[int, tuple[int, str]]:
-    """Return descendants with their start times to avoid signaling reused PIDs."""
-    processes = {}
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-            processes[int(entry.name)] = (int(fields[1]), fields[19])
-        except (OSError, ValueError, IndexError):
-            continue
-    roots = {os.getpid()} if roots is None else roots
-    descendants = set(roots)
-    while True:
-        found = {pid for pid, (parent, _) in processes.items() if parent in descendants}
-        if found <= descendants:
-            break
-        descendants.update(found)
-    return {pid: processes[pid] for pid in descendants if pid not in roots}
+from gnu_radio_artifacts.process import children, terminate
 
 
 def task_tools(worktree: Path, state: Path) -> dict[int, tuple[int, str]]:
@@ -43,7 +25,6 @@ def task_tools(worktree: Path, state: Path) -> dict[int, tuple[int, str]]:
         "gnu_radio_dsp_experiment",
         "gnu_radio_review",
         "gnu_radio_compile",
-        "gnu_radio_simulation",
         "gnu_radio_grc",
         "gnu_radio_flowgraph_ir",
     }
@@ -91,32 +72,6 @@ def stop_tools(worktree: Path, state: Path, captured: dict) -> bool:
     return False
 
 
-def terminate() -> None:
-    deadline = time.monotonic() + 2
-    while True:
-        pending = children()
-        if not pending:
-            return
-        sig = signal.SIGTERM if time.monotonic() < deadline else signal.SIGKILL
-        for pid, (_, started) in pending.items():
-            try:
-                current = (
-                    Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-                )
-                if current[19] == started:
-                    os.kill(pid, sig)
-            except (OSError, ValueError, IndexError):
-                continue
-        # Reap the direct child and any adopted orphans, including zombies.
-        while True:
-            try:
-                if os.waitpid(-1, os.WNOHANG)[0] == 0:
-                    break
-            except ChildProcessError:
-                break
-        time.sleep(0.02)
-
-
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args.pop(0) != "--" or not args:
@@ -139,11 +94,11 @@ def main(argv=None) -> int:
         child = subprocess.Popen(args, start_new_session=True)
         while not cancelled and child.poll() is None:
             time.sleep(0.02)
-        return 130 if cancelled else child.returncode
+        code = 130 if cancelled else child.returncode
     finally:
         owned = children() if cancelled else {}
         try:
-            terminate()
+            cleaned = terminate()
         finally:
             if cancelled and "--state-dir" in args:
                 from gnu_radio_artifacts.attempts import mark_cancelled_attempts
@@ -152,6 +107,10 @@ def main(argv=None) -> int:
                     mark_cancelled_attempts(state, owned)
                 except (OSError, ValueError, KeyError, IndexError) as error:
                     print(f"Cancellation evidence unavailable: {error}", file=sys.stderr)
+    if not cleaned:
+        print("Descendant cleanup failed", file=sys.stderr)
+        return 125
+    return code if code >= 0 else 128 - code
 
 
 if __name__ == "__main__":

@@ -1,8 +1,4 @@
-"""Immutable execution attempts with a small current-report pointer.
-
-Legacy stages without attempt_id remain readable. A failed attempt is never
-removed or overwritten when an operator explicitly retries the same design.
-"""
+"""Execution attempts retained until their current design is replaced."""
 
 from contextlib import contextmanager
 
@@ -13,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import read_object
-from .storage import write_immutable, write_pointer
+from .storage import write_pointer
 
 
 def new_attempt(stage: Path) -> tuple[str, Path]:
@@ -38,8 +34,6 @@ def new_attempt(stage: Path) -> tuple[str, Path]:
 
 def attempt_directory(stage: Path, report: dict) -> Path:
     identity = report.get("attempt_id")
-    if identity is None:
-        return stage
     if not isinstance(identity, str) or not re.fullmatch(
         r"attempt-[0-9a-f]{32}", identity
     ):
@@ -54,7 +48,6 @@ def attempt_directory(stage: Path, report: dict) -> Path:
 
 def publish_attempt(stage: Path, report: dict) -> None:
     attempt_directory(stage, report)
-    archive_legacy_report(stage)
     write_pointer(stage / "report.json", report)
     marker = stage / "attempts" / f"{report['attempt_id']}.lifecycle.json"
     if marker.exists():
@@ -64,22 +57,8 @@ def publish_attempt(stage: Path, report: dict) -> None:
         )
 
 
-def archive_legacy_report(stage: Path) -> None:
-    path = stage / "report.json"
-    if path.is_file():
-        report = read_object(path)
-        if "attempt_id" not in report:
-            from . import content_id
-
-            write_immutable(
-                stage / "legacy-reports" / f"{content_id('report', report)}.json",
-                report,
-            )
-
-
 def clear_report(stage: Path) -> None:
-    """Forget current authorization while retaining every attempt's evidence."""
-    archive_legacy_report(stage)
+    """Forget current authorization; keep this design's attempts for retries."""
     (stage / "report.json").unlink(missing_ok=True)
 
 
@@ -153,18 +132,75 @@ def execution_exclusive(function):
 
 
 @contextmanager
-def attempt_workspace(destination, *, prefix):
+def attempt_workspace(destination, *, prefix, state=None):
     """Retain diagnostics if an attempt fails before its report is published."""
     import tempfile
+    import shutil
+    import traceback
 
     marker = destination.parent / f"{destination.name}.lifecycle.json"
+    directory = Path(tempfile.mkdtemp(prefix=prefix, dir=destination.parent))
+    failed = False
     try:
-        with tempfile.TemporaryDirectory(
-            prefix=prefix, dir=destination.parent
-        ) as directory:
-            yield Path(directory)
+        yield directory
     except BaseException as error:
+        failed = True
+        # Persist before unwinding. This directory is diagnostic evidence only;
+        # no success/current report is published and it cannot authorize execution.
+        preserved = destination
+        persistence_error = None
+        if directory.exists():
+            try:
+                os.replace(directory, destination)
+            except OSError as failure:
+                # Never delete diagnostic data if promotion itself fails.
+                preserved = directory
+                persistence_error = f"{type(failure).__name__}: {failure}"
+        trace = preserved / ("traceback-" + uuid.uuid4().hex + ".log")
+        trace.write_text(traceback.format_exc(), encoding="utf-8")
         value = read_object(marker)
+        detail = {
+            "attempt_id": destination.name,
+            "diagnostic_directory": str(preserved),
+            "traceback_path": str(trace),
+            "logs": [
+                str(p)
+                for p in preserved.rglob("*.log")
+                if p.is_file() and not p.is_symlink()
+            ],
+        }
+        if persistence_error:
+            detail["workspace_promotion_error"] = persistence_error
+        diagnostic = {
+            "status": "failed" if isinstance(error, Exception) else "cancelled",
+            "error": type(error).__name__,
+            "message": str(error),
+            **detail,
+            "traceback": trace.read_text()[-16000:],
+            "log_excerpts": {},
+        }
+        for path in detail["logs"]:
+            with open(path, "rb") as stream:
+                stream.seek(0, 2)
+                stream.seek(max(0, stream.tell() - 8000))
+                diagnostic["log_excerpts"][str(Path(path).relative_to(preserved))] = (
+                    stream.read().decode("utf-8", "replace")
+                )
+        if state is not None:
+            from gnu_radio_review.reads import save_item
+
+            artifact = save_item(Path(state), diagnostic)
+            detail.update(
+                {
+                    "failure_artifact_id": artifact,
+                    "read_with": {
+                        "tool": "gnu-radio-context_read",
+                        "task_id": Path(state).name,
+                        "artifact_id": artifact,
+                    },
+                }
+            )
+        detail["diagnostic_excerpt"] = diagnostic["traceback"][-4000:]
         write_pointer(
             marker,
             {
@@ -172,9 +208,14 @@ def attempt_workspace(destination, *, prefix):
                 "status": "failed" if isinstance(error, Exception) else "cancelled",
                 "reason": f"{type(error).__name__}: {error}",
                 "finished_at": datetime.now(timezone.utc).isoformat(),
+                **detail,
             },
         )
+        error.details = {**getattr(error, "details", {}), **detail}
         raise
+    finally:
+        if not failed and directory.exists():
+            shutil.rmtree(directory)
 
 
 def mark_cancelled_attempts(state, owned_processes):

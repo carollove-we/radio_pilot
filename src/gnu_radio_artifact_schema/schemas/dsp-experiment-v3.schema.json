@@ -329,15 +329,14 @@
               "properties": {
                 "kind": {
                   "enum": [
-                    "core_review",
-                    "experiment_review",
+                                        "experiment_review",
                     "dsp_simulation",
                     "original_compile"
                   ]
                 },
                 "artifact_id": {
                   "type": "string",
-                  "pattern": "^(dsp-core-review|dsp-experiment-review|dsp-simulation-report|compile-report)-[0-9a-f]{16}$"
+                  "pattern": "^(dsp-experiment-review|dsp-simulation-report|compile-report)-[0-9a-f]{16}$"
                 }
               }
             }

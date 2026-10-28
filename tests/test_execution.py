@@ -1,3 +1,5 @@
+
+from .current_workflow import submit_current
 import os
 import sys
 import tempfile
@@ -9,7 +11,7 @@ from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_execution import FinalFlowgraphExecutor
 from gnu_radio_execution.executor import host_process
 from tests.test_dsp_experiment import (
-    _approve_core,
+    _ready_original,
     _document,
     _review,
     _review_after_read,
@@ -62,15 +64,15 @@ class FinalExecutionTests(unittest.TestCase):
             workflow = DspExperimentWorkflow(
                 runner.state_dir, runner.task_id, runner.block_index, runner.environment
             )
-            _approve_core(workflow)
+            _ready_original(workflow)
             plan = _document(workflow)
-            receipt = workflow.submit(plan)
+            receipt = submit_current(workflow, plan)
             executor = FinalFlowgraphExecutor(
                 runner.state_dir,
                 runner.task_id,
                 runner.block_index,
                 runner.environment,
-                expected_ir_id=plan["flowgraph_ir_id"],
+                expected_epoch=2, expected_ir_id=plan["flowgraph_ir_id"],
                 expected_experiment_id=receipt["experiment_id"],
                 expected_review_id="dsp-experiment-review-" + "0" * 16,
             )

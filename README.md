@@ -2,7 +2,7 @@
 
 本项目使用 **项目级工作流 skill + OpenCode 插件／工具 + 后端可信门禁**。
 顶层 Planner 结合用户意图决定解释、汇报、委派、需求更新或恢复；后端提供版本、
-独立审核、执行依赖、并发控制和不可变产物记录。
+独立审核、执行依赖、并发控制和当前产物校验。
 
 ```text
 Planner 完整原图 → Reviewer 原图审核
@@ -78,10 +78,9 @@ IR 参数和变量支持一维整数、实数及复数数组，例如 FIR taps�
 enum 使用目录符号。业务资产相对项目根目录解析；部署与 GNU Radio 位置见
 [最小部署方案](docs/quick-deploy.md)。
 
-测试包括任务 epoch 与 ABA 拒绝、多设计隔离、原 IR 与 Review 身份、完整实验审批门禁及旧缓存兼容、
-运行前预测匹配、原流图后置编译与产物防篡改。当前 DSP 主路径的真实编译及运行
-集成测试无需 Bubblewrap；旧兼容 Runner 的 Bubblewrap 集成测试在不允许创建
-network namespace 的环境中仍会跳过，不能将其误报为旧路径已通过。
+测试包括任务 epoch 与 ABA 拒绝、多设计隔离、原 IR 与 Review 身份、完整实验审批门禁、
+运行前预测匹配、原流图后置编译、产物防篡改、后代进程清理及异常诊断持久化。
+当前实验在主机运行；已删除旧 Bubblewrap SimulationRunner 与独立 simulation 入口。
 
 ## 任务产物
 
@@ -117,11 +116,22 @@ CLI 明确选择设计运行，不以页面当前选择代替执行目标：
   --expected-experiment-id <experiment-id> --expected-review-id <review-id>
 ```
 
-旧任务的版本历史、core 文件和报告保留兼容读取，不迁移为新许可。
+仅支持独立设计下的 `dsp-experiment/v3` 完整实验。旧 core、v1/v2 实验及独立 simulation
+路线不再提供兼容入口；已有缓存不自动迁移或删除，需要新建当前设计。
+同一设计更新需求、原图或实验时会删除被替代的方案、审查及相关运行目录；不会为了解释
+未通过原因额外保留方案历史。聊天或上下文缓存可能留下摘要，但不保证能恢复完整旧证据。
 
 正常执行使用 `gnu-radio-dsp-experiment_execute`，一次完成生成、DSP 编译、仿真和原图编译；任一步失败即停止，Analyst 仍需另行提交归因或放行报告。默认原图与完整实验两次独立审核；硬件显式审批保持不变。
 
-确认瞬时故障已恢复后，可显式传 `retry: true`（CLI 为 `--retry`，Web 执行 API 为 `retry`）。默认复用已记录结果；显式重试只重跑失败阶段，成功阶段继续复用。每次重试保存独立 attempt，旧报告和日志保留。原图编译同样使用 `compilations/<ir-id>/<compile-id>/attempts/<attempt-id>/`。旧目录仍可读取，首次替换旧报告时会归档到 `legacy-reports/`。
+确认瞬时故障已恢复后，可显式传 `retry: true`（CLI 为 `--retry`，Web 执行 API 为 `retry`）。默认复用已记录结果；显式重试只重跑失败阶段，成功阶段继续复用。同一方案的每次重试保存独立 attempt，报告和日志保留至方案被替换。原图编译同样使用
+`compilations/<ir-id>/<compile-id>/attempts/<attempt-id>/`。不读取缺少 attempt 身份的旧报告，
+不生成兼容归档。
+
+执行使用独立 Linux subreaper 管理后代：父进程正常退出、Stop、超时或回调异常后，
+均等待后代清理；脱离原进程组的后代也在范围内。无法清理时不得报告正常完成。
+执行中抛出异常时，先将临时工作区持久化到 attempt 目录，保存日志、traceback 和失败
+marker，再返回错误。Agent 会收到诊断摘要、`failure_artifact_id` 和 `read_with`，可通过
+`gnu-radio-context_read` 读取详细诊断；失败 marker 不替代成功报告。
 
 结构调整、状态失效规则和兼容性说明见 [工作流结构重构](docs/2026-10-23-workflow-refactor.md)。
 
@@ -147,10 +157,9 @@ make web
 ```
 
 Planner、Reviewer 和 Analyst 的权限定义分别位于 `.opencode/agents/`。三者仅通过
-项目内工具交接正式产物；任务返回的自然语言文本不能替代持久化报告。代码中旧的
-`gnu-radio-grc_generate`、`gnu-radio-compile_run` 与
-`gnu-radio-simulation_run` 入口仍保留作兼容和单独诊断，但不属于 Agent 当前主工作流；
-Agent 权限不允许跳过实验审批和预测门禁。
+项目内工具交接正式产物；任务返回的自然语言文本不能替代持久化报告。
+`gnu-radio-grc_generate` 和 `gnu-radio-compile_run` 是原图交付所用的底层工具；
+独立 simulation 工具已删除，Agent 权限不允许跳过实验审批和预测门禁。
 
 Planner 和 Reviewer 可按需使用 OpenCode 的 `websearch` 定位外部资料，并用
 项目的 `webfetch` 读取并保存已知精确版本 URL 的完整响应。后续阶段复用不可变源码，
@@ -159,7 +168,7 @@ Planner 和 Reviewer 可按需使用 OpenCode 的 `websearch` 定位外部资料
 `OPENCODE_ENABLE_EXA=1`，使当前配置的模型能够使用此搜索工具。
 
 OpenCode 当前仅允许一层子 Agent。Planner 的 skill 是调度规则的入口；宿主状态只给建议。
-正式委派由宿主补充 task/context/refs，校验持久化结果。Analyst 可连续选核心并设计实验；
+正式委派由宿主补充 task/context/refs，校验持久化结果。Analyst 提交单份完整实验；
 Reviewer 独立审核完整实验。diagnostic 委派只读，不推进产物状态。需求更新只引用可信
 用户消息／回答；恢复入口检查实际条件，具体接口见工作流文档。
 

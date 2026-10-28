@@ -37,8 +37,8 @@ it("stops identical failures but permits corrections, explicit rereads and stage
     writeFileSync(path.join(state.stateDir, "reviews", "unrelated.json"), '{"review_id":"history-only"}');
     expect(() => failureAttempt("read", args, context).check()).toThrow("Repeated identical failure");
     writeFileSync(
-      path.join(state.stateDir, "dsp-core-review.json"),
-      '{"core_review_id":"approved-new"}',
+      path.join(state.stateDir, "dsp-experiment-review.json"),
+      '{"experiment_review_id":"approved-new"}',
     );
     expect(() => failureAttempt("read", args, context).check()).not.toThrow();
     failureAttempt("read", args, context).success();

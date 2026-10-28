@@ -16,8 +16,7 @@ from .reads import load_item, save_item
 SCOPES = {
     "task": ("task",),
     "original": ("task", "original"),
-    "core": ("task", "original", "core"),
-    "experiment": ("task", "original", "core", "experiment"),
+    "experiment": ("task", "original", "experiment"),
 }
 
 

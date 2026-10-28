@@ -118,19 +118,19 @@ it("reuses an Analyst session, sends only changed refs and replaces child prose 
     let role = "simulation-analyst";
     let assignment = {
       artifact_task_id: task_id,
-      stage: "core_selection",
+      stage: "experiment_design",
       context_id: "a".repeat(64),
       artifact_refs: { flowgraph_ir_id: "ir-current" } as Record<
         string,
         string
       >,
-      goal: "Select core",
+      goal: "Design experiment",
     };
     let result: any = {
-      stage: "core_selection",
+      stage: "experiment_design",
       status: "recorded",
-      artifact_refs: { core_id: "core-new" },
-      route: "awaiting_core_review",
+      artifact_refs: { experiment_id: "experiment-new" },
+      route: "awaiting_experiment_review",
     };
     const client = {
       session: {
@@ -169,7 +169,7 @@ it("reuses an Analyst session, sends only changed refs and replaces child prose 
       })),
     });
     const hooks = await TrustedTaskSpec({ client, worktree: directory } as any);
-    const first = { args: { subagent_type: role, prompt: "Select core" } };
+    const first = { args: { subagent_type: role, prompt: "Design experiment" } };
     await hooks["tool.execute.before"]!(
       { tool: "task", sessionID: root.id, callID: "first" },
       first,
@@ -189,7 +189,7 @@ it("reuses an Analyst session, sends only changed refs and replaces child prose 
       ...assignment,
       stage: "experiment_design",
       context_id: "b".repeat(64),
-      artifact_refs: { ...assignment.artifact_refs, core_id: "core-new" },
+      artifact_refs: { ...assignment.artifact_refs, experiment_id: "experiment-new" },
       goal: "Design experiment",
     };
     const second: any = {
@@ -201,13 +201,13 @@ it("reuses an Analyst session, sends only changed refs and replaces child prose 
     );
     expect(second.args.task_id).toBe("ses_analyst");
     expect(JSON.parse(second.args.prompt).artifact_refs).toEqual({
-      core_id: "core-new",
+      experiment_id: "experiment-new",
     });
     // A reused old artifact cannot masquerade as a new revision.
     result = {
       stage: "experiment_design",
       status: "recorded",
-      artifact_refs: { core_id: "core-new", experiment_id: "experiment-old" },
+      artifact_refs: { experiment_id: "experiment-old" },
       route: "awaiting_experiment_review",
     };
     assignment.artifact_refs.experiment_id = "experiment-old";
@@ -229,7 +229,7 @@ it("reuses an Analyst session, sends only changed refs and replaces child prose 
     );
     expect(JSON.parse(returned.output).status).toBe("incomplete");
     role = "dsp-reviewer";
-    assignment = { ...assignment, stage: "core_review" };
+    assignment = { ...assignment, stage: "experiment_review" };
     await expect(
       hooks["tool.execute.before"]!(
         { tool: "task", sessionID: root.id, callID: "wrong-role" },
@@ -281,7 +281,7 @@ it("stops repeated prerequisite failures before native tool execution", async ()
     worktree: root.directory,
   } as any);
   const input = {
-    tool: "gnu-radio-dsp-experiment_core_submit",
+    tool: "gnu-radio-dsp-experiment_submit",
     sessionID: root.id,
     callID: "same",
   };

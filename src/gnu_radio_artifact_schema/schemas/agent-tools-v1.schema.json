@@ -33,12 +33,6 @@
     "gnu-radio-compile_get": {
       "$ref": "#/$defs/empty"
     },
-    "gnu-radio-simulation_run": {
-      "$ref": "#/$defs/task"
-    },
-    "gnu-radio-simulation_get": {
-      "$ref": "#/$defs/empty"
-    },
     "gnu-radio-grc_generate": {
       "$ref": "#/$defs/empty"
     },
@@ -115,7 +109,6 @@
           "enum": [
             "task",
             "original",
-            "core",
             "experiment"
           ],
           "description": "For an initial lookup without context_id. With a host context_id omit scope; its bound scope is selected deterministically."
@@ -185,42 +178,6 @@
         },
         "document": {
           "$ref": "dsp-review-v1.schema.json"
-        },
-        "evidence_receipt": {
-          "$ref": "#/$defs/receipt"
-        }
-      },
-      "required": [
-        "task_id",
-        "document"
-      ],
-      "additionalProperties": false,
-      "x-agent": "dsp-reviewer"
-    },
-    "gnu-radio-dsp-experiment_core_submit": {
-      "type": "object",
-      "properties": {
-        "task_id": {
-          "$ref": "#/$defs/task_id"
-        },
-        "document": {
-          "$ref": "dsp-core-selection-v1.schema.json"
-        }
-      },
-      "required": [
-        "task_id",
-        "document"
-      ],
-      "additionalProperties": false
-    },
-    "gnu-radio-dsp-experiment_core_review": {
-      "type": "object",
-      "properties": {
-        "task_id": {
-          "$ref": "#/$defs/task_id"
-        },
-        "document": {
-          "$ref": "dsp-core-review-v1.schema.json"
         },
         "evidence_receipt": {
           "$ref": "#/$defs/receipt"
@@ -313,13 +270,7 @@
     "gnu-radio-dsp-experiment_context": {
       "$ref": "#/$defs/task"
     },
-    "gnu-radio-dsp-experiment_core_context": {
-      "$ref": "#/$defs/task"
-    },
     "gnu-radio-dsp-experiment_status": {
-      "$ref": "#/$defs/empty"
-    },
-    "gnu-radio-dsp-experiment_core_status": {
       "$ref": "#/$defs/empty"
     },
     "gnu-radio-dsp-experiment_compile_get": {

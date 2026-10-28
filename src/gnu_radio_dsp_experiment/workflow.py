@@ -22,7 +22,6 @@ from gnu_radio_artifact_schema import (
     validate_dsp_experiment_review,
     validate_dsp_simulation_report,
 )
-from gnu_radio_artifact_schema.validator import validate_document
 from gnu_radio_artifacts import content_id as _id
 from gnu_radio_artifacts import read_object as _json
 from gnu_radio_artifacts import utc_now as _now
@@ -47,18 +46,11 @@ from gnu_radio_review import ReviewerClearanceResolver
 from gnu_radio_review.evidence import EvidenceReader
 from gnu_radio_review.stages import release_ready
 from gnu_radio_review.task_spec import TaskSpecStore
-from gnu_radio_simulation.observations import measure as _measure
-from gnu_radio_simulation.runner import SimulationRunner
+from .runtime import ExperimentRunner
 from gnu_radio_validation import depend, temporary_evidence, validated, verified
 from gnu_radio_validation import file_digest as _sha256
 
-from .design import (
-    check_input_basis,
-    core_id,
-    materialize,
-    project_core,
-    validate_predictions,
-)
+from .design import validate_predictions
 from .fixture_cache import FixtureCache
 from .measurements import (
     measure_program,
@@ -105,8 +97,6 @@ def _prediction_checks(plan: dict[str, Any], observed: list[dict[str, Any]]) -> 
     return checks
 
 
-
-
 def _fixture_bytes(spec: dict[str, Any]) -> bytes:
     numbers = (spec["sample_rate_hz"], spec["frequency_hz"], spec["amplitude"],
                spec["offset_real"], spec["offset_imag"], spec["phase_rad"])
@@ -149,7 +139,7 @@ def _fixture_digest(serialized_spec: str, cache_dir: Path) -> str:
 
 
 class DspExperimentWorkflow:
-    """Review an exact core, then separately review and run its frozen experiment."""
+    """Review and execute one complete frozen experiment."""
 
     FIXTURE_GENERATOR = "analytical-tone/v1"
     CAPTURE_LAYOUT = "task-relative-output/v1"
@@ -190,90 +180,6 @@ class DspExperimentWorkflow:
         return original, clearance, index, environment
 
 
-
-    @validated
-    def core_submit(self, document: dict[str, Any]) -> dict[str, Any]:
-        if (self.state_dir / "design.json").exists():
-            raise ValueError("independent designs use one complete experiment; core submission is legacy-only")
-        validate_document(document, "dsp-core-selection-v1.schema.json", "DSP core selection")
-        original, clearance, index, _ = self.original()
-        task_spec = TaskSpecStore().load(self.state_dir)
-        core = project_core(document, original, index)
-        selection_id = core_id(document, clearance, task_spec)
-        artifact = {
-            "document": copy.deepcopy(document), "core": core,
-            "artifact": {
-                "core_id": selection_id,
-                "original_clearance_id": clearance["artifact"]["clearance_id"],
-                "task_spec_id": task_spec["task_spec_id"],
-                "active_ir_epoch": clearance.get("active_ir_epoch"),
-                "recorded_at": _now(),
-            },
-        }
-        history = self.state_dir / "dsp-cores" / selection_id / "core.json"
-        if history.is_file():
-            prior = _json(history)
-            if (prior.get("document") != document or prior.get("core") != core or
-                prior.get("artifact", {}).get("core_id") != selection_id or
-                prior.get("artifact", {}).get("original_clearance_id") != clearance["artifact"]["clearance_id"] or
-                prior.get("artifact", {}).get("task_spec_id") != task_spec["task_spec_id"] or
-                prior.get("artifact", {}).get("active_ir_epoch") != clearance.get("active_ir_epoch")):
-                raise ValueError("existing DSP core content differs from submitted selection")
-            artifact = prior
-        previous_path = self.state_dir / "dsp-core.json"
-        previous_id = _json(previous_path)["artifact"]["core_id"] if previous_path.is_file() else None
-        _write_new(history, artifact)
-        _write_pointer(previous_path, artifact)
-        if previous_id != selection_id:
-            invalidate_after(self.state_dir, "core")
-        return {"task_id": self.task_id, "flowgraph_ir_id": document["flowgraph_ir_id"],
-                "core_id": selection_id, "artifact_path": relative_path(history),
-                "status": "ready_for_experiment_design"}
-
-    @verified
-    def core(self) -> dict[str, Any]:
-        artifact = _json(self.state_dir / "dsp-core.json")
-        document = artifact["document"]
-        validate_document(document, "dsp-core-selection-v1.schema.json", "DSP core selection")
-        original, clearance, index, _ = self.original()
-        task_spec = TaskSpecStore().load(self.state_dir)
-        core = project_core(document, original, index)
-        selection_id = core_id(document, clearance, task_spec)
-        if (artifact["artifact"].get("core_id") != selection_id or
-            artifact["artifact"].get("original_clearance_id") != clearance["artifact"]["clearance_id"] or
-            artifact["artifact"].get("task_spec_id") != task_spec["task_spec_id"] or
-            artifact["artifact"].get("active_ir_epoch") != clearance.get("active_ir_epoch") or
-            artifact["core"] != core):
-            raise ValueError("DSP core was modified or made stale after recording")
-        history = self.state_dir / "dsp-cores" / selection_id / "core.json"
-        if _json(history) != artifact:
-            raise ValueError("DSP core history differs from current pointer")
-        return artifact
-
-    @verified
-    def core_review_artifact(self, optional: bool = False) -> dict[str, Any] | None:
-        path = self.state_dir / "dsp-core-review.json"
-        depend(path)
-        if not path.is_file():
-            if optional:
-                return None
-            raise ValueError("DSP core has not received an independent review")
-        review = _json(path)
-        core = self.core()
-        document = review["document"]
-        validate_document(document, "dsp-core-review-v1.schema.json", "DSP core review")
-        if document["core_id"] != core["artifact"]["core_id"]:
-            if optional:
-                return None
-            raise ValueError("DSP core review is stale")
-        if (document["flowgraph_ir_id"] != core["document"]["flowgraph_ir_id"] or
-            review["core_review_id"] != _id("dsp-core-review", document)):
-            raise ValueError("DSP core review was modified after recording")
-        history = self.state_dir / "dsp-cores" / document["core_id"] / "reviews" / f"{review['core_review_id']}.json"
-        if _json(history) != review:
-            raise ValueError("DSP core review history was modified")
-        return review
-
     def execution_dependencies(self):
         paths = {"python": Path(sys.executable).resolve()}
         compiler = shutil.which("grcc")
@@ -283,8 +189,7 @@ class DspExperimentWorkflow:
         return {name: {"path": str(path), "sha256": _sha256(path)} for name, path in paths.items()}
 
     @verified
-    def core_context(self) -> dict[str, Any]:
-        depend(self.state_dir / "dsp-core.json")
+    def design_context(self) -> dict[str, Any]:
         original, clearance, index, _ = self.original()
         task_spec = TaskSpecStore().load(self.state_dir)
         selected = {node['block_id'] for node in original['nodes']}
@@ -312,78 +217,20 @@ class DspExperimentWorkflow:
                 "execution": "Reviewed source runs in a separate bounded uv Python host process. Source, captures, output JSON and logs are hashed. A source/type/expected-value change needs a new experiment and review.",
             },
         }
-        if not (self.state_dir / "dsp-core.json").is_file():
-            return {**evidence, "task_id": self.task_id, "original_ir": original,
-                    "task_spec": task_spec, "core": None,
-                    "core_review_required": None, "core_review": None}
-        core = self.core()
-        review = self.core_review_artifact(optional=True)
         return {**evidence, "task_id": self.task_id, "original_ir": original,
-                "task_spec": task_spec, "core": core,
-                "core_review_required": False, "core_review": review}
+                "task_spec": task_spec}
 
-    @validated
-    def core_review(self, document: dict[str, Any], *, reviewer_session: str | None = None,
-                    evidence_receipt: str | None = None) -> dict[str, Any]:
-        if (self.state_dir / "design.json").exists():
-            raise ValueError("independent designs use one complete experiment; core review is legacy-only")
-        validate_document(document, "dsp-core-review-v1.schema.json", "DSP core review")
-        core = self.core()
-        if (document["flowgraph_ir_id"] != core["document"]["flowgraph_ir_id"] or
-            document["core_id"] != core["artifact"]["core_id"]):
-            raise ValueError("review does not match the current DSP core")
-        if document["verdict"] == "approved" and document["findings"]:
-            raise ValueError("approved DSP core cannot contain unresolved findings")
-        if document["verdict"] != "approved" and not document["findings"]:
-            raise ValueError("non-approved DSP core review requires a finding")
-        reader = EvidenceReader(self.state_dir, "core", self.core_context(),
-                                TaskSpecStore().load(self.state_dir))
-        proof = reader.approve(reviewer_session, evidence_receipt) if document["verdict"] == "approved" else None
-        review = {"document": copy.deepcopy(document),
-                  "core_review_id": _id("dsp-core-review", document), "recorded_at": _now()}
-        path = self.state_dir / "dsp-cores" / document["core_id"] / "reviews" / f"{review['core_review_id']}.json"
-        if path.is_file():
-            prior = _json(path)
-            if prior.get("document") != document:
-                raise ValueError("existing DSP core review content differs from submitted review")
-            review = prior
-        previous_path = self.state_dir / "dsp-core-review.json"
-        previous_id = _json(previous_path)["core_review_id"] if previous_path.is_file() else None
-        _write_new(path, review)
-        _write_pointer(previous_path, review)
-        if proof is not None:
-            reader.bind(review["core_review_id"], proof)
-        if previous_id != review["core_review_id"]:
-            invalidate_after(self.state_dir, "core_review")
-        return {"task_id": self.task_id, "flowgraph_ir_id": document["flowgraph_ir_id"],
-                "core_id": document["core_id"], "core_review_id": review["core_review_id"],
-                "verdict": document["verdict"]}
-
-    @verified
-    def approved_core(self) -> tuple[dict[str, Any], dict[str, Any]]:
-        core, review = self.core(), self.core_review_artifact()
-        assert review is not None
-        if review["document"]["verdict"] != "approved":
-            raise ValueError("DSP core has not been approved")
-        return core, review
-
-
-
-    def experiment_core(self, document):
-        if document.get("schema_version") == "dsp-experiment/v1":
-            return self.approved_core()  # Legacy authorization contract is unchanged.
-        core = self.core()  # Reprojects and verifies every node, edge and boundary.
-        review = self.core_review_artifact(optional=True) if document.get("core_review_id") else None
-        if review and (review["document"]["verdict"] != "approved" or
-                       document["core_review_id"] != review["core_review_id"]):
-            raise ValueError("DSP experiment refers to a stale core review")
-        return core, review
 
     def _experiment_id(self, document: dict[str, Any], clearance_id: str) -> str:
         return _id("dsp-experiment", {"document": document,
                                       "original_clearance_id": clearance_id,
                                       "fixture_generator": self.FIXTURE_GENERATOR,
                                       "capture_layout": self.CAPTURE_LAYOUT})
+
+    def fixture_path(self, experiment_id, asset_id, sample_format):
+        suffix = ".cf32" if sample_format == "cf32_le" else ".f32"
+        filename = hashlib.sha256(asset_id.encode()).hexdigest()[:16] + suffix
+        return self.state_dir / "dsp-experiments" / experiment_id / "fixtures" / filename
 
     def _attach_fixtures(self, document: dict[str, Any], graph: dict[str, Any],
                          experiment_id: str, create: bool) -> None:
@@ -394,9 +241,7 @@ class DspExperimentWorkflow:
             expected = None
             # Creation and later reads share the same generation evidence.
             cache = FixtureCache(cache_dir, _FIXTURE_IMPLEMENTATION)
-            suffix = ".cf32" if fixture["sample_format"] == "cf32_le" else ".f32"
-            filename = hashlib.sha256(asset["id"].encode()).hexdigest()[:16] + suffix
-            path = self.state_dir / "dsp-experiments" / experiment_id / "fixtures" / filename
+            path = self.fixture_path(experiment_id, asset["id"], fixture["sample_format"])
             if create and not path.exists():
                 expected = _fixture_bytes(fixture)
                 cache.put(fixture, hashlib.sha256(expected).hexdigest())
@@ -437,109 +282,22 @@ class DspExperimentWorkflow:
 
     @validated
     def submit(self, document: dict[str, Any], *, expected_epoch=None, expected_experiment_id=None) -> dict[str, Any]:
-        if (self.state_dir / "design.json").exists() and document.get("schema_version") != "dsp-experiment/v3":
-            raise ValueError("independent designs require one dsp-experiment/v3 document")
-        if document.get("schema_version") == "dsp-experiment/v3":
-            from .complete import submit
-            return submit(self, document, expected_epoch=expected_epoch, expected_experiment_id=expected_experiment_id)
-        original, clearance, index, environment = self.original()
-        approved_core, core_review = self.experiment_core(document)
         validate_dsp_experiment(document)
-        if not document["simulation_plan"].get("measurement_program"):
-            raise ValueError("new experiments require an Analyst-defined measurement_program; legacy measurements are only supported when reading existing artifacts")
-        validate_predictions(document)
-        if document["core_review_id"] != (core_review["core_review_id"] if core_review else None):
-            raise ValueError("DSP experiment must cite the current approved core review")
-        task_spec = TaskSpecStore().load(self.state_dir)
-        core, graph = materialize(document, original, index, environment,
-                                        approved_core, task_spec)
-        experiment_id = self._experiment_id(document, clearance["artifact"]["clearance_id"])
-        self._attach_fixtures(document, graph, experiment_id, create=True)
-        self._attach_output_paths(document, graph)
-        self._assets({"document": document, "simulation_flowgraph": graph,
-                      "artifact": {"experiment_id": experiment_id}})
-        graph["artifact"] = {"ir_id": experiment_id}
-        artifact = {
-            "document": copy.deepcopy(document), "core": core, "simulation_flowgraph": graph,
-            "artifact": {"experiment_id": experiment_id,
-                         "original_clearance_id": clearance["artifact"]["clearance_id"],
-                         "fixture_generator": self.FIXTURE_GENERATOR,
-                         "recorded_at": _now()},
-        }
-        history = self.state_dir / "dsp-experiments" / experiment_id / "experiment.json"
-        if history.is_file():
-            prior = _json(history)
-            if (prior.get("document") != document or prior.get("core") != core or
-                prior.get("simulation_flowgraph") != graph):
-                raise ValueError("existing DSP experiment content differs from submitted design")
-            artifact = prior
-        _write_new(history, artifact)
-        pointer = self.state_dir / "dsp-experiment.json"
-        previous_id = _json(pointer)["artifact"]["experiment_id"] if pointer.exists() else None
-        _write_pointer(pointer, artifact)
-        if previous_id != experiment_id:
-            invalidate_after(self.state_dir, "experiment")
-        return {"task_id": self.task_id, "experiment_id": experiment_id,
-                "flowgraph_ir_id": document["flowgraph_ir_id"], "artifact_path": relative_path(history),
-                "status": "awaiting_independent_review"}
+        from .complete import submit
+        return submit(self, document, expected_epoch=expected_epoch, expected_experiment_id=expected_experiment_id)
+
 
     @verified
     def experiment(self) -> dict[str, Any]:
-        artifact = _json(self.state_dir / "dsp-experiment.json")
-        document = artifact["document"]
-        if document.get("schema_version") == "dsp-experiment/v3":
-            from .complete import experiment
-            return experiment(self, artifact)
-        original, clearance, index, environment = self.original()
-        approved_core, core_review = self.experiment_core(document)
-        if document["core_review_id"] != (core_review["core_review_id"] if core_review else None):
-            raise ValueError("DSP experiment refers to a stale core review")
-        task_spec = TaskSpecStore().load(self.state_dir)
-        core, graph = materialize(document, original, index, environment,
-                                        approved_core, task_spec)
-        experiment_id = self._experiment_id(document, clearance["artifact"]["clearance_id"])
-        if self.expected_experiment_id is not None and self.expected_experiment_id != experiment_id:
-            raise ValueError("expected experiment ID differs from the current experiment")
-        self._attach_fixtures(document, graph, experiment_id, create=False)
-        self._attach_output_paths(document, graph)
-        # Preserve immutable old spelling when it names the same verified fixture.
-        frozen = {a["id"]: a for a in artifact["simulation_flowgraph"]["assets"]}
-        for asset in graph["assets"]:
-            if asset["direction"] == "input" and absolute_path(frozen[asset["id"]]["path"]) == absolute_path(asset["path"]):
-                asset["path"] = frozen[asset["id"]]["path"]
-        graph["artifact"] = {"ir_id": experiment_id}
-        if (artifact["artifact"]["experiment_id"] != experiment_id or
-            artifact["artifact"]["original_clearance_id"] != clearance["artifact"]["clearance_id"] or
-            artifact["artifact"]["fixture_generator"] != self.FIXTURE_GENERATOR or
-            artifact["core"] != core or artifact["simulation_flowgraph"] != graph):
-            raise ValueError("DSP experiment was modified after recording")
-        history = self.state_dir / "dsp-experiments" / experiment_id / "experiment.json"
-        if _json(history) != artifact:
-            raise ValueError("DSP experiment history differs from current pointer")
-        return artifact
+        from .complete import experiment
+        return experiment(self, _json(self.state_dir / "dsp-experiment.json"))
+
 
     @verified
     def context(self) -> dict[str, Any]:
-        if (self.state_dir / "design.json").exists() or ((self.state_dir / "dsp-experiment.json").exists() and
-                _json(self.state_dir / "dsp-experiment.json")["document"].get("schema_version") == "dsp-experiment/v3"):
-            from .complete import context
-            return context(self)
-        depend(self.state_dir / "dsp-experiment.json")
-        core_context = self.core_context()
-        if not (self.state_dir / "dsp-experiment.json").is_file():
-            return {**core_context, "experiment": None,
-                    "review_required": None, "review": None}
-        experiment = self.experiment()
-        review = self.experiment_review_artifact(optional=True)
-        needed = {n["block_id"] for n in experiment["simulation_flowgraph"]["nodes"]}
-        blocks = {b["id"]: b for b in core_context["block_descriptions"]}
-        blocks.update({b["id"]: b for b in _json(self.block_index)["blocks"] if b["id"] in needed})
-        core_context["block_descriptions"] = list(blocks.values())
-        core_context["simulation_ports"] = FlowgraphReferenceValidator().resolve_ports(
-            experiment["simulation_flowgraph"], {"blocks": list(blocks.values())})
-        return {**core_context, "experiment": experiment,
-                "review_required": review is None,
-                "review": review}
+        from .complete import context
+        return context(self)
+
 
     @verified
     def experiment_review_artifact(self, optional: bool = False) -> dict[str, Any] | None:
@@ -571,31 +329,10 @@ class DspExperimentWorkflow:
 
     @verified
     def recorded_context(self) -> dict[str, Any]:
-        """Current immutable metadata for display; never authorizes execution."""
-        if (self.state_dir / "design.json").exists():
-            return self.context()
-        depend(self.state_dir / "dsp-experiment.json")
-        base = self.core_context()
-        if not (self.state_dir / "dsp-experiment.json").is_file():
-            return {**base, "experiment": None, "review": None, "review_required": None}
-        experiment = _json(self.state_dir / "dsp-experiment.json")
-        document = experiment["document"]
-        validate_dsp_experiment(document)
-        original, clearance, _, _ = self.original()
-        core, core_review = self.experiment_core(document)
-        check_input_basis(document, original, base["task_spec"])
-        identity = self._experiment_id(document, clearance["artifact"]["clearance_id"])
-        if (experiment["artifact"]["experiment_id"] != identity or
-                document["flowgraph_ir_id"] != original["artifact"]["ir_id"] or
-                document["core_id"] != core["artifact"]["core_id"] or
-                document["core_review_id"] != (core_review["core_review_id"] if core_review else None) or
-                document["core_node_ids"] != core["document"]["core_node_ids"] or
-                experiment["core"] != core["core"] or
-                experiment["artifact"]["original_clearance_id"] != clearance["artifact"]["clearance_id"] or
-                _json(self.state_dir / "dsp-experiments" / identity / "experiment.json") != experiment):
-            raise ValueError("recorded experiment does not match current immutable evidence")
-        review = self._read_review(experiment, optional=True)
-        return {**base, "experiment": experiment, "review": review, "review_required": review is None}
+        """Current metadata for display; never authorizes execution."""
+        from .complete import context
+        return context(self, verify_assets=False)
+
 
     @validated
     def review(self, document: dict[str, Any], *, reviewer_session: str | None = None,
@@ -643,7 +380,7 @@ class DspExperimentWorkflow:
             original, _, index, environment = self.original()
             context = ReviewContextBuilder().build(original, index, environment, spec, read_active_ir(self.state_dir))
         else:
-            context = self.core_context() if scope == "core" else self.context()
+            context = self.context()
         return EvidenceReader(self.state_dir, scope, context, spec)
 
     @verified
@@ -666,8 +403,6 @@ class DspExperimentWorkflow:
         if for_execution:
             ids = {"original": self.original()[1]["review_id"],
                    "experiment": review["review_id"]}
-            if experiment["document"].get("core_review_id"):
-                ids["core"] = self.approved_core()[1]["core_review_id"]
             for scope, review_id in ids.items():
                 if not self.evidence_reader(scope).covered(review_id):
                     from gnu_radio_review.evidence import EvidenceError
@@ -748,7 +483,7 @@ class DspExperimentWorkflow:
                 return previous
         attempt_id, destination = new_attempt(stage)
         self._invalidate_execution("compile", experiment)
-        with attempt_workspace(destination, prefix=".dsp-compile-") as directory:
+        with attempt_workspace(destination, prefix=".dsp-compile-", state=self.state_dir) as directory:
             staging = Path(directory)
             compiled = staging / "compiled"
             compiled.mkdir()
@@ -816,7 +551,7 @@ class DspExperimentWorkflow:
                     raise ValueError(f"simulation input path must be absolute and non-symlinked: {path}")
                 if asset["id"] not in fixture_assets or not path.is_relative_to(fixture_directory):
                     raise ValueError("simulation input must be an Analyst-generated fixture")
-                if not path.is_file() or path.stat().st_size > SimulationRunner.MAX_INPUT_BYTES:
+                if not path.is_file() or path.stat().st_size > ExperimentRunner.MAX_INPUT_BYTES:
                     raise ValueError(f"simulation input missing or too large: {path}")
                 if _sha256(path) != asset["sha256"]:
                     raise ValueError(f"simulation input changed from frozen plan: {path}")
@@ -848,13 +583,12 @@ class DspExperimentWorkflow:
                 return previous
         attempt_id, destination = new_attempt(stage)
         self._invalidate_execution("run", experiment)
-        with attempt_workspace(destination, prefix=".dsp-simulation-") as directory:
+        with attempt_workspace(destination, prefix=".dsp-simulation-", state=self.state_dir) as directory:
             staging = Path(directory)
             for output in outputs:
                 (staging / output["path"]).parent.mkdir(parents=True, exist_ok=True)
-            command = SimulationRunner.host_command(absolute_path(compilation["python_path"]))
-            result = process_result(SimulationRunner.command, command, staging, self.timeout_seconds,
-                                                host_direct=True,
+            command = ExperimentRunner.host_command(absolute_path(compilation["python_path"]))
+            result = process_result(ExperimentRunner.command, command, staging, self.timeout_seconds,
                                                 **({"output_callback": self.output_callback} if self.output_callback else {}))
             log = staging / "runtime.log"
             log.write_text(result["stdout"] + result["stderr"], encoding="utf-8")
@@ -868,7 +602,7 @@ class DspExperimentWorkflow:
                                        "artifact": relative_path(destination / output["path"]),
                                        "exists": file.is_file()}
                 if file.is_file():
-                    metrics, measurement_error = ({}, None) if plan.get("measurement_program") else _measure(file)
+                    metrics, measurement_error = {}, None
                     item.update({"bytes": file.stat().st_size, "sha256": _sha256(file),
                                  "metrics": metrics})
                     if measurement_error is not None:
@@ -941,11 +675,6 @@ class DspExperimentWorkflow:
             if item["exists"] and (not file.is_file() or file.is_symlink() or
                                    item["sha256"] != _sha256(file)):
                 raise ValueError("DSP simulation output was modified")
-            if item["exists"] and not plan.get("measurement_program"):
-                metrics, measurement_error = _measure(file)
-                if (item.get("bytes") != file.stat().st_size or item.get("metrics") != metrics or
-                    item.get("measurement_error") != measurement_error):
-                    raise ValueError("DSP simulation measurement was modified")
         if plan.get("measurement_program"):
             if not isinstance(report.get("measurement"), dict):
                 raise ValueError("Analyst-defined measurement evidence is missing")

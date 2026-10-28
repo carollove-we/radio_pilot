@@ -343,17 +343,17 @@ class FlowgraphIrRecorderTests(unittest.TestCase):
                                         source_failure=evidence)
         self.assertIn("revision_lineage", artifact["artifact"]["checked"])
 
-    def test_core_review_failure_can_justify_planner_revision(self):
+    def test_experiment_review_failure_can_justify_planner_revision(self):
         parent = self.recorder.record(flowgraph_document(), BLOCK_INDEX, ENVIRONMENT)
         review = source_review(parent, "plausible")
         revised = flowgraph_document()
         revised["assumptions"] = ["Corrected after DSP core review."]
-        core_review_id = "dsp-core-review-0123456789abcdef"
+        experiment_review_id = "dsp-experiment-review-0123456789abcdef"
         revised["lineage"] = {
             "parent_flowgraph_ir_id": parent["artifact"]["ir_id"],
             "source_review_id": review["artifact"]["review_id"],
             "addressed_findings": ["CORE_BOUNDARY"],
-            "source_failure": {"kind": "core_review", "artifact_id": core_review_id},
+            "source_failure": {"kind": "experiment_review", "artifact_id": experiment_review_id},
         }
         with self.assertRaisesRegex(ValueError, "source failure is missing"):
             self.recorder.record(revised, BLOCK_INDEX, ENVIRONMENT,
@@ -361,7 +361,7 @@ class FlowgraphIrRecorderTests(unittest.TestCase):
         artifact = self.recorder.record(
             revised, BLOCK_INDEX, ENVIRONMENT,
             parent_flowgraph=parent, source_review=review,
-            source_failure={"kind": "core_review", "artifact_id": core_review_id,
+            source_failure={"kind": "experiment_review", "artifact_id": experiment_review_id,
                             "flowgraph_ir_id": parent["artifact"]["ir_id"],
                             "finding_codes": ["CORE_BOUNDARY"]},
         )
@@ -370,7 +370,7 @@ class FlowgraphIrRecorderTests(unittest.TestCase):
             self.recorder.record(
                 revised, BLOCK_INDEX, ENVIRONMENT,
                 parent_flowgraph=parent, source_review=review,
-                source_failure={"kind": "core_review", "artifact_id": core_review_id,
+                source_failure={"kind": "experiment_review", "artifact_id": experiment_review_id,
                                 "flowgraph_ir_id": parent["artifact"]["ir_id"],
                                 "finding_codes": ["UNRELATED"]},
             )

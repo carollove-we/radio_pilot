@@ -1,3 +1,5 @@
+
+from .current_workflow import submit_current
 """Hardware contract tests; simulated adapters never emit RF."""
 
 import copy
@@ -589,7 +591,7 @@ class ApprovalRunnerTests(unittest.TestCase):
 
 
 class HardwareDeliveryIntegrationTests(unittest.TestCase):
-    def test_real_reviewed_hardware_ir_compiles_offline_core_but_missing_device_preflight_blocks(
+    def test_real_reviewed_hardware_ir_compiles_complete_experiment_but_missing_device_preflight_blocks(
         self,
     ):
         # The scan below is a fixture, not evidence that TEST-ONLY exists locally.
@@ -602,7 +604,7 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
             ReviewerClearanceRecorder,
         )
         from tests.test_dsp_experiment import (
-            _approve_core,
+            _ready_original,
             _document,
             _review,
             _review_after_read,
@@ -677,11 +679,9 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
                 "devices": [{"device_id": "device-test"}],
             }
             ir = FlowgraphIrRecorder().record(document, index, environment)
-            active = {
-                "schema_version": "active-ir/v1",
-                "flowgraph_ir_id": ir["artifact"]["ir_id"],
-                "epoch": 2,
-            }
+            from gnu_radio_flowgraph_ir.current import advance_active_ir, read_active_ir
+            active = advance_active_ir(state, ir["artifact"]["ir_id"], changed=True,
+                                       previous=read_active_ir(state))
             task_spec = json.loads((state / "task-spec.json").read_text())
             context = ReviewContextBuilder().build(
                 ir, index, environment, task_spec, active
@@ -709,9 +709,13 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
             workflow = DspExperimentWorkflow(
                 state, runner.task_id, runner.block_index, runner.environment
             )
-            _approve_core(workflow)
+            from .review_evidence import read_all
+            reader = workflow.evidence_reader("original")
+            proof, _ = read_all(reader)
+            reader.bind(review["artifact"]["review_id"], reader.approve(proof["reviewer_session"], proof["evidence_receipt"]))
+            _ready_original(workflow)
             plan = _document(workflow)
-            receipt = workflow.submit(plan)
+            receipt = submit_current(workflow, plan)
             exp_review = _review_after_read(
                 workflow, _review(plan, receipt["experiment_id"])
             )
@@ -748,7 +752,7 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
                 runner.task_id,
                 runner.block_index,
                 runner.environment,
-                **identities,
+                expected_epoch=active["epoch"], **identities,
             )
             with self.assertRaisesRegex(ValueError, "Hardware Preflight"):
                 offline.prepare()
@@ -757,7 +761,7 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
                 runner.task_id,
                 runner.block_index,
                 runner.environment,
-                **identities,
+                expected_epoch=active["epoch"], **identities,
             )
             config = hardware.context()
             self.assertFalse(config["errors"], config["errors"])

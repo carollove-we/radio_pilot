@@ -48,8 +48,6 @@ STAGES = [
     "task_spec",
     "original_ir",
     "original_review",
-    "dsp_core",
-    "core_review",
     "experiment",
     "experiment_review",
     "simulation",
@@ -240,7 +238,6 @@ class Tasks:
             else {"schema": "pending", "semantic": "pending", "errors": []}
         )
         stages = {s: {"status": "pending", "artifact_id": None} for s in STAGES}
-        stages["core_review"] = {"status": "optional", "artifact_id": None}
         stages["task_spec"] = {
             "status": "passed" if spec else "pending",
             "artifact_id": spec["task_spec_id"] if spec else None,
@@ -274,15 +271,10 @@ class Tasks:
                 and any((state / "reviews").glob("*.json"))
             )
             for s in STAGES[2:]:
-                if (state / "design.json").exists() and s in {"dsp_core", "core_review"}:
-                    stages[s]["status"] = "optional"
-                    continue
                 if changed:
                     stages[s]["status"] = "invalidated"
             pointers = [
                 ("original_review", "dsp-review.json", "artifact", "review_id"),
-                ("dsp_core", "dsp-core.json", "artifact", "core_id"),
-                ("core_review", "dsp-core-review.json", None, "core_review_id"),
                 ("experiment", "dsp-experiment.json", "artifact", "experiment_id"),
                 (
                     "experiment_review",
@@ -369,7 +361,7 @@ class Tasks:
                 stages["delivery"]["status"] = "running"
         if self.bridge.statuses.get(task_id) == "running":
             for stage in getattr(self.bridge, "active_stages", {}).get(task_id, {}).values():
-                key = {"core_selection": "dsp_core", "experiment_design": "experiment"}.get(stage, stage)
+                key = {"experiment_design": "experiment"}.get(stage, stage)
                 if key in stages:
                     stages[key]["status"] = "running"
         statuses = {stage["status"] for stage in stages.values()}
@@ -451,7 +443,6 @@ class Tasks:
                         task_id, "ir_updated", active_ir=snapshot["active_ir"]
                     )
                 for stage, event in [
-                    ("dsp_core", "core_generated"),
                     ("experiment", "experiment_generated"),
                     ("simulation", "simulation_result"),
                     ("delivery", "delivery_ready"),

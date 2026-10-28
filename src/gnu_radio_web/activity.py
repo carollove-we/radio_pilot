@@ -12,7 +12,6 @@ from gnu_radio_artifacts import content_id as _id
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_review.clearance import ReviewerClearanceRecorder
 from gnu_radio_review.task_spec import TaskSpecStore
-from gnu_radio_simulation.runner import simulation_report_id
 
 from .errors import WebError
 from .models import GraphOperations
@@ -24,8 +23,6 @@ _POINTERS = {
     "flowgraph-ir.json": "ir",
     "dsp-review.json": "review",
     "reviewer-clearance.json": "clearance",
-    "dsp-core.json": "core",
-    "dsp-core-review.json": "core_review",
     "dsp-experiment.json": "experiment",
     "dsp-experiment-review.json": "experiment_review",
     "dsp-analysis.json": "analysis",
@@ -38,13 +35,10 @@ _HISTORY = {
     "ir": rf"flowgraphs/flowgraph-ir-{_HEX}\.json",
     "review": rf"reviews/dsp-review-{_HEX}\.json",
     "clearance": rf"clearances/review-clearance-{_HEX}\.json",
-    "core": rf"dsp-cores/dsp-core-{_HEX}/core\.json",
-    "core_review": rf"dsp-cores/dsp-core-{_HEX}/reviews/dsp-core-review-{_HEX}\.json",
-    "experiment": rf"dsp-experiments/dsp-experiment-{_HEX}/experiment\.json",
+    "experiment": r"dsp-experiment\.json",
     "experiment_review": rf"dsp-experiments/dsp-experiment-{_HEX}/reviews/dsp-experiment-review-{_HEX}\.json",
     "analysis": rf"dsp-experiments/dsp-experiment-{_HEX}/analyses/dsp-analysis-{_HEX}\.json",
     "compile": rf"compilations/flowgraph-ir-{_HEX}/compile-{_HEX}/{_ATTEMPT}report\.json",
-    "simulation": rf"simulations/flowgraph-ir-{_HEX}/simulation-{_HEX}/{_ATTEMPT}report\.json",
     "dsp_compile": rf"dsp-experiments/dsp-experiment-{_HEX}/compilation/{_ATTEMPT}report\.json",
     "dsp_simulation": rf"dsp-experiments/dsp-experiment-{_HEX}/simulation/{_ATTEMPT}report\.json",
     "execution": rf"executions/execution-{_HEX}/report\.json",
@@ -59,15 +53,11 @@ _GLOBS = (
     "flowgraphs/*.json",
     "reviews/*.json",
     "clearances/*.json",
-    "dsp-cores/*/core.json",
-    "dsp-cores/*/reviews/*.json",
-    "dsp-experiments/*/experiment.json",
     "dsp-experiments/*/reviews/*.json",
     "dsp-experiments/*/analyses/*.json",
     "dsp-experiments/*/compilation/report.json",
     "dsp-experiments/*/simulation/report.json",
     "compilations/*/*/report.json",
-    "simulations/*/*/report.json",
     "executions/*/report.json",
     "hardware-preflights/*/report.json",
     "hardware-approvals/*.json",
@@ -76,16 +66,8 @@ _GLOBS = (
     "dsp-experiments/*/compilation/attempts/*/report.json",
     "dsp-experiments/*/simulation/attempts/*/report.json",
     "compilations/*/*/attempts/*/report.json",
-    "simulations/*/*/attempts/*/report.json",
 )
 _DOCUMENTS = {
-    "core_review": (
-        "dsp-core-review",
-        "core_review_id",
-        "core_id",
-        "dsp-cores",
-        "reviews",
-    ),
     "experiment_review": (
         "dsp-experiment-review",
         "review_id",
@@ -103,7 +85,6 @@ _DOCUMENTS = {
 }
 _REPORTS = {
     "compile": ("compile-run", "compile-report"),
-    "simulation": ("simulation-run", "simulation-report"),
     "dsp_compile": ("dsp-compile-run", "dsp-compile-report"),
     "dsp_simulation": ("dsp-simulation-run", "dsp-simulation-report"),
     "execution": ("final-execution", "execution-report"),
@@ -281,24 +262,6 @@ class ActivityEvidence:
                     f"{'flowgraphs' if kind == 'ir' else 'reviews'}/{identity}.json"
                 )
             source_time = metadata.get("recorded_at")
-        elif kind == "core":
-            validate_document(document, "dsp-core-selection-v1.schema.json", "activity core")
-            if value.get("core", {}).get("schema_version") != "dsp-core-ir/v1":
-                raise ValueError("invalid DSP core schema")
-            identity = metadata["core_id"]
-            expected = _id(
-                "dsp-core",
-                {
-                    "document": document,
-                    "original_clearance_id": metadata["original_clearance_id"],
-                    "task_spec_id": metadata["task_spec_id"],
-                    "active_ir_epoch": metadata.get("active_ir_epoch"),
-                },
-            )
-            source_time, history = (
-                metadata.get("recorded_at"),
-                f"dsp-cores/{identity}/core.json",
-            )
         elif kind == "experiment":
             validate_dsp_experiment(document)
             identity = metadata["experiment_id"]
@@ -311,14 +274,9 @@ class ActivityEvidence:
                     "capture_layout": DspExperimentWorkflow.CAPTURE_LAYOUT,
                 },
             )
-            if document.get("schema_version") == "dsp-experiment/v3":
-                expected = _id("dsp-experiment", {"content_id": expected,
-                    "task_binding": metadata["task_binding"], "experiment_epoch": metadata["experiment_epoch"]})
-            source_time, history = (
-                metadata.get("recorded_at"),
-                "dsp-experiment.json" if document.get("schema_version") == "dsp-experiment/v3"
-                else f"dsp-experiments/{identity}/experiment.json",
-            )
+            expected = _id("dsp-experiment", {"content_id": expected,
+                "task_binding": metadata["task_binding"], "experiment_epoch": metadata["experiment_epoch"]})
+            source_time, history = metadata.get("recorded_at"), "dsp-experiment.json"
         elif kind in _DOCUMENTS:
             prefix, field, parent_field, directory, subdirectory = _DOCUMENTS[kind]
             validate_document(document, prefix + "-v1.schema.json", "activity document")
@@ -334,7 +292,7 @@ class ActivityEvidence:
                 or value.get("task_id") != task_id
             ):
                 raise ValueError("invalid report schema or task")
-            if kind in {"compile", "simulation", "dsp_compile", "dsp_simulation"}:
+            if kind in {"compile", "dsp_compile", "dsp_simulation"}:
                 validate_report(value, task_id=task_id)
             else:
                 self._runtime_shape(kind, value)
@@ -343,17 +301,13 @@ class ActivityEvidence:
             expected = (
                 compile_report_id(value)
                 if kind == "compile"
-                else simulation_report_id(value)
-                if kind == "simulation"
                 else _id(prefix, content)
             )
             source_time = value.get(
                 "approved_at" if kind == "hardware_approval" else "recorded_at"
             )
-            if kind in {"compile", "simulation"}:
-                parent = "compilations" if kind == "compile" else "simulations"
-                run = value["compile_id" if kind == "compile" else "run_id"]
-                history = f"{parent}/{value['flowgraph_ir_id']}/{run}/report.json"
+            if kind == "compile":
+                history = f"compilations/{value['flowgraph_ir_id']}/{value['compile_id']}/report.json"
             elif kind in {"dsp_compile", "dsp_simulation"}:
                 stage = "compilation" if kind == "dsp_compile" else "simulation"
                 history = (
@@ -374,7 +328,7 @@ class ActivityEvidence:
                 history = f"{directory}/{value[field]}/report.json"
         else:
             raise ValueError("unrecognized activity source")
-        if kind in {"compile", "simulation", "dsp_compile", "dsp_simulation"} and value.get("attempt_id"):
+        if kind in {"compile", "dsp_compile", "dsp_simulation"} and value.get("attempt_id"):
             attempt = value["attempt_id"]
             if not re.fullmatch(r"attempt-[0-9a-f]{32}", attempt):
                 raise ValueError("invalid attempt identity")

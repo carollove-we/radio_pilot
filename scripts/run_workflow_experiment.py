@@ -9,6 +9,7 @@ import argparse
 import json
 import math
 import shutil
+import sys
 import wave
 from datetime import datetime
 from pathlib import Path
@@ -23,13 +24,17 @@ from gnu_radio_execution import FinalFlowgraphExecutor
 from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_review.planner_stage import stage_context
 from gnu_radio_review.task_spec import TaskSpecStore
+from gnu_radio_review.designs import conversation_state
 from gnu_radio_web.activity import ActivityEvidence
 from gnu_radio_web.artifacts import Artifacts
 from types import SimpleNamespace
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from tests.test_dsp_experiment import _document, _review
 from tests.review_evidence import read_all
 from tests.test_simulation import _fixture
+from tests.current_workflow import submit_current
 
 
 def main():
@@ -58,15 +63,7 @@ def main():
         workflow.state_dir / "reviews" / f"{workflow.original()[1]['review_id']}.json"
     )
     write_pointer(workflow.state_dir / "dsp-review.json", original_review)
-    workflow.core_submit(
-        {
-            "schema_version": "dsp-core-selection/v1",
-            "flowgraph_ir_id": original["artifact"]["ir_id"],
-            "core_node_ids": ["envelope"],
-        }
-    )
     document = _document(workflow)
-    document.update(schema_version="dsp-experiment/v2", core_review_id=None)
     predictions = document["simulation_plan"]["predictions"]
     for metric, expected, tolerance in (
         ("frames", 4800, 0),
@@ -83,7 +80,7 @@ def main():
                 "derivation": "Positive 0.5 + 0.3*cos(2*pi*1000*n/48000), 4800 samples, magnitude preserves the envelope; PCM16 quantization is bounded.",
             }
         )
-    submitted = workflow.submit(document)
+    submitted = submit_current(workflow, document)
     review_reader = workflow.evidence_reader("experiment")
     proof, _ = read_all(review_reader, session="fixture-experiment-reviewer")
     reviewed = workflow.review(_review(document, submitted["experiment_id"]), **proof)
@@ -126,7 +123,7 @@ def main():
         workflow.task_id,
         workflow.block_index,
         workflow.environment,
-        expected_ir_id=original["artifact"]["ir_id"],
+        expected_epoch=2, expected_ir_id=original["artifact"]["ir_id"],
         expected_experiment_id=submitted["experiment_id"],
         expected_review_id=reviewed["review_id"],
     )
@@ -152,7 +149,7 @@ def main():
     store = TaskSpecStore()
     spec = store.load(workflow.state_dir)
     store.record(
-        workflow.state_dir,
+        conversation_state(workflow.state_dir),
         spec["source_session_id"],
         [
             *store.conversation(workflow.state_dir)["messages"],

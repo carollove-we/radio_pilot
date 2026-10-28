@@ -6,7 +6,12 @@ import shutil
 from gnu_radio_artifact_schema import validate_dsp_experiment
 from gnu_radio_artifacts import content_id, read_object, utc_now
 from gnu_radio_artifacts.storage import write_pointer
-from gnu_radio_flowgraph_ir.current import invalidate_after, require_task_epoch, task_binding
+from gnu_radio_flowgraph_ir.current import (
+    invalidate_after,
+    require_task_epoch,
+    task_binding,
+)
+from gnu_radio_flowgraph_ir.paths import relative_path
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_review.task_spec import TaskSpecStore
 
@@ -14,9 +19,7 @@ from .design import _external_device_or_network, check_input_basis, validate_pre
 
 
 def assets(document):
-    return (document["simulation_flowgraph"]["assets"]
-            if document.get("schema_version") == "dsp-experiment/v3"
-            else document["simulation_plan"]["assets"])
+    return document["simulation_flowgraph"]["assets"]
 
 
 def validate(workflow, document):
@@ -38,10 +41,20 @@ def validate(workflow, document):
     fixtures = {f["asset_id"] for f in plan["fixtures"]}
     inputs = {a["id"] for a in graph["assets"] if a["direction"] == "input"}
     outputs = {a["id"] for a in graph["assets"] if a["direction"] == "output"}
-    if not inputs or not outputs or fixtures != inputs or len(fixtures) != len(plan["fixtures"]):
-        raise ValueError("every experiment input needs one generated fixture and an output capture")
+    if (
+        not inputs
+        or not outputs
+        or fixtures != inputs
+        or len(fixtures) != len(plan["fixtures"])
+    ):
+        raise ValueError(
+            "every experiment input needs one generated fixture and an output capture"
+        )
     for asset in graph["assets"]:
-        if asset["direction"] == "input" and asset["path"] != "fixture://" + asset["id"]:
+        if (
+            asset["direction"] == "input"
+            and asset["path"] != "fixture://" + asset["id"]
+        ):
             raise ValueError("experiment input must use fixture://asset_id")
     transient = {**document, "simulation_plan": {**plan, "assets": graph["assets"]}}
     validate_predictions(transient)
@@ -53,37 +66,65 @@ def validate(workflow, document):
 
 
 def experiment_id(workflow, document, clearance, binding, epoch):
-    return content_id("dsp-experiment", {
-        "content_id": workflow._experiment_id(document, clearance["artifact"]["clearance_id"]),
-        "task_binding": binding, "experiment_epoch": epoch,
-    })
+    return content_id(
+        "dsp-experiment",
+        {
+            "content_id": workflow._experiment_id(
+                document, clearance["artifact"]["clearance_id"]
+            ),
+            "task_binding": binding,
+            "experiment_epoch": epoch,
+        },
+    )
 
 
 def submit(workflow, document, *, expected_epoch, expected_experiment_id):
     require_task_epoch(workflow.state_dir, expected_epoch)
     pointer = workflow.state_dir / "dsp-experiment.json"
     current = read_object(pointer) if pointer.exists() else None
-    if (current or {}).get("artifact", {}).get("experiment_id") != expected_experiment_id:
+    if (current or {}).get("artifact", {}).get(
+        "experiment_id"
+    ) != expected_experiment_id:
         raise ValueError("stale expected_experiment_id; reload the current experiment")
     graph, clearance = validate(workflow, document)
     binding = task_binding(workflow.state_dir)
-    if (current and current["document"] == document and
-            current["artifact"]["original_clearance_id"] == clearance["artifact"]["clearance_id"]):
+    if (
+        current
+        and current["document"] == document
+        and current["artifact"]["original_clearance_id"]
+        == clearance["artifact"]["clearance_id"]
+    ):
         experiment(workflow, current)
-        return {"task_id": workflow.task_id, "experiment_id": current["artifact"]["experiment_id"],
-                "flowgraph_ir_id": document["flowgraph_ir_id"], "status": "awaiting_independent_review"}
+        return {
+            "task_id": workflow.task_id,
+            "experiment_id": current["artifact"]["experiment_id"],
+            "flowgraph_ir_id": document["flowgraph_ir_id"],
+            "status": "awaiting_independent_review",
+        }
     generation = workflow.state_dir / "experiment-epoch.json"
     epoch = (read_object(generation)["epoch"] if generation.exists() else 0) + 1
     identity = experiment_id(workflow, document, clearance, binding, epoch)
     workflow._attach_fixtures(document, graph, identity, create=True)
     workflow._attach_output_paths(document, graph)
     graph["artifact"] = {"ir_id": identity}
-    workflow._assets({"document": document, "simulation_flowgraph": graph,
-                      "artifact": {"experiment_id": identity}})
-    artifact = {"document": copy.deepcopy(document), "artifact": {
-        "experiment_id": identity, "original_clearance_id": clearance["artifact"]["clearance_id"],
-        "task_binding": binding, "experiment_epoch": epoch,
-        "fixture_generator": workflow.FIXTURE_GENERATOR, "recorded_at": utc_now()}}
+    workflow._assets(
+        {
+            "document": document,
+            "simulation_flowgraph": graph,
+            "artifact": {"experiment_id": identity},
+        }
+    )
+    artifact = {
+        "document": copy.deepcopy(document),
+        "artifact": {
+            "experiment_id": identity,
+            "original_clearance_id": clearance["artifact"]["clearance_id"],
+            "task_binding": binding,
+            "experiment_epoch": epoch,
+            "fixture_generator": workflow.FIXTURE_GENERATOR,
+            "recorded_at": utc_now(),
+        },
+    }
     invalidate_after(workflow.state_dir, "experiment")
     write_pointer(generation, {"epoch": epoch})
     write_pointer(pointer, artifact)
@@ -91,41 +132,75 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
         for old in (workflow.state_dir / "dsp-experiments").iterdir():
             if old.name != identity and old.is_dir():
                 shutil.rmtree(old)
-    return {"task_id": workflow.task_id, "experiment_id": identity,
-            "flowgraph_ir_id": document["flowgraph_ir_id"], "status": "awaiting_independent_review"}
+    return {
+        "task_id": workflow.task_id,
+        "experiment_id": identity,
+        "flowgraph_ir_id": document["flowgraph_ir_id"],
+        "status": "awaiting_independent_review",
+    }
 
 
-def experiment(workflow, artifact):
+def experiment(workflow, artifact, *, verify_assets=True):
     graph, clearance = validate(workflow, artifact["document"])
     binding = task_binding(workflow.state_dir)
     epoch = read_object(workflow.state_dir / "experiment-epoch.json")["epoch"]
-    if artifact["artifact"].get("task_binding") != binding or artifact["artifact"].get("experiment_epoch") != epoch:
+    if (
+        artifact["artifact"].get("task_binding") != binding
+        or artifact["artifact"].get("experiment_epoch") != epoch
+    ):
         raise ValueError("experiment session/task/epoch binding is stale")
     identity = experiment_id(workflow, artifact["document"], clearance, binding, epoch)
     if artifact["artifact"]["experiment_id"] != identity:
         raise ValueError("experiment content changed after recording")
     if workflow.expected_experiment_id and workflow.expected_experiment_id != identity:
         raise ValueError("expected experiment differs from current experiment")
-    if artifact["artifact"]["original_clearance_id"] != clearance["artifact"]["clearance_id"]:
+    if (
+        artifact["artifact"]["original_clearance_id"]
+        != clearance["artifact"]["clearance_id"]
+    ):
         raise ValueError("experiment refers to stale original approval")
-    workflow._attach_fixtures(artifact["document"], graph, identity, create=False)
+    if verify_assets:
+        workflow._attach_fixtures(artifact["document"], graph, identity, create=False)
+    else:
+        # Display identities without synthesis or capture byte validation.
+        # All execution and review paths still verify the actual assets.
+        fixtures = {
+            f["asset_id"]: f
+            for f in artifact["document"]["simulation_plan"]["fixtures"]
+        }
+        for asset in graph["assets"]:
+            if asset["id"] in fixtures:
+                asset["path"] = relative_path(
+                    workflow.fixture_path(
+                        identity, asset["id"], fixtures[asset["id"]]["sample_format"]
+                    )
+                )
     workflow._attach_output_paths(artifact["document"], graph)
     graph["artifact"] = {"ir_id": identity}
     return {**artifact, "simulation_flowgraph": graph}
 
 
-def context(workflow):
-    base = workflow.core_context()
-    for key in ("core", "core_review", "core_review_required"):
-        base.pop(key, None)
+def context(workflow, *, verify_assets=True):
+    base = workflow.design_context()
     path = workflow.state_dir / "dsp-experiment.json"
     if not path.exists():
         return {**base, "experiment": None, "review": None, "review_required": None}
-    value = workflow.experiment()
+    value = (
+        workflow.experiment()
+        if verify_assets
+        else experiment(workflow, read_object(path), verify_assets=False)
+    )
     review = workflow._read_review(value, optional=True)
     graph = value["simulation_flowgraph"]
     index = read_object(workflow.block_index)
-    needed = {n["block_id"] for n in graph["nodes"]} | {n["block_id"] for n in base["original_ir"]["nodes"]}
+    needed = {n["block_id"] for n in graph["nodes"]} | {
+        n["block_id"] for n in base["original_ir"]["nodes"]
+    }
     base["block_descriptions"] = [b for b in index["blocks"] if b["id"] in needed]
-    return {**base, "experiment": value, "review": review, "review_required": review is None,
-            "simulation_ports": FlowgraphReferenceValidator().resolve_ports(graph, index)}
+    return {
+        **base,
+        "experiment": value,
+        "review": review,
+        "review_required": review is None,
+        "simulation_ports": FlowgraphReferenceValidator().resolve_ports(graph, index),
+    }

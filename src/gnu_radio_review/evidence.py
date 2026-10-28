@@ -201,7 +201,6 @@ def bundle(scope: str, context: dict, spec: dict, stage: str | None = None) -> d
         or {
             "task": "planning",
             "original": "original_review",
-            "core": "core_review",
             "experiment": "experiment_review",
         }[scope]
     )
@@ -211,8 +210,6 @@ def bundle(scope: str, context: dict, spec: dict, stage: str | None = None) -> d
             for key, value in context.items()
             if key
             not in {
-                "core_review",
-                "core_review_required",
                 "review",
                 "review_required",
                 "task_spec",
@@ -227,82 +224,17 @@ def bundle(scope: str, context: dict, spec: dict, stage: str | None = None) -> d
     _complete_sources(content)
     if "environment" in content:
         content["environment"].pop("captured_at", None)
-    prerequisites = {}
-    # An approved upstream decision is a provenance-bound reference, not another
-    # copy of its full review. Own decisions never change their evidence version.
-    for key in ("original_approval", "core_review"):
-        if context.get(key) and (key != "core_review" or scope == "experiment"):
-            prerequisites[key] = artifact_ref(context[key])
-            if key == "original_approval":
-                prerequisites[key]["conclusion"] = (
-                    "Original review plausible; current clearance"
-                )
-    if prerequisites:
-        content["prerequisites"] = prerequisites
-    if scope in {"core", "experiment"}:
+    if context.get("original_approval"):
+        content["prerequisites"] = {"original_approval": {
+            **artifact_ref(context["original_approval"]),
+            "conclusion": "Original review plausible; current clearance"}}
+    if scope == "experiment":
         content.pop("original_approval", None)
-        core = content.get("core")
         experiment = content.get("experiment")
-        if scope == "core":
-            content.pop("fixture_contract", None)
-            content.pop("measurement_contract", None)
-        else:
-            complete_original = stage == "experiment_design" or (
-                stage == "experiment_review" and (not experiment or
-                    experiment["document"].get("schema_version") in {"dsp-experiment/v2", "dsp-experiment/v3"})
-            )
-            original = content.pop("original_ir", None) if not complete_original else None
-            if original:
-                selected = set(core["document"]["core_node_ids"]) if core else set()
-                # The approved projection supplies core nodes; retain original
-                # boundary endpoints for adapter and source-assumption checks.
-                endpoints = {
-                    edge[k]["node"]
-                    for edge in original["connections"]
-                    if (edge["from"]["node"] in selected)
-                    != (edge["to"]["node"] in selected)
-                    for k in ("from", "to")
-                }
-                content["original_comparison"] = {
-                    **artifact_ref(original),
-                    "intent": original.get("intent"),
-                    "boundary_nodes": [
-                        n for n in original["nodes"] if n["id"] in endpoints - selected
-                    ],
-                }
-            if experiment:
-                # The core and simulation graph are first-class siblings, each
-                # included once; experiment.document retains the ENTIRE method.
-                content["experiment"] = {
-                    k: v
-                    for k, v in experiment.items()
-                    if k not in {"core", "simulation_flowgraph"}
-                }
-                if experiment["document"].get("schema_version") == "dsp-experiment/v3":
-                    content["experiment"]["document"].pop("simulation_flowgraph", None)
-                content["simulation_graph"] = experiment["simulation_flowgraph"]
-        blocks = content.get("block_descriptions", [])
-        if core and stage != "core_selection":
-            needed = {n["block_id"] for n in core["core"]["nodes"]}
-            if scope == "core":
-                boundary_ids = {
-                    edge[end]["node"]
-                    for kind in ("boundary_inputs", "boundary_outputs")
-                    for edge in core["core"][kind]
-                    for end in ("from", "to")
-                }
-                needed.update(
-                    node["block_id"]
-                    for node in content["original_ir"]["nodes"]
-                    if node["id"] in boundary_ids
-                )
-            if experiment:
-                needed.update(
-                    n["block_id"] for n in experiment["simulation_flowgraph"]["nodes"]
-                )
-            content["block_descriptions"] = list(
-                {b["id"]: b for b in blocks if b["id"] in needed}.values()
-            )
+        if experiment:
+            content["experiment"] = {k: v for k, v in experiment.items() if k != "simulation_flowgraph"}
+            content["experiment"]["document"].pop("simulation_flowgraph", None)
+            content["simulation_graph"] = experiment["simulation_flowgraph"]
     from .stages import STAGES, assignment
 
     definition = (
@@ -383,7 +315,7 @@ class EvidenceReader:
         produced = STAGES[self.stage][3] if self.stage in STAGES else None
         self.unavailable = _missing_sources(self.content) + [
             key
-            for key in ("core", "experiment")
+            for key in ("experiment",)
             if key != produced and key in self.content and self.content[key] is None
         ]
         self.objects = {}
@@ -634,7 +566,7 @@ class EvidenceReader:
             )
         absent = [
             key
-            for key in ("core", "experiment")
+            for key in ("experiment",)
             if key in self.content and self.content[key] is None
         ]
         if absent:

@@ -29,7 +29,7 @@ it("reports model length exhaustion instead of an empty successful handoff", () 
 it("reuses Analyst context only within role/task and isolates independent Reviewer evidence", () => {
   const assignment = {
     artifact_task_id: "task-a",
-    stage: "core_review",
+    stage: "original_review",
     context_id: "a",
     artifact_refs: {},
     goal: "Review",

@@ -22,7 +22,6 @@ export function ArtifactViewer({
   const expected: Record<string, string> = {
     TaskSpec: "task-spec.json",
     IR: "flowgraph-ir.json",
-    "DSP Core": "dsp-core.json",
     Experiment: "dsp-experiment.json",
   };
   const available =
@@ -131,10 +130,10 @@ export function Simulation({ state }: { state: State }) {
   const plan = experiment?.document?.simulation_plan;
   return (
     <div className="simulation-page">
-      <h2>DSP core simulation</h2>
+      <h2>Experiment simulation</h2>
       <p className="notice">
-        Simulation validates only the approved DSP core under the frozen test
-        condition.
+        Simulation validates the approved complete experiment under the frozen
+        test condition.
       </p>
       <p className="muted">
         Hardware, SDR drivers, RF behavior, real-time timing and QT windows
@@ -196,15 +195,11 @@ export function Simulation({ state }: { state: State }) {
           <pre>{JSON.stringify(experiment?.artifact ?? {}, null, 2)}</pre>
         </section>
         <section>
-          <h4>Core and experiment approval</h4>
+          <h4>Experiment approval</h4>
           <pre>
             {JSON.stringify(
               {
-                core_id: state.stages.dsp_core?.artifact_id,
                 experiment_review: state.stages.experiment_review,
-                ...(state.stages.core_review?.artifact_id
-                  ? { additional_core_review: state.stages.core_review }
-                  : {}),
               },
               null,
               2,

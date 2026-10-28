@@ -26,8 +26,6 @@ export function failureAttempt(
     "active-ir.json",
     "dsp-review.json",
     "reviewer-clearance.json",
-    "dsp-core.json",
-    "dsp-core-review.json",
     "dsp-experiment.json",
     "dsp-experiment-review.json",
     "dsp-analysis.json",

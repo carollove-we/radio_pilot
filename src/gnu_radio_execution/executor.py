@@ -1,11 +1,11 @@
 """Execute the exact delivered original graph after all DSP gates have passed."""
 
 from gnu_radio_artifacts.attempts import execution_exclusive
+from gnu_radio_artifacts.process import launch, finish
 
 import codecs
 import os
 import re
-import signal
 import subprocess
 import sys
 import threading
@@ -25,7 +25,7 @@ from gnu_radio_flowgraph_ir.current import (
 )
 from gnu_radio_flowgraph_ir.paths import absolute_path, project_root, relative_path
 from gnu_radio_review.stages import release_ready
-from gnu_radio_simulation.observations import measure as _measure
+from gnu_radio_dsp_experiment.observations import measure as _measure
 from gnu_radio_validation import file_digest as _sha256
 from gnu_radio_validation import validated
 
@@ -57,9 +57,7 @@ def host_process(command, cwd, timeout, stop, callback=None):
         (cwd / "stderr.log").open("w+b") as err,
     ):
         try:
-            process = subprocess.Popen(
-                command, cwd=cwd, env=env, stdout=out, stderr=err, start_new_session=True
-            )
+            process = launch(command, cwd=cwd, env=env, stdout=out, stderr=err)
         except (OSError, subprocess.SubprocessError) as error:
             err.write(f"{type(error).__name__}: {error}".encode())
             return {"exit_code": None, "timed_out": False, "stopped": False,
@@ -87,18 +85,11 @@ def host_process(command, cwd, timeout, stop, callback=None):
                     timeout is not None and time.monotonic() - started >= timeout
                 ):
                     reason = "stopped" if stop.is_set() else "timed_out"
-                    os.killpg(process.pid, signal.SIGTERM)
-                    try:
-                        process.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(process.pid, signal.SIGKILL)
-                        process.wait()
+                    finish(process)
                     break
                 stop.wait(0.1)
         finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+            finish(process)
             publish(final=True)
         out.flush()
         err.flush()

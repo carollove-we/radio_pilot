@@ -6,51 +6,20 @@ from pathlib import Path
 
 from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
-from gnu_radio_review import DspReviewRecorder, ReviewContextBuilder, ReviewerClearanceRecorder
 from gnu_radio_review.designs import DesignStore
 from gnu_radio_flowgraph_ir.current import advance_active_ir, task_binding
-from gnu_radio_review.evidence import EvidenceReader
 from gnu_radio_review.planner_stage import stage_context
 from gnu_radio_review.task_spec import TaskSpecStore
 
 from .test_simulation import _fixture, _installed_grc
-from .test_review import review_document
-from .review_evidence import read_all, evidence_args
+from .review_evidence import evidence_args
 
 
 def complete_fixture(root):
-    legacy, _ = _fixture(root, output_path=str(root / "final.wav"))
-    store = TaskSpecStore()
-    source = store.load(legacy.state_dir)["messages"][0]
-    designs = DesignStore(legacy.state_dir)
-    design = designs.create("IQ magnitude", [{
-        "id": "goal", "text": "Finite offline complex-IQ magnitude conversion to WAV.",
-        "sources": [{"source_kind": "user_message", "source_ref": source["message_id"]}],
-    }], designs.catalog()["active_design_id"], summary="Convert the finite IQ input to a magnitude WAV capture.")
-    state = legacy.state_dir.parent / design["design_id"]
-    spec = store.load(state)
-    original = json.loads((legacy.state_dir / "flowgraph-ir.json").read_text())
-    write_pointer(state / "flowgraph-ir.json", original)
-    active = advance_active_ir(state, original["artifact"]["ir_id"], changed=True, previous=None)
-    index = json.loads(legacy.block_index.read_text())
-    environment = json.loads(legacy.environment.read_text())
-    context = ReviewContextBuilder().build(original, index, environment, spec, active)
-    draft = review_document(original["artifact"]["ir_id"])
-    draft["verdict"] = "plausible"
-    for key in ("task_spec_id", "active_ir_epoch", "review_state_id"):
-        draft[key] = context[key]
-    review = DspReviewRecorder().record(draft, original, index, environment, spec, active)
-    clearance = ReviewerClearanceRecorder().record(original, review, index, environment, spec, active)
-    for name, value in {
-        "flowgraph-ir.json": original, "active-ir.json": active, "dsp-review.json": review,
-        "reviewer-clearance.json": clearance,
-        f"flowgraphs/{original['artifact']['ir_id']}.json": original,
-        f"reviews/{review['artifact']['review_id']}.json": review,
-    }.items():
-        write_pointer(state / name, value)
-    reader = EvidenceReader(state, "original", context, spec)
-    receipt, _ = read_all(reader)
-    reader.bind(review["artifact"]["review_id"], reader.approve(receipt["reviewer_session"], receipt["evidence_receipt"]))
+    fixture, _ = _fixture(root, output_path=str(root / "final.wav"))
+    state = fixture.state_dir
+    spec = TaskSpecStore().load(state)
+    original = json.loads((state / "flowgraph-ir.json").read_text())
     graph = {k: copy.deepcopy(v) for k, v in original.items() if k != "artifact"}
     for asset in graph["assets"]:
         asset["path"] = "fixture://" + asset["id"] if asset["direction"] == "input" else "captures/result.wav"
@@ -59,7 +28,7 @@ def complete_fixture(root):
         "simulation_flowgraph": graph,
         "simulation_plan": {
             "input_basis": {"task_spec_id": spec["task_spec_id"], "claims": [
-                {"statement": source["text"], "source_kind": "requirement", "source_ref": "goal"}], "assumptions": []},
+                {"statement": spec["summary"], "source_kind": "requirement", "source_ref": "goal"}], "assumptions": []},
             "fixtures": [{"asset_id": "iq_input", "waveform": "complex_exponential", "sample_format": "cf32_le",
                 "sample_rate_hz": 48000, "sample_count": 128, "frequency_hz": 1000,
                 "amplitude": 0.25, "offset_real": 0, "offset_imag": 0, "phase_rad": 0}],
@@ -75,7 +44,7 @@ def complete_fixture(root):
             ],
         },
     }
-    return DspExperimentWorkflow(state, state.name, legacy.block_index, legacy.environment), document
+    return DspExperimentWorkflow(state, state.name, fixture.block_index, fixture.environment), document
 
 
 @unittest.skipUnless(_installed_grc(), "requires installed GNU Radio")
@@ -84,8 +53,7 @@ class CompleteExperimentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             workflow, document = complete_fixture(Path(tmp))
             receipt = workflow.submit(document, expected_epoch=2)
-            with self.assertRaisesRegex(ValueError, "legacy-only"):
-                workflow.core_submit({})
+            self.assertFalse(hasattr(workflow, "core_submit"))
             stored = json.loads((workflow.state_dir / "dsp-experiment.json").read_text())
             self.assertEqual({"document", "artifact"}, set(stored))
             self.assertFalse((workflow.state_dir / "dsp-core.json").exists())

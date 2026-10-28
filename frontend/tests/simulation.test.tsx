@@ -12,7 +12,7 @@ it("shows unavailable measurements as failed while retaining the frozen range", 
           context: null,
           stages: {
             simulation: { status: "failed" },
-            core_review: { status: "approved" },
+            experiment_review: { status: "approved" },
           },
           simulation: {
             outcome: "prediction_mismatch",
@@ -40,7 +40,7 @@ it("shows unavailable measurements as failed while retaining the frozen range", 
     screen.getByRole("table", { name: "Prediction comparisons" }).textContent,
   ).toContain("Unavailable");
   expect(screen.getByText("990 … 1010")).toBeTruthy();
-  expect(screen.getByText(/Simulation validates only/)).toBeTruthy();
+  expect(screen.getByText(/Simulation validates the approved complete experiment/)).toBeTruthy();
 });
 it("shows Analyst-defined arrays and booleans with expected and actual values", () => {
   render(
@@ -50,7 +50,7 @@ it("shows Analyst-defined arrays and booleans with expected and actual values", 
           context: null,
           stages: {
             simulation: { status: "passed" },
-            core_review: { status: "approved" },
+            experiment_review: { status: "approved" },
           },
           simulation: {
             outcome: "passed",

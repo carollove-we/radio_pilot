@@ -21,20 +21,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from tests.test_flowgraph_ir import flowgraph_document
 from tests.test_review import review_document
-from tests.test_dsp_experiment import _document
+from tests.test_complete_experiment import complete_fixture
 with tempfile.TemporaryDirectory() as d:
-    state = Path(d)
-    (state/'flowgraph-ir.json').write_text(json.dumps({'artifact': {'ir_id':'flowgraph-ir-'+'a'*16}}))
-    context = {'task_spec': {'task_spec_id': 'task-spec-'+'b'*16, 'messages': [{'message_id':'msg_original'}]},
-               'core': {'artifact': {'core_id':'dsp-core-'+'c'*16}},
-               'core_review': {'core_review_id':'dsp-core-review-'+'d'*16}}
-    experiment = _document(SimpleNamespace(state_dir=state,core_context=lambda:context))
-    plan = experiment['simulation_plan']
-    for claim in plan['input_basis']['claims']:
-        if claim['source_kind'] != 'original_ir': claim.update(source_kind='requirement',source_ref='goal')
-    graph = flowgraph_document()
-    graph.update(assets=plan['assets'], variables=plan['variables'], nodes=plan['adapter_nodes'] + [graph['nodes'][1]], connections=plan['adapter_connections'])
-    experiment = {'schema_version':'dsp-experiment/v3','flowgraph_ir_id':experiment['flowgraph_ir_id'], 'simulation_flowgraph': graph, 'simulation_plan': {k:v for k,v in plan.items() if k in {'input_basis','fixtures','measurement_program','predictions'}}}
+    workflow, experiment = complete_fixture(Path(d))
     print(json.dumps({'ir':flowgraph_document(), 'review':review_document('flowgraph-ir-'+'a'*16),
                       'experiment': experiment}))
 `,
@@ -146,25 +135,25 @@ it("matches Python JSON Schema validation on full objects and rejects errors bef
     (d: any) => (d.simulation_flowgraph.assets[1].path = "/etc/result.f32"),
     (d: any) => (d.simulation_plan.measurement_program.timeout_seconds = 180),
     (d: any) => delete d.simulation_plan.measurement_program,
-    (d: any) => (d.simulation_plan.predictions[0].expected = 1),
+    (d: any) => (d.simulation_plan.predictions[0].unknown_field = 1),
   ]) {
     const d = structuredClone(fixtures.experiment);
     mutate(d);
     add("gnu-radio-dsp-experiment_submit", d, false);
   }
-  const coreReview = {
-    schema_version: "dsp-core-review/v1",
+  const experimentReview = {
+    schema_version: "dsp-experiment-review/v1",
     flowgraph_ir_id: "flowgraph-ir-" + "a".repeat(16),
-    core_id: "dsp-core-" + "b".repeat(16),
+    experiment_id: "dsp-experiment-" + "b".repeat(16),
     verdict: "approved",
     summary: "approved",
     findings: [] as any[],
   };
-  add("gnu-radio-dsp-experiment_core_review", coreReview, true);
+  add("gnu-radio-dsp-experiment_review", experimentReview, true);
   add(
-    "gnu-radio-dsp-experiment_core_review",
+    "gnu-radio-dsp-experiment_review",
     {
-      ...coreReview,
+      ...experimentReview,
       findings: [{ code: "NOTE", evidence: "core", reason: "resolved" }],
     },
     false,

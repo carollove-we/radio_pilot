@@ -44,7 +44,7 @@ class DesignWebTests(unittest.TestCase):
                 self.assertEqual([], response.json()["artifact_diagnostics"])
                 self.assertNotIn("invalidated", {s["status"] for s in response.json()["stages"].values()})
                 self.assertEqual(3, len(response.json()["context"]["experiment"]["simulation_flowgraph"]["nodes"]))
-                self.assertEqual(3, len(response.json()["designs"]["designs"]))
+                self.assertEqual(2, len(response.json()["designs"]["designs"]))
                 selected = client.post(f"/api/tasks/{second['design_id']}/designs/select", json={
                     "design_id": workflow.task_id, "expected_active_design_id": second["design_id"],
                 })

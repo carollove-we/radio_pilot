@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+
 import asyncio
 import copy
 import json
@@ -22,7 +23,7 @@ from gnu_radio_flowgraph_ir.current import (
     write_pointer,
 )
 from gnu_radio_review.task_spec import TaskSpecStore
-from gnu_radio_simulation import SimulationRunner
+from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 from gnu_radio_web.app import create_app
 from gnu_radio_web.errors import WebError
 from gnu_radio_web.events import Events
@@ -191,13 +192,13 @@ class WebApiTests(unittest.TestCase):
         bridge.sync_title(self.task, {"title": "Do not replace explicit titles"})
         self.assertEqual("Web task", repo.get(self.task)["title"])
 
-    def test_two_review_progress_and_optional_history(self):
+    def test_two_review_progress_has_no_core_stage(self):
         bridge = self.app.state.tasks.bridge
         bridge.statuses[self.task] = "running"
         bridge.active_stages = {self.task: {"delegation": "experiment_review"}}
         state = self.client.get(self.url).json()
         self.assertEqual("running", state["stages"]["experiment_review"]["status"])
-        self.assertEqual("optional", state["stages"]["core_review"]["status"])
+        self.assertNotIn("core_review", state["stages"])
 
     def test_only_changed_metadata_and_accepted_messages_advance_timestamp(self):
         repository = self.app.state.tasks.repository
@@ -655,7 +656,7 @@ class WebApiTests(unittest.TestCase):
 
     def test_live_output_preserves_final_logs_and_split_utf8(self):
         events = []
-        result = SimulationRunner.command(
+        result = ExperimentRunner.command(
             [
                 sys.executable,
                 "-c",
@@ -663,8 +664,7 @@ class WebApiTests(unittest.TestCase):
             ],
             self.root,
             5,
-            host_direct=True,
-            output_callback=lambda channel, text: events.append((channel, text)),
+                        output_callback=lambda channel, text: events.append((channel, text)),
         )
         self.assertEqual(0, result["exit_code"])
         self.assertEqual("你\n", result["stdout"])

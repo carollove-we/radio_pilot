@@ -91,14 +91,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         )
         feedback = values["original_review"]
     elif "clearance" in values:
-        if not (state_dir / "design.json").exists() and ("core" not in values or verdict("core_review") == "revise_analyst"):
-            phase = "experiment_design"
-            agent = STAGES[phase][0]
-            feedback = values.get("core_review")
-        elif verdict("core_review") in {"blocked", "revise_planner"}:
-            phase, agent = verdict("core_review"), None
-            feedback = values["core_review"]
-        elif (
+        if (
             "experiment" not in values
             or verdict("experiment_review") == "revise_analyst"
         ):
@@ -137,13 +130,6 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
                 "gnu-radio-dsp-review_submit",
             ),
             (
-                "core",
-                "core_review",
-                "core_review_id",
-                "approved",
-                "gnu-radio-dsp-experiment_core_review",
-            ),
-            (
                 "experiment",
                 "experiment_review",
                 "review_id",
@@ -172,8 +158,6 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         references["task_spec_id"] = json.loads(spec_path.read_text())["task_spec_id"]
     for pointer, field in (
         ("original_review", "review_id"),
-        ("core", "core_id"),
-        ("core_review", "core_review_id"),
         ("experiment", "experiment_id"),
         ("experiment_review", "review_id"),
         ("analysis", "analysis_id"),
@@ -219,7 +203,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         "handoff": handoff,
         "feedback": feedback.get("document", feedback) if feedback else None,
         "recommended_next_step": phase,
-        "approval_status": {key: verdict(key) for key in ("original_review", "core_review", "experiment_review")},
+        "approval_status": {key: verdict(key) for key in ("original_review", "experiment_review")},
         "blocked_reason": feedback.get("document", feedback) if phase == "blocked" and feedback else None,
         "instruction": f"Recommended stage={phase}; suggested role={agent or 'Planner'}; refs={json.dumps(references, separators=(',', ':'))}. Reuse the current IR; do not regenerate without a proven fault or changed request. Missing downstream artifacts are expected. Persisted results govern routing; execution approval is unchanged.",
     }
@@ -229,7 +213,7 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
     review = tool.startswith("gnu-radio-dsp-review_")
     experiment = tool.startswith("gnu-radio-dsp-experiment_")
     runtime = tool.startswith(
-        ("gnu-radio-compile_", "gnu-radio-simulation_", "gnu-radio-grc_")
+        ("gnu-radio-compile_", "gnu-radio-grc_")
     )
     delegate = False  # Delegation is advice; submitted artifacts retain their own gates.
     if not (review or experiment or runtime or delegate):
@@ -258,10 +242,9 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
     if not experiment:
         return
     action = tool.removeprefix("gnu-radio-dsp-experiment_")
-    if action == "core_review":
-        require(POINTERS["core"], "record the DSP core selection first")
-    if action == "submit" and not (state_dir / "design.json").exists():
-        require(POINTERS["core"], "record the DSP core selection first")
+    if action not in {"submit", "context", "status", "review", "generate", "execute", "compile", "compile_get",
+                       "run", "run_get", "finalize", "report", "analysis_get"}:
+        raise ValueError("Unknown or removed experiment tool")
     if action in {
         "review",
         "generate",
@@ -355,8 +338,6 @@ def persisted_result(
                     environment,
                 )
                 value = {
-                    "core_selection": workflow.core,
-                    "core_review": workflow.core_review_artifact,
                     "experiment_design": workflow.experiment,
                     "experiment_review": workflow.experiment_review_artifact,
                     "experiment_execution": workflow.analysis_get,
@@ -367,7 +348,7 @@ def persisted_result(
             verdict = document.get("verdict")
             if role == "dsp-reviewer" and verdict in {"plausible", "approved"}:
                 reader = load_reader(state_dir, scope, index, environment)
-                review_id = refs.get("core_review_id", refs.get("review_id"))
+                review_id = refs.get("review_id")
                 proof = read_json(
                     state_dir / "review-evidence" / "approvals" / f"{review_id}.json"
                 )
@@ -378,9 +359,7 @@ def persisted_result(
                         "Review lacks this independent session's complete evidence receipt"
                     )
             route = document.get("route", verdict)
-            if stage == "core_selection":
-                route = "ready_for_experiment_design"
-            elif stage == "experiment_design":
+            if stage == "experiment_design":
                 route = "awaiting_experiment_review"
             result.update(status="recorded", artifact_refs=refs, route=route)
             if stage == "experiment_execution" and route == "release":

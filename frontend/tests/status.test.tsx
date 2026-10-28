@@ -48,7 +48,7 @@ describe("trust status presentation", () => {
     );
     expect(screen.queryByText("passed")).toBeNull();
   });
-  it("shows exactly two default reviews and preserves optional historical core review", () => {
+  it("shows the two current reviews without historical core stages", () => {
     render(
       <Workflow
         state={{
@@ -75,21 +75,5 @@ describe("trust status presentation", () => {
     expect(screen.getByText("Experiment")).toBeTruthy();
     expect(screen.queryByText("Additional core review")).toBeNull();
     expect(screen.getByText("Experiment design")).toBeTruthy();
-    cleanup();
-    render(
-      <Workflow
-        state={{
-          ...state,
-          stages: {
-            core_review: {
-              status: "approved",
-              artifact_id: "legacy-core-review",
-            },
-          },
-        }}
-      />,
-    );
-    expect(screen.getByText("Additional core review")).toBeTruthy();
-    expect(screen.getByText("legacy-core-review")).toBeTruthy();
   });
 });

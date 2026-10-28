@@ -1,3 +1,5 @@
+
+from .current_workflow import submit_current
 import json
 import os
 import subprocess
@@ -14,14 +16,14 @@ from gnu_radio_dsp_experiment.fixture_cache import FixtureCache
 from gnu_radio_dsp_experiment.workflow import _FIXTURE_IMPLEMENTATION, _fixture_bytes
 from gnu_radio_execution import FinalFlowgraphExecutor
 from gnu_radio_flowgraph_ir.current import write_pointer
-from gnu_radio_simulation import SimulationRunner
+from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 from gnu_radio_validation import read_json, validation_scope, verified
 from gnu_radio_web.artifacts import Artifacts
 from gnu_radio_web.graph import GraphService
 from gnu_radio_web.tasks import Tasks
 
 from .test_dsp_experiment import (
-    _approve_core,
+    _ready_original,
     _compiled_command,
     _document,
     _review,
@@ -96,14 +98,14 @@ class ValidationIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             runner, _ = _fixture(Path(directory))
             workflow = DspExperimentWorkflow(runner.state_dir, runner.task_id, runner.block_index, runner.environment)
-            _approve_core(workflow)
+            _ready_original(workflow)
             document = _document(workflow)
-            submitted = workflow.submit(document)
+            submitted = submit_current(workflow, document)
             review = _review_after_read(workflow, _review(document, submitted["experiment_id"]))
             workflow.generate()
             with patch.object(GrcCompiler, "command", side_effect=_compiled_command):
                 compiled = workflow.compile()
-                with patch.object(SimulationRunner, "command", side_effect=_runtime_command):
+                with patch.object(ExperimentRunner, "command", side_effect=_runtime_command):
                     simulation = workflow.run()
                 delivery = workflow.finalize()
             workflow.report({"schema_version": "dsp-analysis/v1", "flowgraph_ir_id": document["flowgraph_ir_id"],
@@ -131,7 +133,7 @@ class ValidationIntegrationTests(unittest.TestCase):
                     self.assertEqual("completed", state["status"], state["integrity_error"])
                     self.assertEqual("passed", state["stages"]["delivery"]["status"])
             executor = FinalFlowgraphExecutor(workflow.state_dir, workflow.task_id, workflow.block_index, workflow.environment,
-                                             expected_ir_id=document["flowgraph_ir_id"], expected_experiment_id=submitted["experiment_id"],
+                                             expected_epoch=2, expected_ir_id=document["flowgraph_ir_id"], expected_experiment_id=submitted["experiment_id"],
                                              expected_review_id=review["review_id"])
             with patch.object(executor.workflow, "_attach_fixtures", wraps=executor.workflow._attach_fixtures) as attach:
                 executor.prepare_delivery()
@@ -145,9 +147,9 @@ class ValidationIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             runner, _ = _fixture(Path(directory))
             workflow = DspExperimentWorkflow(runner.state_dir, runner.task_id, runner.block_index, runner.environment)
-            _approve_core(workflow)
+            _ready_original(workflow)
             document = _document(workflow)
-            submitted = workflow.submit(document)
+            submitted = submit_current(workflow, document)
             _review_after_read(workflow, _review(document, submitted["experiment_id"]))
             with validation_scope(), patch.object(workflow, "_attach_fixtures", wraps=workflow._attach_fixtures) as check:
                 workflow.context()

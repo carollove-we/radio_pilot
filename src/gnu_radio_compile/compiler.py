@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 from gnu_radio_artifacts.attempts import attempt_workspace, process_result
+from gnu_radio_artifacts.process import launch, finish
 
 import hashlib
 import json
 import os
-import resource
 import shutil
-import signal
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -120,35 +119,17 @@ class GrcCompiler:
         environment = {"PATH": "/usr/bin:/bin", "HOME": str(temporary), "TMPDIR": str(temporary),
                        "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
 
-        def limits() -> None:
-            resource.setrlimit(resource.RLIMIT_FSIZE,
-                               (GrcCompiler.MAX_ARTIFACT_BYTES, GrcCompiler.MAX_ARTIFACT_BYTES))
-            resource.setrlimit(resource.RLIMIT_CPU, (timeout + 2, timeout + 2))
-            resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
-
-        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-            process = subprocess.Popen(
-                command, cwd=cwd, env=environment, preexec_fn=limits,
-                stdout=stdout, stderr=stderr, start_new_session=True,
-            )
+        with (cwd / "process-stdout.log").open("w+b") as stdout, (cwd / "process-stderr.log").open("w+b") as stderr:
+            process = launch(command, cwd=cwd, env=environment, stdout=stdout, stderr=stderr,
+                limits={"file_bytes": GrcCompiler.MAX_ARTIFACT_BYTES, "cpu_seconds": timeout + 2,
+                        "address_space_bytes": 2 * 1024**3})
             timed_out = False
             try:
                 process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
-            except BaseException:
-                if process.poll() is None:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.wait()
-                raise
+            finally:
+                finish(process)
             stdout.seek(0)
             stderr.seek(0)
             out = stdout.read(100_001)
@@ -182,7 +163,7 @@ class GrcCompiler:
             if not retry or previous["outcome"] == "compiled":
                 return previous
         attempt_id, destination = new_attempt(stage)
-        with attempt_workspace(destination, prefix=".compile-") as directory:
+        with attempt_workspace(destination, prefix=".compile-", state=self.state_dir) as directory:
             staging = Path(directory)
             compiled_dir = staging / "compiled"
             compiled_dir.mkdir()

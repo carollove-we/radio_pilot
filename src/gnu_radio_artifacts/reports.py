@@ -5,7 +5,6 @@ from . import content_id, report_id
 
 REPORTS = {
     "compile-run/v1": ("compile-run-v1.schema.json", "compile-report", True),
-    "simulation-run/v1": ("simulation-run-v1.schema.json", "simulation-report", True),
     "dsp-compile-run/v1": (
         "dsp-compile-run-v1.schema.json",
         "dsp-compile-report",
@@ -20,11 +19,11 @@ REPORTS = {
 
 
 def validate_report(value, *, task_id=None, expected=None):
-    schema, prefix, legacy = REPORTS[value["schema_version"]]
+    schema, prefix, ascii_identity = REPORTS[value["schema_version"]]
     validate_document(value, schema, "execution report")
     identity = (
         report_id(prefix, value, ensure_ascii=True)
-        if legacy
+        if ascii_identity
         else content_id(prefix, {k: v for k, v in value.items() if k != "report_id"})
     )
     if value["report_id"] != identity:

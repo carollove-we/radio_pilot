@@ -16,8 +16,7 @@ from .workflow import DspExperimentWorkflow
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gra-dsp-experiment")
-    parser.add_argument("action", choices=("core-submit", "core-context", "core-review",
-                                           "submit", "context", "review", "generate",
+    parser.add_argument("action", choices=("submit", "context", "review", "generate",
                                            "compile", "compile-get", "run", "run-get",
                                            "finalize", "execute", "report", "analysis-get"))
     parser.add_argument("--state-dir", type=Path, required=True)
@@ -42,34 +41,31 @@ def main(argv: list[str] | None = None) -> int:
             args.expect_ir_id, args.expect_experiment_id, args.expect_review_id,
         )):
             raise ValueError("execution stages require expected IR, experiment, and review IDs")
-        with execution_lease(args.state_dir) if args.action in {"submit", "core-submit", "execute", "compile", "run", "finalize"} else nullcontext(), task_state_lock(args.state_dir):
+        with execution_lease(args.state_dir) if args.action in {"submit", "execute", "compile", "run", "finalize"} else nullcontext(), task_state_lock(args.state_dir):
             workflow = DspExperimentWorkflow(
                 args.state_dir, args.task_id, args.index, args.environment, args.timeout,
                 expected_ir_id=args.expect_ir_id,
                 expected_experiment_id=args.expect_experiment_id,
                 expected_review_id=args.expect_review_id,
             )
-            if args.action in {"core-submit", "submit"}:
+            if args.action in {"submit"}:
                 clearance = workflow.original()[1]
                 require_approval(args.state_dir, "original", clearance["review_id"],
                                  args.index, args.environment)
-            if args.action in {"core-submit", "core-review", "submit", "review", "report"}:
+            if args.action in {"submit", "review", "report"}:
                 if not args.document:
-                    raise ValueError("--document is required for core-submit/core-review/submit/review/report")
+                    raise ValueError("--document is required for submit/review/report")
                 document = json.loads(args.document)
                 if not isinstance(document, dict):
                     raise ValueError("document must be a JSON object")
                 kwargs = {"reviewer_session": args.reviewer_session,
-                          "evidence_receipt": args.evidence_receipt} if args.action in {"core-review", "review"} else {}
+                          "evidence_receipt": args.evidence_receipt} if args.action in {"review"} else {}
                 if args.action == "submit":
                     kwargs = {"expected_epoch": args.expected_epoch, "expected_experiment_id": args.expected_current_experiment_id or None}
-                result = {"core-submit": workflow.core_submit,
-                          "core-review": workflow.core_review,
-                          "submit": workflow.submit, "review": workflow.review,
+                result = {"submit": workflow.submit, "review": workflow.review,
                           "report": workflow.report}[args.action](document, **kwargs)
             else:
                 result = {
-                    "core-context": workflow.core_context,
                     "context": workflow.context, "generate": workflow.generate,
                     "compile": workflow.compile, "compile-get": workflow.compile_get,
                     "run": workflow.run, "run-get": workflow.run_get,

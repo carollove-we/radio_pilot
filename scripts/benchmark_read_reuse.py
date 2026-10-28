@@ -34,7 +34,7 @@ def expand(value, definitions):
 def capture(tasks, output):
     cases = []
     for task in tasks:
-        for stage in ("core_review", "experiment_review"):
+        for stage in ("original_review", "experiment_review"):
             contexts = [
                 json.loads(p.read_text())["content"]
                 for p in (task / "review-evidence/contexts").glob(

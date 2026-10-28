@@ -9,19 +9,6 @@ STAGES = {
         "original_review",
         "Compare the complete design to trusted requirements, rates, interfaces and hardware conditions. Investigate only unresolved facts that could change this verdict; required evidence unavailable means blocked.",
     ),
-    "core_selection": (
-        "simulation-analyst",
-        "core",
-        "gnu-radio-dsp-experiment_core_submit",
-        "core",
-    ),
-    "core_review": (
-        "dsp-reviewer",
-        "core",
-        "gnu-radio-dsp-experiment_core_review",
-        "core_review",
-        "Check exact projection, parameters, internal edges, boundaries and coverage of the required computation. Do not re-derive the approved original block transfer functions or design fixtures here. A demonstrated original fault still routes to Planner.",
-    ),
     "experiment_design": (
         "simulation-analyst",
         "experiment",
@@ -65,8 +52,6 @@ def current_artifacts(values, ir_id):
         if document.get("flowgraph_ir_id", ir_id) != ir_id:
             values.pop(key)
     for child, parent, field, identity in (
-        ("core_review", "core", "core_id", "core_id"),
-        ("experiment", "core", "core_id", "core_id"),
         ("experiment_review", "experiment", "experiment_id", "experiment_id"),
         ("analysis", "experiment", "experiment_id", "experiment_id"),
         ("analysis", "experiment_review", "experiment_review_id", "review_id"),

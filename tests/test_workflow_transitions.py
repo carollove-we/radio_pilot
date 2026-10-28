@@ -1,3 +1,5 @@
+
+from .current_workflow import submit_current
 """State-transition regressions: current pointers never reuse superseded decisions."""
 
 import copy
@@ -19,7 +21,7 @@ from gnu_radio_compile import GrcCompiler
 from gnu_radio_flowgraph_ir.current import task_state_lock
 from gnu_radio_review.planner_stage import stage_context
 from gnu_radio_review.stages import release_ready
-from gnu_radio_simulation import SimulationRunner
+from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 from gnu_radio_web.artifacts import Artifacts
 from gnu_radio_web.graph import GraphService
 from gnu_radio_web.tasks import Tasks
@@ -44,7 +46,7 @@ class WorkflowTransitionsTests(unittest.TestCase):
         self.workflow, self.document = fixtures.DspExperimentTests()._workflow(
             Path(self.tmp.name)
         )
-        self.receipt = self.workflow.submit(self.document)
+        self.receipt = submit_current(self.workflow, self.document)
         fixtures._review_after_read(
             self.workflow,
             fixtures._review(self.document, self.receipt["experiment_id"]),
@@ -92,7 +94,7 @@ class WorkflowTransitionsTests(unittest.TestCase):
         )
         revised = copy.deepcopy(self.document)
         revised["simulation_plan"]["predictions"][0]["maximum"] += 1
-        second = self.workflow.submit(revised)
+        second = submit_current(self.workflow, revised)
         self.assertEqual(
             "experiment_review", stage_context(self.workflow.state_dir)["phase"]
         )
@@ -103,9 +105,9 @@ class WorkflowTransitionsTests(unittest.TestCase):
         prior = self.analysis()
         self.assertEqual("blocked", stage_context(self.workflow.state_dir)["phase"])
         revised["simulation_plan"]["predictions"][0]["maximum"] += 1
-        third = self.workflow.submit(revised)
+        third = submit_current(self.workflow, revised)
         self.assertFalse((self.workflow.state_dir / "dsp-analysis.json").exists())
-        self.assertTrue(Path(prior["artifact_path"]).exists())
+        self.assertFalse(Path(prior["artifact_path"]).exists())
         fixtures._review_after_read(
             self.workflow, fixtures._review(revised, third["experiment_id"])
         )
@@ -144,14 +146,14 @@ class WorkflowTransitionsTests(unittest.TestCase):
             GrcCompiler, "command", side_effect=fixtures._compiled_command
         ):
             self.workflow.compile()
-        with patch.object(SimulationRunner, "command", return_value=FAILED) as command:
+        with patch.object(ExperimentRunner, "command", return_value=FAILED) as command:
             first = self.workflow.run()
             self.assertEqual(first, self.workflow.run())
             self.assertEqual(1, command.call_count)
         old = attempt_directory(self.base / "simulation", first) / "report.json"
         before = old.read_bytes()
         with patch.object(
-            SimulationRunner, "command", side_effect=fixtures._runtime_command
+            ExperimentRunner, "command", side_effect=fixtures._runtime_command
         ) as command:
             second = self.workflow.run(retry=True)
             self.assertEqual("passed", second["outcome"])
@@ -171,7 +173,7 @@ class WorkflowTransitionsTests(unittest.TestCase):
     def test_execute_stops_at_failure_and_retries_original_without_rerunning_dsp(self):
         with (
             patch.object(GrcCompiler, "command", return_value=FAILED),
-            patch.object(SimulationRunner, "command") as runtime,
+            patch.object(ExperimentRunner, "command") as runtime,
         ):
             failed = self.workflow.execute()
             self.assertEqual("dsp_compile", failed["stage"])
@@ -188,7 +190,7 @@ class WorkflowTransitionsTests(unittest.TestCase):
                 ),
             ),
             patch.object(
-                SimulationRunner, "command", side_effect=fixtures._runtime_command
+                ExperimentRunner, "command", side_effect=fixtures._runtime_command
             ),
         ):
             failed = self.workflow.execute(retry=True)
@@ -205,7 +207,7 @@ class WorkflowTransitionsTests(unittest.TestCase):
             patch.object(
                 GrcCompiler, "command", side_effect=fixtures._compiled_command
             ) as command,
-            patch.object(SimulationRunner, "command") as runtime,
+            patch.object(ExperimentRunner, "command") as runtime,
         ):
             result = self.workflow.execute(retry=True)
             self.assertEqual("awaiting_analysis", result["route"])
@@ -243,7 +245,7 @@ class WorkflowTransitionsTests(unittest.TestCase):
                 GrcCompiler, "command", side_effect=fixtures._compiled_command
             ),
             patch.object(
-                SimulationRunner, "command", side_effect=fixtures._runtime_command
+                ExperimentRunner, "command", side_effect=fixtures._runtime_command
             ),
         ):
             self.workflow.execute()
@@ -275,19 +277,16 @@ class WorkflowTransitionsTests(unittest.TestCase):
         self.assertFalse(tasks.snapshot(self.workflow.task_id)["snapshot_stale"])
 
 
-class LegacyAttemptTests(unittest.TestCase):
-    def test_legacy_report_archived_before_replacement_or_invalidation(self):
+class AttemptTests(unittest.TestCase):
+    def test_report_without_attempt_identity_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
             stage = Path(folder)
-            old = {"report_id": "legacy", "outcome": "compile_failed"}
-            write_pointer(stage / "report.json", old)
+            with self.assertRaisesRegex(ValueError, "invalid execution attempt ID"):
+                attempt_directory(stage, {"report_id": "obsolete"})
             identity, path = new_attempt(stage)
             report = {"attempt_id": identity, "report_id": "new"}
             write_pointer(path / "report.json", report)
             publish_attempt(stage, report)
-            self.assertEqual(
-                old, read_object(next((stage / "legacy-reports").glob("*.json")))
-            )
             clear_report(stage)
             self.assertFalse((stage / "report.json").exists())
             self.assertEqual(report, read_object(path / "report.json"))

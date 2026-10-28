@@ -57,7 +57,6 @@ class PlannerStageTests(unittest.TestCase):
             "gnu-radio-dsp-experiment_status",
             "gnu-radio-dsp-experiment_analysis_get",
             "gnu-radio-compile_get",
-            "gnu-radio-simulation_run",
             "gnu-radio-grc_generate",
         ):
             with (
@@ -79,34 +78,13 @@ class PlannerStageTests(unittest.TestCase):
         self.pointer("original_review")
         require_tool_prerequisites(self.state, "gnu-radio-dsp-review_get")
 
-    def test_clearance_allows_initial_analyst_context_without_core_or_experiment(self):
+    def test_clearance_allows_experiment_submission_without_core(self):
         self.emit()
-        self.pointer("clearance")
-        for tool in (
-            "gnu-radio-dsp-experiment_core_context",
-            "gnu-radio-dsp-experiment_core_submit",
-            "gnu-radio-dsp-experiment_core_status",
-            "gnu-radio-dsp-experiment_context",
-        ):
-            require_tool_prerequisites(self.state, tool)
-        require_tool_prerequisites(self.state, "task", "simulation-analyst")
-        with self.assertRaisesRegex(ValueError, "core selection first"):
-            require_tool_prerequisites(
-                self.state, "gnu-radio-dsp-experiment_core_review"
-            )
-        with self.assertRaisesRegex(ValueError, "persisted Analyst report"):
-            require_tool_prerequisites(
-                self.state, "gnu-radio-dsp-experiment_analysis_get"
-            )
-
-    def test_experiment_submission_waits_for_approved_core_review(self):
-        self.emit()
-        self.pointer("clearance")
-        self.pointer("core")
-        tool = "gnu-radio-dsp-experiment_submit"
-        require_tool_prerequisites(self.state, tool)
-        self.pointer("core_review", {"document": {"verdict": "approved"}})
-        require_tool_prerequisites(self.state, tool)
+        self.pointer("clearance", {})
+        require_tool_prerequisites(self.state, "gnu-radio-dsp-experiment_submit")
+        self.assertEqual("experiment_design", stage_context(self.state)["phase"])
+        with self.assertRaisesRegex(ValueError, "removed|Unknown"):
+            require_tool_prerequisites(self.state, "gnu-radio-dsp-experiment_core_submit")
 
     def test_execution_and_get_wait_for_current_review_and_recorded_results(self):
         self.emit()
@@ -155,16 +133,6 @@ class PlannerStageTests(unittest.TestCase):
         self.assertEqual("original", stage_context(self.state)["assignment"]["reader_scope"])
         self.pointer("clearance")
         self.assertEqual("experiment_design", stage_context(self.state)["phase"])
-        self.pointer("core", {"artifact": {"core_id": "dsp-core-current"}})
-        self.assertEqual("experiment_design", stage_context(self.state)["phase"])
-        self.pointer(
-            "core_review",
-            {
-                "core_review_id": "dsp-core-review-current",
-                "document": {"verdict": "approved"},
-            },
-        )
-        self.assertEqual("experiment_design", stage_context(self.state)["phase"])
         self.pointer(
             "experiment", {"artifact": {"experiment_id": "dsp-experiment-current"}}
         )
@@ -190,12 +158,12 @@ class PlannerStageTests(unittest.TestCase):
     def test_revisions_return_to_the_owning_phase_without_advancing(self):
         self.emit()
         self.pointer("clearance")
-        self.pointer("core")
-        self.pointer("core_review", {"document": {"verdict": "revise_analyst"}})
+        self.pointer("experiment")
+        self.pointer("experiment_review", {"document": {"verdict": "revise_analyst"}})
         self.assertEqual("experiment_design", stage_context(self.state)["phase"])
-        self.pointer("core_review", {"document": {"verdict": "revise_planner"}})
+        self.pointer("experiment_review", {"document": {"verdict": "revise_planner"}})
         self.assertEqual("revise_planner", stage_context(self.state)["phase"])
-        self.pointer("core_review", {"document": {"verdict": "approved"}})
+        self.pointer("experiment_review", {"document": {"verdict": "approved"}})
         self.pointer("experiment")
         self.pointer("experiment_review", {"document": {"verdict": "revise_analyst"}})
         self.assertEqual("experiment_design", stage_context(self.state)["phase"])

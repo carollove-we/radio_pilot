@@ -34,7 +34,8 @@ use the returned design task_id; child assignments stay bound to it.
 Planner authors the complete original IR → independent original Reviewer → Analyst
 authors ONE dsp-experiment/v3 → independent experiment Reviewer → Analyst executes
 and records analysis → Planner delivers verified artifacts. No core file, core
-submission or core review is used. Legacy cached tasks remain readable.
+submission or core review is used. Only v3 experiments are supported; create a
+current design instead of resuming old core/v1/v2 or standalone simulation routes.
 
 The experiment document contains the COMPLETE simulation_flowgraph (all sources,
 processing, sinks, assets, variables and edges) and simulation_plan (input_basis,
@@ -63,6 +64,14 @@ Analyst calls experiment_execute once with exact expected IDs, reads the results
 and submits report with attribution, uncertainty and route. Omit prediction_results;
 the host attaches verified observations. Test or measurement errors return to
 Analyst design/review; demonstrated original faults return to Planner.
+An exception persists the failed attempt's workspace before returning the error.
+Read its diagnostic_excerpt and use the returned read_with artifact reference for
+logs and traceback; never treat a lifecycle marker as a successful report.
+
+Each design keeps only its current requirements, original graph and experiment.
+Replacing them prunes superseded artifacts, reviews and dependent run directories.
+Attempts survive retries of the same experiment, not its replacement. Chat records
+or incidental context caches are not a guaranteed archive of rejected proposals.
 
 Explain known failures without retrying. Explicit recovery uses workflow_resume
 against the current blocker. Resume verifies conditions and permits reassignment,

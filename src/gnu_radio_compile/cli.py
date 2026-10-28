@@ -36,7 +36,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write("\n")
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, ImportError, json.JSONDecodeError) as error:
-        json.dump({"error": type(error).__name__, "message": str(error)}, sys.stderr,
+        json.dump({"error": type(error).__name__, "message": str(error),
+                   **getattr(error, "details", {})}, sys.stderr,
                   ensure_ascii=False)
         sys.stderr.write("\n")
         return 2

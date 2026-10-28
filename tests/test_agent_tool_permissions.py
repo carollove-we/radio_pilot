@@ -35,8 +35,6 @@ class AgentToolPermissionsTests(unittest.TestCase):
             recovery = EvidenceError("missing evidence").details["recover_with"]
             self.assertEqual("allow", policy[recovery])
         for stage, (role, scope, submit, result, *_) in STAGES.items():
-            if stage in {"core_selection", "core_review"}:
-                continue  # Legacy readers remain supported; core tools are no longer exported.
             self.assertEqual("allow", policies[role][submit])
             self.assertIn(submit, exports)
         execution = "gnu-radio-dsp-experiment_execute"

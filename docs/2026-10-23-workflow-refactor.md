@@ -1,83 +1,53 @@
 # Skill 驱动的 GNU Radio 工作流
 
-顶层 Planner 依照项目级 `.opencode/skills/gnu-radio-workflow/SKILL.md` 判断意图和组织工作；OpenCode 插件记录可信用户输入、生成委派上下文、限制诊断写入并核验正式产物。后端保留版本、独立审批、文件哈希、并发与硬件授权门禁。没有引入工作流引擎或插件注册框架。
+本文按 2026-10-26 的实现更新；旧 core、实验 v1/v2 和独立 SimulationRunner 路线已删除。早期验收记录中的旧路线仅说明当时的行为。
 
-## 默认流程和职责
+## 当前流程
+
+Planner 结合上下文判断意图；普通问答直接回答，设计、审查或恢复先加载项目工作流 skill。插件记录可信用户输入、补充委派上下文、限制角色权限并核验正式结果。后端控制任务身份、epoch、独立审批、文件哈希、并发与硬件授权。
 
 ```text
-Planner 原图 → Reviewer 原图审核
- → Analyst 原样选择核心并设计完整实验
- → Reviewer 完整实验审核
- → Analyst 执行、分析、归因和放行 → Planner 交付
+Planner 完整原图 → Reviewer 原图审核
+ → Analyst 完整实验 v3 → Reviewer 完整实验审核
+ → Analyst 执行、分析与放行 → Planner 交付
 ```
 
-原图审核比较当前有效需求、算法、参数、连接、接口和必要环境／硬件绑定。
-完整实验审核同时覆盖核心功能覆盖率、与原图的节点／参数／内部连接／跨界连接的一致性、边界适配器、代表性输入、测量程序、冻结预测与容差，以及实验通过所能支持和不能支持的结论。可引用原图已确认的事实，遇到新矛盾仍须重新核查。
+实验只有一份交接：`simulation_flowgraph` 包含全部源、计算、输出、资产、变量和连接，`simulation_plan` 包含需求依据、确定性输入、测量程序及冻结预测。Reviewer 对照需求和获审原图检查功能覆盖、模拟替换、输入、测量和通过标准；不再提交、投影或审批独立 core。仅完整实验 v3 可提交和执行。旧 schema、core CLI／工具／阅读 scope、独立 simulation CLI／工具／包均已移除，不迁移旧缓存；需要新建当前设计。
 
-单独核心审核保留为可选检查。新实验使用 `dsp-experiment/v2`，`core_review_id=null` 表示核心随完整实验审核。后台仍重新投影核心，任何核心变更都会撤下实验与其审核指针。旧 `dsp-experiment/v1` 必须继续满足其原来的核心审批引用，不静默改写旧文件。
+委派不是执行许可。独立 Reviewer 必须在自己的会话完整阅读当前证据。实验通过冻结预测后才编译正式原图，Analyst 放行后才可交付执行。硬件另需 preflight、操作者明确批准和硬件 runner；离线通过不证明硬件行为。
 
-委派不是执行许可。未审核／旧版本实验不能执行；独立 Reviewer 的本会话完整阅读凭据不能由 Planner 或 Analyst 替代。最终交付仍需通过的冻结预测、原图编译证据及 Analyst 放行报告。真实硬件仍走原有 preflight → 显式操作者批准 → runner。
+## 对话、设计与 epoch
 
-## 聊天、需求和恢复
+所有原始消息和 question 回答记录在会话的 `conversation.json`。普通问答和控制消息不进入设计需求。Planner 根据上下文总结当前任务，通过 `workflow_design_create` 生成结构化交接，随后以 `workflow_design_requirements` 完整替换当前交接；每项需求有稳定 ID、总结文字和可信来源引用。后端检查结构和来源归属，Reviewer 检查总结是否忠实。
 
-| 请求／记录 | 行为 |
-| --- | --- |
-| 所有用户消息、question 回答 | 宿主按来源与真实顺序保存到 `conversation.json`；仅记录聊天不修改 TaskSpec 或撤下审批。 |
-| 新任务第一条设计请求 | 自动建立 `task-spec/v3` 初始版本。后续消息等待顶层判断。 |
-| “为什么失败”“只解释，不改采样率” | 读取报告解释；必要时发起只读 diagnostic 委派，不重试。 |
-| “继续”“环境修好了，继续” | 调用显式 resume，核验当前阻塞、版本、依赖和审批；不改需求。 |
-| “继续，但改为 96 kHz” | 先用可信消息引用更新需求，再处理设计和审核；不能执行旧实验。 |
-| 对设计问题回答“433 MHz” | 顶层用 `source_answer_refs` 纳入需求；执行确认回答则只作控制信息。 |
+同一会话可以有多个独立 task_id，通过 list/select 明确切换，需求和审批互不继承。每个设计独立维护持久 epoch；有效需求或原 IR 变化都会递增，恢复旧内容也不回退。变更工具需要当前 expected_epoch，审批绑定 session_id、task_id 和 epoch。过期调用必须重新读取上下文，不能盲目换成新 epoch。实验另有递增 generation，恢复旧实验内容不能恢复旧二审。
 
-`gnu-radio-workflow_update_requirements` 仅允许 Planner 使用。输入为预期当前 `expected_task_spec_id`、`source_message_ids`、可选 `source_answer_refs`（`message_id:call_id`）与 `superseded_sources`。后端从宿主日志读取原文，拒绝伪造、跨任务、过期来源；不接收 Planner 编写的用户要求文字。整个操作在任务锁内进行，先撤下相关审批再发布当前指针，失败时保持不能放行。相同来源重复更新幂等；不可变历史通过 parent_task_spec_id 串联，完全被替代的来源可移出有效需求，原文保留在聊天及历史版本。局部修订保留旧来源的其他要求，以后续纠正为准。
+“为什么失败”读取解释；“继续”调用显式恢复；“继续但修改采样率”先更新结构化需求。不明确是新设计还是修补时先澄清。
 
-这不是关键词意图分类器。语义判断由顶层根据上下文完成；不明确且影响设计时先澄清。测试验证可信记录、工具调用与版本门禁，不能证明模型对所有自然语言意图都能正确判断。
+## 只保留当前方案
 
-## 调度与恢复接口
+同一设计只保留最新需求、原图和实验。需求或原图替换会清理被替代的图、审核、生成与运行目录；实验替换会清理旧实验目录及其审查、运行证据。系统不承诺保留被否决方案的完整历史，也不为回溯未通过原因新增归档。不同 task_id 的独立设计不会因此删除。
 
-`gnu-radio-workflow_status` 返回 TaskSpec、当前 IR／epoch、产物身份、审批、阻塞反馈和推荐下一步。推荐阶段不禁止其他角色调查。原生 `task` 可继续使用一句话目标；显式阶段使用 prompt JSON：
+同一当前方案的执行重试保留独立 attempt，审批变化撤销当前执行指针。重试证据只保留至所属方案被替换。聊天、旧上下文对象或活动索引可能残留摘要，它们不是可恢复完整方案的历史存储，更不是当前执行许可。当前故障应在改方案前读取并解释；若用户需要长期保留，应自行导出。
 
-```json
-{"stage":"diagnostic","goal":"解释已有编译失败，给出缺失依赖证据"}
-```
+## 执行、清理与异常反馈
 
-formal 阶段有 original_review、experiment_design、experiment_review、experiment_execution，以及可选的 core_selection／core_review。宿主生成真实 task/context/refs 并核验正式提交。diagnostic 子会话只读，返回调查结论，不能提交审批、改设计、更新需求或执行；诊断会话不能转为正式执行会话。
+编译、完整实验运行、测量和最终软件执行共用 `gnu_radio_artifacts.process`。每次启动有独立 Linux subreaper，跟踪并回收后代，包含另建 session／进程组的后代。正常父进程退出也会执行清理；Stop、超时和回调异常走同一清理逻辑。先 TERM，再 KILL，等待回收，清理失败返回非成功。Agent 外层监督同时负责取消所属工具和标记中断 attempt。
 
-新的 blocked 分析包含 `blockage`：reason_code 为 execution_environment、evidence 或 user_input，另有 reason 和 conditions。机械条件支持 executable 和 file（可带 sha256）；外部事实用 user_fact。Analyst 的“已经解决”不能满足条件。
+编译和实验使用 `attempt_workspace`。捕获到异常时，先将临时目录移到正式 attempt 目录，写入 traceback、失败／取消 marker，并将诊断摘要和日志摘录保存为内容校验的证据对象，再将异常交给调用者。CLI 错误包括 `diagnostic_excerpt`、`failure_artifact_id`、`read_with` 和日志路径；工具将其传回 Agent。Agent 可用 `gnu-radio-context_read` 读取诊断，不必猜测临时路径。异常不发布成功报告，也不授权后续执行。SIGKILL／宿主崩溃不能保证执行异常处理，未发布报告的 marker 仅表示中断。
 
-`gnu-radio-workflow_resume` 接收 `expected_block_id` 和可选可信 `source_message_ids`。它非阻塞取得执行与任务锁，核验阻塞及当前需求／原图／实验身份、实际条件、完整证据审批、编译与输入文件，返回 blocked、resumable 或 needs_review。缺条件时停止，不自动循环；恢复不会执行，不修改预测，也不代替放行。未变化的证据可回 Analyst 执行；实际依赖变化返回最早受影响的原图／实验审核。Python、grcc 和测量实现的实际文件哈希进入审核上下文。
+正常失败（如编译非零、超时、预测不匹配）发布对应失败报告和日志；默认复用已记录结果。只有确认瞬时条件修复后显式 `retry=true` 才重跑失败阶段；通过的阶段继续复用。不读取无 attempt 身份的旧报告，不再创建 legacy-reports 兼容归档。
 
-恢复结果保存在 `recoveries/<recovery-id>.json` 和当前 `workflow-recovery.json`；旧阻塞报告保留。无结构化条件的旧阻塞，或需要用户提供事实的条件，只能经新可信消息和独立审核恢复。用户输入事实的真实性仍需 Reviewer 判断。
+Web 在校验前占用任务，取消等待后台线程退出后才宣告空闲；跨进程 execution lease 防止重复执行。活动索引按 report_id 去重，报告损坏通过 artifact_diagnostics 显示。前端只有原图与完整实验两次审核；Experiment 以只读完整图及右侧仿真结果展示。
 
-## 执行和报告
+## 调度与恢复
 
-- Web 仿真、最终执行、硬件执行在校验前原子占用任务，以 token 标识所有者；只有对应执行释放。异常、取消和清理失败释放占用。取消会等后台线程退出后再宣告空闲。实际执行／恢复另有跨进程非阻塞 execution lease，进程退出由 OS 释放。
-- `gnu_radio_artifacts/attempts.py` 共享 attempt 身份、结果发布、启动异常归一化及未完成状态；各入口保留自己的审批、输入准备、运行模式和测量。
-- 编译／DSP／旧 SimulationRunner 均保留 attempt 报告与日志，启动失败保存 startup_failed；运行失败、超时分别记录。取消或进程中断留下的未完成 marker 显示 interrupted，不冒充成功。
-- 活动索引识别当前 report 指针和不可变 attempts，以 report_id 去重；旧路径继续读取。路径与任务身份检查保留。
-- `gnu_radio_artifacts/reports.py` 集中检查报告 schema、内容身份、任务及关联。展示仅检查基本完整性，活动损坏记录通过 artifact_diagnostics 显示；发布检查结构与内容，放行／执行继续核验文件及当前全部关联。
-- Analyst 可省略能唯一确定的 IR、实验、审核和编译／仿真报告 ID，后端自动关联；明确提交的 ID 仍须匹配。预测检查正文直接附加可信运行结果。
+正式委派阶段为 original_review、experiment_design、experiment_review、experiment_execution。diagnostic 子会话只读，不能改设计、审批或执行。子会话使用宿主给出的 task_id/context_id，返回持久产物引用；自然语言总结不替代正式结果。
 
-## 兼容和宿主验证
+`workflow_resume` 核验当前 blocker、需求／图／实验身份、真实条件及独立阅读审批，返回 blocked、resumable 或 needs_review；恢复本身不执行、不改预测、不代替审批。条件包括 executable、file（可带 sha256）及需人工事实支持的 user_fact。实际依赖变化返回最早受影响的审核阶段。
 
-已有 v1/v2 TaskSpec 原样作为迁移基线；首次聊天捕获不重写它、不批量撤销审批。IR、历史实验、单独核心审核和执行报告保留。历史文件“可读”不等于“可授权当前执行”：旧版本 ID、变动依赖或缺完整阅读凭据会得到具体重新审核原因。
+## 验证
 
-本机宿主为 OpenCode 1.18.31，项目 SDK 同版本。Planner allowlist 开放原生 skill 的 gnu-radio-workflow 名称和三项 workflow 工具；子代理没有需求更新／恢复权限。配置连接及密钥不属于此次重构。
+后端测试涵盖 epoch、ABA、多设计隔离、两次审核、真实 GNU Radio 有限软件实验、预测与哈希门禁、失败重试、脱离后代清理和异常证据反馈。前端测试覆盖阶段显示与工具契约。真实软件执行与确定性审核夹具不能证明真实模型对所有任务的语义判断；硬件测试另需明确授权。
 
-参考 [OpenCode 官方 skill 加载机制](https://opencode.ai/docs/skills/)。启动时读取配置；修改这些文件后应重启 `make opencode`。
-
-可复验的真实宿主测试：
-
-```bash
-.venv/bin/python scripts/verify_workflow_host.py
-```
-
-脚本复制项目配置到临时目录，固定 localhost 确定性模型服务，实际运行 OpenCode 的 debug skill 和原生 skill 工具。它验证发现、权限、正文加载、初始任务身份、真实 workflow 状态／需求工具调用、普通聊天保留版本及显式更新生成版本；不调用真实模型，也不执行硬件。不要将其描述为真实模型语义验收。插件在创建 IR 之前也会向顶层系统上下文提供可信 artifact_task_id，不要求模型猜测或读取内部目录。
-
-## 回归与限制
-
-新增 `tests/test_skill_workflow.py` 覆盖聊天／需求隔离、CAS／可信来源／幂等、两次审核的真实 GNU Radio 软件执行与放行、阻塞条件恢复、启动异常留痕、attempt 活动及并发取消。原有版本、防篡改、测量、硬件假服务、前端与工具契约测试继续运行。
-
-完整结果记录在本次交付说明。另已通过一个有限增益任务的真实 DeepSeek／OpenCode 端到端验收：原生 skill 加载、两次独立审核、六项冻结预测和 Analyst release 均通过，正式原图输出 2,048 个 float32 样本，与 y=2x 逐字节一致，最大误差 0。它不覆盖所有自然语言意图或复杂 DSP 任务；未操作真实硬件。主机 DSP 运行仍有资源／时间限制，但没有文件系统或网络隔离。
-
-本轮最终回归为后端全量 **327 项通过**（另追加取消生命周期 5 项回归通过）、前端／工具合同 **65 项通过**，TypeScript／Vite、Ruff E9/F、skill validator 和 diff 检查通过。另完成确定性审核夹具的 IQ→WAV 实验和真实模型两次审核的 float32 增益实验。宿主验证、普通查询不改版本的实测及全部实验结果见 [验证记录](2026-10-23-workflow-validation.md)。
+工作流 skill 位于 `.opencode/skills/gnu-radio-workflow/SKILL.md`，角色及工具位于 `.opencode/`。修改后重启 OpenCode。`scripts/verify_workflow_host.py` 使用本地确定性模型验证宿主发现和原生 skill 加载，不是付费模型验收。历史测试结果保留在 [2026-10-23 验证记录](2026-10-23-workflow-validation.md)，最新行为以本文和当前代码为准。

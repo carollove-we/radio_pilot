@@ -39,7 +39,7 @@ async function invoke(
   if (mutation) args.push("--expected-epoch", String(mutation.expected_epoch),
     "--expected-current-experiment-id", mutation.expected_experiment_id ?? "");
   if (document !== undefined) args.push("--document", JSON.stringify(document));
-  if (["core-review", "review"].includes(action)) {
+  if (["review"].includes(action)) {
     if (context.agent !== "dsp-reviewer")
       throw new Error("Independent Reviewer required");
     args.push("--reviewer-session", context.sessionID);
