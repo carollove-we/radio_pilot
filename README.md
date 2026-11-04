@@ -4,6 +4,8 @@
 顶层 Planner 结合用户意图决定解释、汇报、委派、需求更新或恢复；后端提供版本、
 独立审核、执行依赖、并发控制和当前产物校验。
 
+首次从 GitHub 获取项目，请按下面的[获取源码与构建指南](#从-github-获取并构建)准备环境、构建并启动。
+
 ```text
 Planner 完整原图 → Reviewer 原图审核
  → Analyst 设计完整实验 → Reviewer 完整实验审核
@@ -44,17 +46,188 @@ WebUI 支持直接新建空对话和普通问答，使用 OpenCode 自动标题�
 实际硬件执行仍需独立 preflight 与用户显式批准。DSP 在主机运行，有超时和资源
 限制，没有文件系统或网络隔离；捕获映射到任务私有目录。原图只在 DSP 通过后编译。
 
-## 本地检查
+## 从 GitHub 获取并构建
 
-Python 环境由 uv 管理，依赖锁定在 `uv.lock`。首次运行先创建可读取发行版 GNU Radio
-的 `.venv`；OpenCode 工具与仿真子进程使用该虚拟环境。
+下面以 **Ubuntu 24.04 / Linux Mint 22.x** 为例；已验证的 GNU Radio 基线是 3.10.9.2，
+系统 Python 为 3.12。命令使用 Bash，除安装系统工具外，均在同一个项目根目录执行。
+项目由 Python 后端、React 前端和 OpenCode 项目插件组成，三者都需要准备。
+
+### 1. 安装系统工具
+
+GNU Radio、`grcc` 及其 Python 绑定由发行版提供，项目的 `uv sync` 不会安装它们。
+Ubuntu 软件包信息见 [GNU Radio 包说明](https://packages.ubuntu.com/noble/gnuradio)。
 
 ```bash
+sudo apt update
+sudo apt install git make curl ca-certificates python3 python3-venv gnuradio
+
+/usr/bin/python3 --version
+/usr/bin/python3 -c 'from gnuradio import gr; print(gr.version())'
+grcc --help
+```
+
+安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)；已安装可跳过：
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+uv --version
+```
+
+从 [Node.js 官网](https://nodejs.org/en/download)安装 **Node.js 24.x（至少 24.15.0）及 npm**，
+满足前端和 `.opencode` 锁定依赖的要求。然后安装前端指定的 **pnpm 11.25.0**：
+
+```bash
+node --version
+npm --version
+npm install --global pnpm@11.25.0
+pnpm --version
+```
+
+### 2. 获取源码
+
+首次下载使用 `clone`：
+
+```bash
+git clone https://github.com/carollove-we/GNU_Agent.git
+cd GNU_Agent
+```
+
+已有本地仓库时，在该仓库根目录使用 `git pull --ff-only` 更新，之后按第 6 步重新同步和构建。
+Git 提供源码、配置和锁文件；`.venv/`、`node_modules/`、`frontend/dist/`、`.cache/`
+均在本机生成，不会随仓库下载。
+
+### 3. 安装项目依赖并构建前端
+
+```bash
+# Python 后端与命令行工具
 make sync
-make check
+
+# OpenCode 项目插件的 JavaScript 依赖，使用 .opencode/package-lock.json
+npm ci --prefix .opencode
+
+# React 前端，使用 frontend/pnpm-lock.yaml
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend build
+
+# 为本机 GNU Radio 创建块索引，并生成软件／硬件环境快照
 make block-index
 make environment-scan
 ```
+
+`make sync` 使用 `/usr/bin/python3` 创建带 `--system-site-packages` 的 `.venv`，
+使项目能读取发行版 GNU Radio / NumPy / Qt，再按 `uv.lock` 安装项目依赖。
+项目以可编辑模式安装，`.pth` 源码路径记录和 `gra-*` 命令自动生成，无需手动配置。
+运行 Makefile 中的命令无需先 `source .venv/bin/activate`。
+
+检查虚拟环境能同时找到 GNU Radio 和当前项目：
+
+```bash
+.venv/bin/python -c 'import sys, gnu_radio_web; from gnuradio import gr; print(sys.executable); print(gr.version()); print(gnu_radio_web.__file__)'
+```
+
+完成后应有 `frontend/dist/index.html`、`.cache/gnu-radio-blocks/index.json` 和
+`.cache/gnu-radio-environment/snapshot.json`。没有 SDR 设备也可以构建项目、使用页面及进行离线 DSP 实验；
+硬件驱动、Soapy 插件和设备权限按[硬件执行说明](docs/hardware-execution.md)另行准备。
+
+### 4. 安装固定版本 OpenCode
+
+项目当前固定使用 **OpenCode 1.18.31 CLI**，与 `.opencode` 中的插件版本对应。
+默认位置是 `.cache/tools/opencode-v1.18.31/opencode`，该二进制不在 Git 中，
+`make opencode` 只负责启动，不负责下载安装。
+
+以下下载示例适用于 **Linux x86_64**，校验值来自
+[官方 v1.18.31 发布资产](https://github.com/anomalyco/opencode/releases/expanded_assets/v1.18.31)：
+
+```bash
+mkdir -p .cache/downloads .cache/tools/opencode-v1.18.31
+curl -fL --retry 3 \
+  https://github.com/anomalyco/opencode/releases/download/v1.18.31/opencode-linux-x64.tar.gz \
+  -o .cache/downloads/opencode-linux-x64-v1.18.31.tar.gz
+printf '%s  %s\n' \
+  e9312be75ed803b7415fc2aeabda1f4fe938912a39673762dc0c38c0e11ebde4 \
+  .cache/downloads/opencode-linux-x64-v1.18.31.tar.gz | sha256sum --check
+tar -xzf .cache/downloads/opencode-linux-x64-v1.18.31.tar.gz \
+  -C .cache/tools/opencode-v1.18.31
+.cache/tools/opencode-v1.18.31/opencode --version
+```
+
+最后一条命令应输出 `1.18.31`。其他架构请从
+[同版本发布页](https://github.com/anomalyco/opencode/releases/tag/v1.18.31)选择对应的 CLI 包，
+并按该资产的 SHA-256 校验。若已在其他位置安装同版本 CLI，可在启动时指定：
+
+```bash
+OPENCODE=/实际安装位置/opencode make opencode
+```
+
+### 5. 启动并配置模型
+
+在两个终端中分别进入同一个项目根目录，保持两个进程运行。
+
+终端一启动 OpenCode，默认监听 `127.0.0.1:4096`：
+
+```bash
+make opencode
+```
+
+终端二启动 Web 后端并提供已构建的前端页面，默认监听 `127.0.0.1:8010`：
+
+```bash
+make web
+```
+
+打开 <http://127.0.0.1:8010>，在 `API settings` 填写提供商、Base URL、Model ID 和 API key，
+保存后即可开始对话。首次获取的项目不含个人模型连接和凭据。
+后端健康检查可使用 `curl --fail http://127.0.0.1:8010/api/health`；返回 `status: ok`
+只表示后端可用，模型对话还需要 OpenCode 服务和有效的模型连接。
+
+前端开发时可额外运行 `pnpm --dir frontend dev`，打开 Vite 输出的地址；
+它会将 `/api` 和 WebSocket 转发到 8010，仍需保留上述两个服务。
+
+### 6. 后续 pull 更新与本地检查
+
+先在运行服务的终端按 `Ctrl+C` 停止 Web 和 OpenCode，再在项目根目录执行：
+
+```bash
+git pull --ff-only
+make sync
+npm ci --prefix .opencode
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend build
+make block-index
+make environment-scan
+```
+
+随后重新启动 `make opencode` 和 `make web`。插件、Agent 或 skill 修改需要完整重启
+OpenCode；页面由 `frontend/dist` 提供，前端源码更新后也需要重新构建。
+
+需要验证代码时运行：
+
+```bash
+make check
+make frontend-check
+
+# 可选：真实 OpenCode 宿主与本地确定性假模型的集成检查
+.venv/bin/python scripts/verify_workflow_host.py
+```
+
+最后一项不调用付费模型，也不等同于真实模型端到端验收。
+当前执行基础设施在 Linux 主机运行；QtGUI 流图还需要可用的桌面显示会话。
+
+### 常见问题
+
+| 现象 | 处理方式 |
+| --- | --- |
+| `No module named gnuradio` 或找不到 `grcc` | 先验证第 1 步的系统 GNU Radio 安装，再确认 `.venv/pyvenv.cfg` 中 `include-system-site-packages = true`。 |
+| `No module named gnu_radio_web`、`gra-web` 不存在或仍引用旧目录 | 在当前项目执行 `make sync`。若移动目录或复制过别处的 `.venv`，先将旧 `.venv` 重命名备份，再执行 `make sync`，重新生成当前路径的安装记录。 |
+| `make opencode` 提示二进制不存在 | 按第 4 步安装 CLI，或通过 `OPENCODE=/实际路径/opencode` 指定同版本程序。 |
+| OpenCode 插件提示找不到 `ajv` 或 `@opencode-ai/plugin` | 在项目根目录执行 `npm ci --prefix .opencode`，然后重启 OpenCode。 |
+| 首页返回 `FRONTEND_NOT_BUILT` 或页面仍是旧版 | 执行 `pnpm --dir frontend install --frozen-lockfile` 和 `pnpm --dir frontend build`，重启 Web 并刷新页面。 |
+| Node.js 版本不满足依赖要求 | 确认 `node --version` 为 24.x 且至少 24.15.0，再重新安装插件及前端依赖。 |
+
+部署目录、GNU Radio 安装位置与资产路径的说明见[最小部署方案](docs/quick-deploy.md)。
+
+## WebUI 与验证范围
 
 React WebUI 已提供项目 Dashboard、IR 图编辑、独立审批状态、OpenCode 对话和产物预览。
 安装并构建前端后，在两个终端分别运行 `make opencode` 和 `make web`，打开
@@ -147,14 +320,9 @@ marker，再返回错误。Agent 会收到诊断摘要、`failure_artifact_id` �
 
 ## OpenCode 与模型连接
 
-本机 OpenCode `v1.18.31` 二进制位于被忽略的
-`.cache/tools/opencode-v1.18.31/opencode`。启动服务后在 WebUI 配置连接：
-
-```bash
-make opencode
-# 在另一终端：
-make web
-```
+项目使用 OpenCode `v1.18.31`，默认二进制路径为被忽略的
+`.cache/tools/opencode-v1.18.31/opencode`。首次安装和双终端启动步骤见
+[构建指南](#从-github-获取并构建)，启动服务后在 WebUI 配置模型连接。
 
 Planner、Reviewer 和 Analyst 的权限定义分别位于 `.opencode/agents/`。三者仅通过
 项目内工具交接正式产物；任务返回的自然语言文本不能替代持久化报告。
