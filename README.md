@@ -89,7 +89,7 @@ pnpm --version
 首次下载使用 `clone`：
 
 ```bash
-git clone https://github.com/carollove-we/GNU_Agent.git
+git clone https://github.com/carollove-we/radio_pilot.git
 cd GNU_Agent
 ```
 
