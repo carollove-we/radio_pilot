@@ -267,9 +267,21 @@ class WorkflowTransitionsTests(unittest.TestCase):
             with patch.object(
                 tasks, "_snapshot_locked", side_effect=AssertionError("waited")
             ):
-                busy = tasks.snapshot(self.workflow.task_id)
+                task_id = self.workflow.task_id
+                tasks.bridge.statuses[task_id] = "running"
+                busy = tasks.snapshot(task_id)
                 self.assertTrue(busy["snapshot_stale"])
                 self.assertEqual("running", busy["status"])
+                self.assertTrue(busy["agent_running"])
+                self.assertFalse(busy["runtime_running"])
+
+                tasks.bridge.statuses[task_id] = "idle"
+                tasks.runtime_running.add(task_id)
+                executing = tasks.snapshot(task_id)
+                self.assertTrue(executing["snapshot_stale"])
+                self.assertFalse(executing["agent_running"])
+                self.assertTrue(executing["runtime_running"])
+                tasks.runtime_running.remove(task_id)
             tasks.snapshots.clear()
             cold = tasks.snapshot(self.workflow.task_id)
             self.assertTrue(cold["snapshot_stale"])

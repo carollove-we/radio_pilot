@@ -215,10 +215,18 @@ class Tasks:
                     "simulation": None, "simulation_log": None, "delivery": None,
                     "context": None, "analysis": None, "layout": None, "runtime_mode": "host_direct",
                 }
-            agent = self.bridge.statuses.get(task_id, "idle")
-            result.update(project=project, status="running", snapshot_stale=True,
-                          agent_status=agent, agent_running=agent in {"running", "stopping"},
-                          runtime_running=True)
+            agent = self.bridge.statuses.get(
+                project.get("conversation_id", task_id),
+                self.bridge.statuses.get(task_id, "idle"),
+            )
+            result.update(
+                project=project,
+                status="running",
+                snapshot_stale=True,
+                agent_status=agent,
+                agent_running=agent in {"running", "stopping"},
+                runtime_running=task_id in self.runtime_running,
+            )
             return result
 
     @validated

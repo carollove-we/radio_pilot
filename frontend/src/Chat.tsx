@@ -15,17 +15,24 @@ function aborted(error: unknown) {
 }
 export function Chat({
   id,
-  busy,
-  agentStatus = busy ? "running" : "idle",
+  state,
   onError,
   title = "OpenCode Agent",
 }: {
   id: string;
-  busy: boolean;
-  agentStatus?: string;
+  state: Pick<
+    State,
+    "agent_running" | "agent_status" | "runtime_running" | "snapshot_stale"
+  >;
   onError: (error: Error) => void;
   title?: string;
 }) {
+  const {
+    agent_running: agentRunning = false,
+    agent_status: agentStatus = agentRunning ? "running" : "idle",
+    runtime_running: runtimeRunning = false,
+    snapshot_stale: snapshotStale = false,
+  } = state;
   const [text, setText] = useState("");
   const client = useQueryClient();
   const messages = useQuery({
@@ -35,7 +42,7 @@ export function Chat({
   const agents = useQuery({
     queryKey: ["agents", id],
     queryFn: () => api<Activity[]>(taskPath(id) + "/agents"),
-    refetchInterval: busy ? 2000 : false,
+    refetchInterval: agentRunning ? 2000 : false,
   });
   const latest = messages.data
     ?.filter((m) => m.info.role === "assistant")
@@ -93,6 +100,8 @@ export function Chat({
     onError,
   });
   const stopping = agentStatus === "stopping" || stop.isPending;
+  const sendBlocked =
+    agentRunning || runtimeRunning || snapshotStale || stopping || send.isPending;
   return (
     <div className="chat">
       <div className="chat-heading">
@@ -101,18 +110,29 @@ export function Chat({
           <small>Questions, explanations and flowgraph design</small>
         </div>
       </div>
-      {agentStatus === "stopped" && (
+      {agentStatus === "stopped" && !runtimeRunning && !snapshotStale && (
         <p className="notice">
           Agent stopped. Send a message to continue in this project with its
           conversation history.
         </p>
       )}
-      {busy && (
-        <CurrentAgent
-          activity={current}
-          delegation={delegation}
-          plannerTool={plannerTool}
-        />
+      {stopping ? (
+        <p className="notice" role="status">
+          正在停止 Agent…
+        </p>
+      ) : (
+        agentRunning && (
+          <CurrentAgent
+            activity={current}
+            delegation={delegation}
+            plannerTool={plannerTool}
+          />
+        )
+      )}
+      {runtimeRunning && (
+        <p className="notice" role="status">
+          流图运行中，停止或运行结束后可发送消息。
+        </p>
       )}
       {agents.error && (
         <p className="error">子 Agent 动态：{agents.error.message}</p>
@@ -178,8 +198,7 @@ export function Chat({
         className="chat-composer"
         onSubmit={(e) => {
           e.preventDefault();
-          if (text.trim() && !busy && !stopping && !send.isPending)
-            send.mutate();
+          if (text.trim() && !sendBlocked) send.mutate();
         }}
       >
         <textarea
@@ -198,7 +217,7 @@ export function Chat({
           </button>
           <button
             className="primary"
-            disabled={!text.trim() || busy || stopping || send.isPending}
+            disabled={!text.trim() || sendBlocked}
           >
             Send to Planner
           </button>

@@ -473,8 +473,7 @@ function Workspace({ id }: { id: string }) {
             <Chat
               id={id}
               title={data.project.title}
-              busy={busy}
-              agentStatus={data.agent_status}
+              state={data}
               onError={setError}
             />
           ) : tab === "Experiment" ? (
@@ -527,8 +526,7 @@ function Workspace({ id }: { id: string }) {
                 <Chat
                   id={id}
                   title={data.project.title}
-                  busy={busy}
-                  agentStatus={data.agent_status}
+                  state={data}
                   onError={setError}
                 />
               ) : (
