@@ -1414,3 +1414,72 @@ td small {
   gap: 6px;
   align-items: baseline;
 }
+
+.llm-usage {
+  width: min(100%, 960px);
+  margin: 0 auto;
+  padding: clamp(18px, 4vw, 40px);
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+}
+.llm-usage header p {
+  margin-top: 12px;
+  color: var(--muted);
+}
+.llm-usage header strong {
+  color: #233e35;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-roles {
+  list-style: none;
+  padding: 0;
+  margin: 24px 0 0;
+  display: grid;
+  gap: 20px;
+}
+.usage-role {
+  border: 1px solid #e0e9e5;
+  border-radius: 10px;
+  padding: 16px;
+}
+.usage-role h3 {
+  margin: 0 0 14px;
+}
+.usage-role small {
+  margin-left: 8px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.usage-bar-row {
+  display: grid;
+  grid-template-columns: minmax(72px, 110px) minmax(20px, 1fr) minmax(62px, auto);
+  align-items: center;
+  gap: 10px;
+  margin-top: 9px;
+  font-size: 12px;
+}
+.usage-bar-track {
+  background: #edf3f1;
+  height: 12px;
+  overflow: hidden;
+  border-radius: 4px;
+}
+.usage-bar {
+  height: 100%;
+  border-radius: 4px;
+}
+.usage-bar.input {
+  background: #32745e;
+}
+.usage-bar.reasoning {
+  background: #67579e;
+}
+.usage-bar.output {
+  background: #ab661a;
+}
+.usage-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

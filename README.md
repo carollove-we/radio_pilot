@@ -38,6 +38,10 @@ Analyst 输出中断的排查、隔离恢复方法及 65,536 预算仍耗尽的�
 已声明容量的模型按配置发送输出预算，并遵守显式
 Agent／进程上限。委派能明确回传模型输出超限，避免把中断误判为普通的未提交产物。
 
+Web 的 **Usage** 页按角色显示当前对话的输入、推理和其他输出 token。调用明细写入
+`.cache/gnu-radio-usage/<conversation_task_id>.jsonl`。待执行的方案见
+[Analyst 推理耗尽的控制变量实验](docs/analyst-limit-controlled-experiment.md)。
+
 WebUI 支持直接新建空对话和普通问答，使用 OpenCode 自动标题；设计进度显示原图与
 完整实验两次审核；设计选择器切换独立任务，Experiment 用只读完整图和右侧仿真结果呈现。见 [对话 UI 更新与检查](docs/2026-10-24-conversation-ui.md)。
 

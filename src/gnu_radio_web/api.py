@@ -5,6 +5,7 @@ from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
 
 from .credentials import Credentials
 from .errors import WebError
+from .llm_usage import usage_summary
 from .models import (
     ApiConnection,
     ApiKey,
@@ -190,6 +191,14 @@ def routes(tasks, runtime, spawn):
     async def artifact(task_id: str, path: str):
         tasks.project(task_id)
         return tasks.artifacts.read(task_id, path)
+
+    @router.get("/tasks/{task_id}/llm-usage")
+    async def llm_usage(task_id: str):
+        project = tasks.project(task_id)
+        return await asyncio.to_thread(
+            usage_summary, tasks.settings.root, project.get("conversation_id", task_id),
+            project["session_id"],
+        )
 
     @router.get("/tasks/{task_id}/messages")
     async def messages(task_id: str):

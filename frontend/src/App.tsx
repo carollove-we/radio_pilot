@@ -14,6 +14,7 @@ import { DesignSelector } from "./DesignSelector";
 import { Variables } from "./Variables";
 import { ApiSettings } from "./ApiSettings";
 import { Execution } from "./Execution";
+import { LlmUsage } from "./LlmUsage";
 export function App() {
   const [task, setTask] = useState(location.hash.slice(1));
   useEffect(() => {
@@ -344,7 +345,7 @@ function Workspace({ id }: { id: string }) {
     setTab(
       tabs.includes(preferredTab as Tab) &&
         (state.data.ir ||
-          ["Graph", "Agent", "Experiment", "Logs", "Artifacts"].includes(
+          ["Graph", "Agent", "Experiment", "Usage", "Logs", "Artifacts"].includes(
             preferredTab as string,
           ))
         ? (preferredTab as Tab)
@@ -395,7 +396,7 @@ function Workspace({ id }: { id: string }) {
     <div
       className={
         "workspace" +
-        (tab === "Agent"
+        (tab === "Agent" || tab === "Usage"
           ? " conversation-view"
           : tab === "Experiment"
             ? " experiment-view"
@@ -417,7 +418,7 @@ function Workspace({ id }: { id: string }) {
           .filter(
             (t) =>
               ir ||
-              ["Graph", "Agent", "Experiment", "Logs", "Artifacts"].includes(
+              ["Graph", "Agent", "Experiment", "Usage", "Logs", "Artifacts"].includes(
                 t,
               ) ||
               (t === "TaskSpec" && data.task_spec),
@@ -484,6 +485,8 @@ function Workspace({ id }: { id: string }) {
             />
           ) : tab === "Execution" ? (
             <Execution id={id} state={data} />
+          ) : tab === "Usage" ? (
+            <LlmUsage id={id} active={Boolean(data.agent_running)} />
           ) : tab === "Logs" ? (
             <>
               <details className="event-log">

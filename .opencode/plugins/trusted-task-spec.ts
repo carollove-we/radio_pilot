@@ -21,6 +21,7 @@ import { publishContract, jsonTool } from "../lib/json-schema";
 import { readContext } from "../lib/context-reader";
 import { failureAttempt } from "../lib/failure-progress";
 import { applyOutputBudget } from "../lib/output-budget";
+import { collectUsage, declaredLimit, usageHeader } from "../lib/llm-usage";
 
 const guardedTools = new Set([
   "gnu-radio-flowgraph-ir_emit",
@@ -37,6 +38,11 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
   // messages / completed clarification answers, plus the first use after restart.
   const captured = new Map<string, TaskState>();
   const roots = new Map<string, any>();
+  const llmUsage = collectUsage(worktree);
+  const observedProviders = new Set<string>();
+  const callHeaders = new WeakMap<object, Map<string, string>>();
+  const plannerPhases = new Map<string, { taskID: string; phase?: string }>();
+  const usageAssignments = new Map<string, { state: TaskState; assignment: Assignment }>();
   const pending = new Map<
     string,
     {
@@ -352,14 +358,86 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     return state;
   }
 
+  async function callAttribution(sessionID: string, role: string) {
+    const root = await rootSession(sessionID);
+    const conversation = stateForTaskID(worktree, taskIDForSession(root.id));
+    const isRoot = sessionID === root.id;
+    let state = conversation;
+    let phase = "unknown";
+    if (isRoot) {
+      const active = activeState(worktree, root.id);
+      state = role === "title" ? conversation : active;
+      const stage = plannerPhases.get(sessionID);
+      phase = (stage?.taskID === state.taskID ? stage.phase : undefined)
+        ?? (state.taskID === conversation.taskID ? "conversation" : "planning");
+    } else {
+      const assigned = usageAssignments.get(sessionID);
+      if (assigned) {
+        state = assigned.state;
+        phase = assigned.assignment.stage;
+      } else {
+        const pendingForRole = [...pending.values()].filter(
+          (call) => call.parentSession === root.id && call.role === role,
+        );
+        const pinned = await readFile(conversationBindings(root.id, sessionID), "utf8")
+          .then(JSON.parse, () => null);
+        if (pendingForRole.length === 1 && (!pinned?.taskID || pinned.taskID === pendingForRole[0].state.taskID)) {
+          state = pendingForRole[0].state;
+          phase = pendingForRole[0].assignment.stage;
+        } else if (pinned?.taskID) {
+          state = stateForTaskID(worktree, pinned.taskID);
+          const handoff = await binding(state, sessionID).catch(() => null);
+          phase = handoff?.assignment?.stage ?? "unknown";
+        }
+      }
+    }
+    const [metadata, epoch] = await Promise.all(
+      ["design.json", "task-epoch.json"].map((name) =>
+        readFile(path.join(state.stateDir, name), "utf8").then(JSON.parse, () => null),
+      ),
+    );
+    if (!isRoot && metadata && metadata.conversation_id !== conversation.taskID)
+      throw new Error("LLM call belongs to another conversation");
+    return {
+      root_session_id: root.id,
+      session_id: sessionID,
+      conversation_id: conversation.taskID,
+      task_id: state.taskID,
+      task_name: metadata?.title ?? root.title ?? state.taskID,
+      epoch: epoch?.task_id === state.taskID && epoch.session_id === root.id
+        && Number.isSafeInteger(epoch.epoch) ? epoch.epoch : null,
+      stage: ["title", "compaction", "summary"].includes(role) ? role : phase,
+    };
+  }
+
   return {
+    config: async (config) => {
+      for (const [id, provider] of Object.entries(config.provider ?? {})) {
+        if (provider.npm !== "@ai-sdk/openai-compatible") continue;
+        const options = provider.options ??= {};
+        const customFetch = typeof options.fetch === "function" ? options.fetch as typeof fetch : fetch;
+        options.fetch = llmUsage.fetchFor(customFetch);
+        observedProviders.add(id);
+      }
+    },
     event: async ({ event }) => {
+      if (event.type === "session.status") {
+        const { sessionID, status } = event.properties;
+        if (status.type === "retry") llmUsage.retry(sessionID, status);
+        if (status.type === "idle") llmUsage.idle(sessionID);
+        return;
+      }
+      if (event.type === "session.idle") {
+        llmUsage.idle(event.properties.sessionID);
+        return;
+      }
       if (event.type !== "session.created") return;
       const info = event.properties.info;
       const calls = [...pending.values()].filter(
         (p) => p.parentSession === info.parentID,
       );
       if (calls.length === 1 && info.parentID) {
+        usageAssignments.set(info.id, calls[0]);
         const file = conversationBindings(info.parentID, info.id);
         await mkdir(path.dirname(file), { recursive: true });
         await writeFile(file, JSON.stringify(calls[0].state));
@@ -416,6 +494,34 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         output,
         process.env.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX,
       );
+      if (!observedProviders.has(input.model.providerID)) return;
+      try {
+        const context = await callAttribution(input.sessionID, input.agent);
+        const id = llmUsage.begin({
+          ...context,
+          role: input.agent,
+          model: input.model.id,
+          provider: input.model.providerID,
+          user_message_id: input.message.id,
+          context_limit: declaredLimit(input.model.limit.context),
+          output_limit: declaredLimit(output.maxOutputTokens),
+        });
+        const key = input.sessionID + "/" + input.agent;
+        const headers = callHeaders.get(input.message) ?? new Map<string, string>();
+        headers.set(key, id);
+        callHeaders.set(input.message, headers);
+      } catch {
+        llmUsage.warn();
+      }
+    },
+    "chat.headers": async (input, output) => {
+      const calls = callHeaders.get(input.message);
+      const key = input.sessionID + "/" + input.agent;
+      const id = calls?.get(key);
+      if (id) {
+        calls?.delete(key);
+        output.headers[usageHeader] = id;
+      }
     },
     "experimental.chat.system.transform": async (input, output) => {
       if (!input.sessionID) return;
@@ -424,6 +530,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       const state = activeState(worktree, root.id);
       bindSessionState(root.id, state);
       const stage = await plannerStage(state);
+      plannerPhases.set(input.sessionID, { taskID: state.taskID, phase: stage.phase });
       output.system.push(
         `Verified artifact_task_id=${state.taskID}. Use this task ID for workflow and context tools. Respond to the user's current intent; ordinary conversation does not require a flowgraph or workflow execution. Load skill gnu-radio-workflow when organizing design, review or recovery. Host status is advisory: ${stage.instruction}`,
       );
@@ -563,6 +670,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
                 ([k, v]) => prior.assignment.artifact_refs[k] !== v,
               ),
             );
+            usageAssignments.set(resume, { state, assignment: stage.handoff });
             output.args.task_id = resume; // OpenCode resume SID, never the artifact task ID.
           }
           const attempt = failureAttempt(
@@ -628,6 +736,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
           assignment: delegated.assignment,
         }),
       );
+      usageAssignments.delete(session);
       if (
         delegated.role === "simulation-analyst" &&
         delegated.assignment.stage !== "diagnostic"

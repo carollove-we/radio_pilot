@@ -8,6 +8,7 @@ export const tabs = [
   "Execution",
   "Generated GRC",
   "Generated Python",
+  "Usage",
   "Logs",
   "Artifacts",
 ] as const;
