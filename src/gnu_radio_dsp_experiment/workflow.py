@@ -34,6 +34,8 @@ from gnu_radio_artifacts.attempts import (
     publish_attempt,
 )
 from gnu_radio_compile.compiler import GrcCompiler
+from gnu_radio_compile.bundle import compile_outputs, module_path, python_modules
+from gnu_radio_artifacts.sandbox import isolated_command
 from gnu_radio_flowgraph_ir.current import (
     invalidate_after,
     require_current_ir,
@@ -489,10 +491,11 @@ class DspExperimentWorkflow:
             compiled.mkdir()
             result = process_result(GrcCompiler.command, GrcCompiler.compile_command(grc, compiled),
                                           staging, self.timeout_seconds)
+            python = compiled / f"{self.task_id.replace('-', '_')}.py"
+            modules = compile_outputs(grc, python, result)
+            success = modules is not None
             log = staging / "compile.log"
             log.write_text(result["stdout"] + result["stderr"], encoding="utf-8")
-            python = compiled / f"{self.task_id.replace('-', '_')}.py"
-            success = result["exit_code"] == 0 and not result["timed_out"] and python.is_file()
             report = {
                 "schema_version": "dsp-compile-run/v1", "task_id": self.task_id, "attempt_id": attempt_id,
                 "experiment_id": experiment["artifact"]["experiment_id"],
@@ -503,6 +506,7 @@ class DspExperimentWorkflow:
                 "diagnostic_excerpt": (result["stderr"] or result["stdout"])[:8192],
                 "log_sha256": _sha256(log), "python_sha256": _sha256(python) if success else None,
                 "python_path": relative_path(destination / "compiled" / python.name) if success else None,
+                **({"python_modules": modules} if modules else {}),
                 "recorded_at": _now(),
             }
             report["report_id"] = _id("dsp-compile-report", report)
@@ -531,9 +535,10 @@ class DspExperimentWorkflow:
         if report["outcome"] == "compiled":
             python = destination / "compiled" / f"{self.task_id.replace('-', '_')}.py"
             if (absolute_path(report["python_path"]) != python or not python.is_file() or
-                python.is_symlink() or report["python_sha256"] != _sha256(python)):
+                python.is_symlink() or report["python_sha256"] != _sha256(python) or
+                python_modules(grc, python) != report.get("python_modules", {})):
                 raise ValueError("DSP compiled Python was modified")
-        elif report["python_path"] is not None or report["python_sha256"] is not None:
+        elif report["python_path"] is not None or report["python_sha256"] is not None or report.get("python_modules"):
             raise ValueError("failed DSP compilation claims Python")
         return report
 
@@ -587,7 +592,13 @@ class DspExperimentWorkflow:
             staging = Path(directory)
             for output in outputs:
                 (staging / output["path"]).parent.mkdir(parents=True, exist_ok=True)
-            command = ExperimentRunner.host_command(absolute_path(compilation["python_path"]))
+            entry = absolute_path(compilation["python_path"])
+            command = ExperimentRunner.host_command(entry)
+            if compilation.get("python_modules"):
+                command = isolated_command(command, staging, readonly=(
+                    entry, *(module_path(entry, name) for name in compilation["python_modules"]),
+                    *(absolute_path(item["path"]) for item in inputs),
+                ))
             result = process_result(ExperimentRunner.command, command, staging, self.timeout_seconds,
                                                 **({"output_callback": self.output_callback} if self.output_callback else {}))
             log = staging / "runtime.log"
@@ -723,6 +734,7 @@ class DspExperimentWorkflow:
             "compile_outcome": compilation["outcome"],
             "python_path": compilation["python_path"],
             "python_sha256": compilation["python_sha256"],
+            **({"python_modules": compilation["python_modules"]} if compilation.get("python_modules") else {}),
             "route": "release" if compilation["outcome"] == "compiled" else "needs_attribution",
             "diagnostic_excerpt": compilation["diagnostic_excerpt"],
         }

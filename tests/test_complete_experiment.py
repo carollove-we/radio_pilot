@@ -15,8 +15,9 @@ from .test_simulation import _fixture, _installed_grc
 from .review_evidence import evidence_args
 
 
-def complete_fixture(root):
-    fixture, _ = _fixture(root, output_path=str(root / "final.wav"))
+def complete_fixture(root, *, edit_ir=None):
+    fixture, _ = _fixture(root, output_path=str(root / "final.wav"),
+                          edit_ir=edit_ir, generate_grc=edit_ir is None)
     state = fixture.state_dir
     spec = TaskSpecStore().load(state)
     original = json.loads((state / "flowgraph-ir.json").read_text())

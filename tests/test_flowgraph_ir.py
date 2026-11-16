@@ -117,7 +117,7 @@ def flowgraph_document() -> dict:
             {
                 "id": "source",
                 "block_id": "blocks_file_source",
-                "role": "IQ file source",
+                "description": "IQ file source",
                 "parameters": {
                     "file": {"kind": "asset_ref", "asset_id": "iq_input"},
                     "type": {"kind": "catalog_symbol", "value": "complex"},
@@ -126,13 +126,13 @@ def flowgraph_document() -> dict:
             {
                 "id": "envelope",
                 "block_id": "blocks_complex_to_mag",
-                "role": "AM envelope detector",
+                "description": "AM envelope detector",
                 "parameters": {},
             },
             {
                 "id": "sink",
                 "block_id": "blocks_wavfile_sink",
-                "role": "WAV output",
+                "description": "WAV output",
                 "parameters": {
                     "file": {"kind": "asset_ref", "asset_id": "wav_output"},
                     "samp_rate": {

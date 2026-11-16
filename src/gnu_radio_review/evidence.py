@@ -233,8 +233,8 @@ def bundle(scope: str, context: dict, spec: dict, stage: str | None = None) -> d
         experiment = content.get("experiment")
         if experiment:
             content["experiment"] = {k: v for k, v in experiment.items() if k != "simulation_flowgraph"}
-            content["experiment"]["document"].pop("simulation_flowgraph", None)
-            content["simulation_graph"] = experiment["simulation_flowgraph"]
+            submitted = content["experiment"]["document"].pop("simulation_flowgraph")
+            content["simulation_graph"] = {**experiment["simulation_flowgraph"], "nodes": submitted["nodes"]}
     from .stages import STAGES, assignment
 
     definition = (

@@ -1,0 +1,100 @@
+"""Embedded Python is part of the original IR, with a declared port contract."""
+
+import ast
+import math
+
+EPB_ID = "epy_block"
+PORT_FIELDS = ("id", "domain", "dtype", "vlen")
+
+
+def _finite(value):
+    if isinstance(value, list):
+        return all(_finite(item) for item in value)
+    if isinstance(value, dict):
+        return all(_finite(item) for item in value.values())
+    return not isinstance(value, float) or math.isfinite(value)
+
+
+def resolve_embedded_parameters(node, variables):
+    parameters = {}
+    for name, binding in node["parameters"].items():
+        kind = binding["kind"]
+        if kind == "variable_ref":
+            variable_id = binding["variable_id"]
+            binding = variables.get(variable_id)
+            if binding is None:
+                raise ValueError(f"EPB {node['id']} parameter {name} uses unknown variable {variable_id}")
+        elif kind != "literal":
+            raise ValueError(f"EPB {node['id']} parameter {name} requires a literal or variable_ref")
+        value = binding["value"]
+        value_type = binding["value_type"]
+        if not _finite(value):
+            raise ValueError(f"EPB {node['id']} parameter {name} requires finite values")
+        if value_type == "integer":
+            value = int(value)
+        parameters[name] = {"kind": "literal", "value_type": value_type, "value": value}
+    return parameters
+
+
+def embedded_ports(node, parameters):
+    definition = node.get("embedded_python")
+    if definition is None:
+        raise ValueError(f"EPB {node['id']} requires embedded_python")
+    result = {}
+    for direction in ("inputs", "outputs"):
+        result[direction] = []
+        for port in definition[direction]:
+            vlen = port["vlen"]
+            if isinstance(vlen, dict):
+                name = vlen["parameter_ref"]
+                binding = parameters.get(name)
+                if not binding or binding["value_type"] != "integer" or binding["value"] < 1:
+                    raise ValueError(f"EPB {node['id']} {direction} port {port['id']} vlen requires a positive integer parameter: {name}")
+                vlen = binding["value"]
+            result[direction].append({
+                **port,
+                "label": port.get("label", port["id"]),
+                "vlen": int(vlen),
+                "optional": port["domain"] == "message",
+            })
+    if parameters:
+        result["parameter_types"] = {key: binding["value_type"] for key, binding in parameters.items()}
+        result["parameter_values"] = {key: binding["value"] for key, binding in parameters.items()}
+    return result
+
+
+def embedded_constructor(node):
+    tree = ast.parse(node["embedded_python"]["source"], filename=f"EPB {node['id']}")
+    classes = [item for item in tree.body if isinstance(item, ast.ClassDef) and item.name == "blk"]
+    constructors = [
+        item.args for cls in classes for item in cls.body
+        if isinstance(item, ast.FunctionDef) and item.name == "__init__"
+    ]
+    prefix = f"EPB {node['id']} with parameters"
+    if len(classes) != 1 or len(constructors) != 1:
+        raise ValueError(f"{prefix} requires class blk with an explicit __init__")
+    args = constructors[0]
+    if not args.args or args.posonlyargs or args.kwonlyargs or args.vararg or args.kwarg:
+        raise ValueError(f"{prefix} requires named positional constructor arguments")
+    names = {arg.arg for arg in args.args[1:]}
+    expected = set(node["parameters"])
+    if names != expected:
+        raise ValueError(f"{prefix} must bind all constructor arguments: expected {sorted(names)}, got {sorted(expected)}")
+    return tree, args
+
+
+def validate_embedded(node, ports):
+    for direction in ("inputs", "outputs"):
+        entries = ports[direction]
+        if len({port["id"] for port in entries}) != len(entries):
+            raise ValueError(f"EPB {node['id']} has duplicate {direction} port IDs")
+        for port in entries:
+            message = port["domain"] == "message"
+            if message != (port["dtype"] == "message") or (message and port["vlen"] != 1):
+                raise ValueError(f"EPB {node['id']} has an invalid {direction} port: {port['id']}")
+    try:
+        compile(node["embedded_python"]["source"], f"EPB {node['id']}", "exec")
+    except (SyntaxError, ValueError) as error:
+        raise ValueError(f"EPB {node['id']} has invalid Python source: {error}") from error
+    if node["parameters"]:
+        embedded_constructor(node)

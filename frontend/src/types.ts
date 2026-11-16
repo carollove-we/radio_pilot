@@ -40,13 +40,16 @@ export type InstancePorts = Record<
     definition_source?: string;
     definition_sha256?: string;
     parameter_types?: Record<string, string>;
+    parameter_values?: Record<string, unknown>;
   }
 >;
 export type IRNode = {
   id: string;
   block_id: string;
-  role: string;
+  description?: string;
+  role?: string;
   parameters: Record<string, Binding>;
+  embedded_python?: { source: string; inputs: Port[]; outputs: Port[] };
 };
 export type IRConnection = {
   from: { node: string; port: string };
@@ -108,7 +111,8 @@ export type State = {
   simulation_log?: string | null;
   delivery: unknown;
   context: {
-    experiment?: { artifact: { experiment_id: string } };
+    experiment?: { artifact: { experiment_id: string }; simulation_flowgraph?: IR };
+    simulation_ports?: InstancePorts;
     review?: { review_id: string };
     [key: string]: unknown;
   } | null;

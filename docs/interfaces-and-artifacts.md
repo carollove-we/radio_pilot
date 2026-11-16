@@ -69,3 +69,21 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 同一设计替换需求、原图或实验时删除被替代方案及相关审查／运行目录，不保证旧方案完整可追溯。同一当前方案重试保留 attempt，直至方案替换；聊天和偶存上下文不构成历史归档。旧 core／实验 v1–v2／独立 simulation 没有兼容入口；现存缓存不自动迁移或清除，需要新建当前设计。进程中断且无最终报告显示 interrupted，不能当作成功。更多证据分页和阅读凭据规则见 [context-handoffs.md](context-handoffs.md)。
 
 异常在返回前持久化 attempt 工作区、日志及 traceback；CLI／工具返回 failure_artifact_id 与 read_with，Agent 可通过 context_read 直接取回诊断。失败 marker 不发布成功报告。编译、实验、测量与最终执行共用后代监督器，正常退出也会回收脱离进程组的后代。
+
+## Embedded Python Block
+
+流图节点使用 `description` 描述用途，旧产物可读取历史 `role` 字段。Planner 直接在
+原图 IR 声明 `block_id: epy_block` 和 `embedded_python: {source, inputs, outputs}`。
+安装块通过目录工具检索，EPB 按当前 IR 节点读取。EPB 端口声明 `id`、`domain`、
+`dtype`、`vlen` 和可选 `label`。`vlen` 可通过 `{"parameter_ref": "fft_size"}`
+引用正整数参数。Graph 和 Experiment 使用解析出的端口和有效参数，Python 源码可只读查看。
+
+可配置 EPB 在 `class blk` 的 `__init__` 中使用具名位置参数，同名 IR `parameters`
+接受类型化字面值或变量引用。编译器用冻结值设置生成源码的构造默认值，核对 GRC
+读出的参数和端口。固定配置可使用 `parameters: {}`。源码和绑定计入 IR 内容 ID。
+
+实验图以 `original_epb` 引用原图节点，提交同一块类型和空参数，由后端继承冻结的
+有效参数。结构校验和审查
+可直接读取声明和源码。已审批 EPB 的 GRC 生成、编译和离线仿真使用 Linux
+Bubblewrap（`bwrap` 和可用的用户命名空间）。生成时核对端口，编译时校验随主程序
+生成的 Python 模块。原图 GRC 在实验预测通过后生成。

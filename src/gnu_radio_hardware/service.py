@@ -27,6 +27,8 @@ from gnu_radio_flowgraph_ir.current import (
     write_pointer,
 )
 from gnu_radio_flowgraph_ir.paths import absolute_path
+from gnu_radio_flowgraph_ir.embedded import EPB_ID
+from gnu_radio_compile.bundle import module_path
 from gnu_radio_validation import validated
 
 from .configuration import requests
@@ -108,6 +110,7 @@ class HardwareExecution:
                 )
             )
             for n in ir["nodes"]
+            if n["block_id"] != EPB_ID
         }
         binding = {
             "flowgraph_ir_id": ir["artifact"]["ir_id"],
@@ -165,6 +168,7 @@ class HardwareExecution:
             {
                 m
                 for n in context["ir"]["nodes"]
+                if n["block_id"] != EPB_ID
                 for m in next(
                     b for b in context["index"]["blocks"] if b["id"] == n["block_id"]
                 ).get("modules", [])
@@ -394,16 +398,22 @@ class HardwareExecution:
                         )
                     # Snapshot code bytes; worker executes these verified bytes.
                     source = directory / "approved.py"
-                    source.write_bytes(
-                        absolute_path(context["compiled"]["python_path"]).read_bytes()
-                    )
-                    if _sha256(source) != context["compiled"]["python_sha256"]:
+                    compiled = context["compiled"]
+                    entry = absolute_path(compiled["python_path"])
+                    source.write_bytes(entry.read_bytes())
+                    if _sha256(source) != compiled["python_sha256"]:
                         raise ValueError("approved Python changed")
+                    for name, digest in compiled.get("python_modules", {}).items():
+                        target = directory / name
+                        target.write_bytes(module_path(entry, name).read_bytes())
+                        if _sha256(target) != digest:
+                            raise ValueError(f"approved Python module changed: {name}")
                 write_pointer(
                     directory / "request.json",
                     {
                         "python_path": str(source),
                         "python_sha256": context["compiled"]["python_sha256"],
+                        "python_modules": context["compiled"].get("python_modules", {}),
                         "task_id": self.task_id,
                         "output": str(directory),
                         "gui": context["gui"],

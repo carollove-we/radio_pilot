@@ -37,7 +37,8 @@ def _installed_grc() -> bool:
 
 
 def _fixture(root: Path, output_path: str | None = None,
-             hardware_required: bool = False) -> tuple[SimpleNamespace, Path]:
+             hardware_required: bool = False, *, edit_ir=None,
+             generate_grc: bool = True) -> tuple[SimpleNamespace, Path]:
     task_id = SIMULATION_TASK_ID
     conversation = root / task_id
     store = TaskSpecStore()
@@ -78,6 +79,8 @@ def _fixture(root: Path, output_path: str | None = None,
     document["nodes"][0]["parameters"]["repeat"] = {
         "kind": "catalog_symbol", "value": "False",
     }
+    if edit_ir:
+        edit_ir(document)
     ir = FlowgraphIrRecorder().record(document, index, environment)
     active = advance_active_ir(state, ir["artifact"]["ir_id"], changed=True, previous=None)
     write_pointer(state / "flowgraph-ir.json", ir)
@@ -110,7 +113,8 @@ def _fixture(root: Path, output_path: str | None = None,
     reader.bind(review["artifact"]["review_id"],
                 reader.approve(proof["reviewer_session"], proof["evidence_receipt"]))
     grc = state / "generated" / ir["artifact"]["ir_id"] / f"{task_id}.grc"
-    GrcEmitter().emit(ir, task_id, grc)
+    if generate_grc:
+        GrcEmitter().emit(ir, task_id, grc)
     fixture = SimpleNamespace(state_dir=state, task_id=task_id, block_index=root / "index.json", environment=root / "environment.json")
     fixture._compiler = lambda: GrcCompiler(state, task_id, fixture.block_index, fixture.environment)
     return fixture, grc

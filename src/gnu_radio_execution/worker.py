@@ -3,11 +3,13 @@
 import argparse
 import hashlib
 import signal
+import sys
 import threading
 import time
 import types
 from pathlib import Path
 
+from gnu_radio_compile.bundle import module_path
 from gnu_radio_flowgraph_ir.current import write_pointer
 from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_validation import read_json
@@ -38,6 +40,13 @@ def run(request):
         data = source.read_bytes()
         if hashlib.sha256(data).hexdigest() != request["python_sha256"]:
             raise ValueError("approved Python hash changed")
+        modules = {}
+        for name, digest in request.get("python_modules", {}).items():
+            path = module_path(source, name)
+            code = path.read_bytes()
+            if hashlib.sha256(code).hexdigest() != digest:
+                raise ValueError(f"approved Python module hash changed: {name}")
+            modules[path] = code
         for item in request["inputs"]:
             if (
                 hashlib.sha256(absolute_path(item["path"]).read_bytes()).hexdigest()
@@ -48,6 +57,11 @@ def run(request):
             from PyQt5 import Qt
 
             app = Qt.QApplication([])
+        for path, code in modules.items():
+            embedded = types.ModuleType(path.stem)
+            embedded.__file__ = str(path)
+            sys.modules[path.stem] = embedded
+            exec(compile(code, str(path), "exec"), embedded.__dict__)
         module = types.ModuleType("approved_flowgraph")
         module.__file__ = str(source)
         exec(compile(data, str(source), "exec"), module.__dict__)  # noqa: S102 - verified generated graph

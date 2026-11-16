@@ -12,6 +12,7 @@ from gnu_radio_flowgraph_ir.current import (
     task_binding,
 )
 from gnu_radio_flowgraph_ir.paths import relative_path
+from gnu_radio_flowgraph_ir.embedded import EPB_ID, resolve_embedded_parameters
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_review.task_spec import TaskSpecStore
 
@@ -32,10 +33,28 @@ def validate(workflow, document):
     if graph["hardware_binding"]["required"] or graph["hardware_binding"]["devices"]:
         raise ValueError("experiment must be hardware-free")
     blocks = {b["id"]: b for b in index["blocks"]}
+    original_epbs = {n["id"]: n for n in original["nodes"] if n["block_id"] == EPB_ID}
+    original_variables = {v["id"]: v for v in original["variables"]}
+    exercised = set()
     for node in graph["nodes"]:
+        reference = node.pop("original_epb", None)
+        if node["block_id"] == EPB_ID:
+            if reference not in original_epbs:
+                raise ValueError(f"EPB {node['id']} must reference an approved original EPB")
+            if node["parameters"]:
+                raise ValueError(f"EPB {node['id']} inherits parameters from its approved original EPB")
+            original_node = original_epbs[reference]
+            node["embedded_python"] = copy.deepcopy(original_node["embedded_python"])
+            node["parameters"] = resolve_embedded_parameters(original_node, original_variables)
+            exercised.add(reference)
+            continue
+        if reference is not None:
+            raise ValueError(f"original_epb requires block_id={EPB_ID}")
         block = blocks.get(node["block_id"])
         if block is None or _external_device_or_network(node["block_id"], block):
             raise ValueError("experiment cannot use hardware, GUI or network blocks")
+    if missing := sorted(set(original_epbs) - exercised):
+        raise ValueError(f"experiment must include original EPBs: {', '.join(missing)}")
     FlowgraphReferenceValidator().validate(graph, index, environment)
     plan = document["simulation_plan"]
     fixtures = {f["asset_id"] for f in plan["fixtures"]}

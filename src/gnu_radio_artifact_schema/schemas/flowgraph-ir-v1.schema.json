@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://gnu-radio-agent.local/schemas/flowgraph-ir-v1.schema.json",
   "title": "GNU Radio executable flowgraph IR draft v1",
-  "description": "Planner-authored, reviewer-facing flowgraph specification. It contains no arbitrary Python expressions and forbids system-owned artifact metadata.",
+  "description": "Planner-authored, reviewer-facing flowgraph. Parameters are data. Embedded Python source is declared explicitly on epy_block nodes.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -88,15 +88,16 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "block_id", "role", "parameters"],
+        "required": ["id", "block_id", "description", "parameters"],
         "properties": {
           "id": {"type": "string", "minLength": 1},
           "block_id": {"type": "string", "minLength": 1},
-          "role": {"type": "string", "minLength": 1},
+          "description": {"type": "string", "minLength": 1},
           "parameters": {
             "type": "object",
             "additionalProperties": {"$ref": "#/$defs/parameter_binding"}
           },
+          "embedded_python": {"$ref": "#/$defs/embedded_python"},
           "notes": {"type": "string"}
         }
       }
@@ -151,6 +152,39 @@
     }
   },
   "$defs": {
+    "embedded_python": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Complete GNU Radio EPB source and its declared ports. Configurable class blk constructor arguments are bound by the node's typed literal or variable_ref parameters.",
+      "required": ["source", "inputs", "outputs"],
+      "properties": {
+        "source": {"type": "string", "minLength": 1, "maxLength": 100000},
+        "inputs": {"type": "array", "items": {"$ref": "#/$defs/embedded_port"}},
+        "outputs": {"type": "array", "items": {"$ref": "#/$defs/embedded_port"}}
+      }
+    },
+    "embedded_port": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "domain", "dtype", "vlen"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "label": {"type": "string", "minLength": 1},
+        "domain": {"enum": ["stream", "message"]},
+        "dtype": {"enum": ["complex", "float", "int", "short", "byte", "message"]},
+        "vlen": {
+          "oneOf": [
+            {"type": "integer", "minimum": 1},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["parameter_ref"],
+              "properties": {"parameter_ref": {"type": "string", "minLength": 1}}
+            }
+          ]
+        }
+      }
+    },
     "complex_value": {
       "type": "object", "additionalProperties": false,
       "required": ["real", "imag"],

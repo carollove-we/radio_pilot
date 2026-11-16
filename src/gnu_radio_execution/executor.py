@@ -212,6 +212,7 @@ class FinalFlowgraphExecutor:
             "compile_outcome": "compiled",
             "python_path": compiled["python_path"],
             "python_sha256": compiled["python_sha256"],
+            **({"python_modules": compiled["python_modules"]} if compiled.get("python_modules") else {}),
             "grc_path": compiled["grc_path"],
             "grc_sha256": compiled["grc_sha256"],
         }
@@ -222,7 +223,7 @@ class FinalFlowgraphExecutor:
         ir, _, index, _ = self.workflow.original()
         blocks = {b["id"]: b for b in index["blocks"]}
         hardware = ir["hardware_binding"]["required"] or any(
-            blocks[n["block_id"]].get("semantics", {}).get("hardware_related")
+            blocks.get(n["block_id"], {}).get("semantics", {}).get("hardware_related")
             or n["block_id"].startswith(
                 ("uhd_", "soapy_", "osmosdr_", "iio_", "audio_")
             )
@@ -290,6 +291,7 @@ class FinalFlowgraphExecutor:
             {
                 "python_path": str(source),
                 "python_sha256": compiled["python_sha256"],
+                "python_modules": compiled.get("python_modules", {}),
                 "task_id": self.task_id,
                 "output": str(directory),
                 "gui": context["gui"],

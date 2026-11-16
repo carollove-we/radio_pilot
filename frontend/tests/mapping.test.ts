@@ -3,6 +3,28 @@ import { mapIR } from "../src/mapping";
 import { defaultBinding } from "../src/Bindings";
 import type { IR, Block } from "../src/types";
 
+it("uses an EPB's instance ports and binds both ends of its connections", () => {
+  const graph = structuredClone(ir);
+  const input = { id: "0", domain: "stream", dtype: "complex", vlen: 1 };
+  const output = { id: "0", domain: "stream", dtype: "float", vlen: 2 };
+  graph.nodes[1] = {
+    id: "fft", block_id: "epy_block", description: "Custom FFT", parameters: {},
+    embedded_python: { source: "class blk: pass", inputs: [input], outputs: [output] },
+  };
+  graph.nodes.push({ ...graph.nodes[1], id: "peaks", description: "Peaks" });
+  graph.connections[0].to.port = "0";
+  graph.connections.push({ from: { node: "fft", port: "1" }, to: { node: "peaks", port: "0" } });
+  const resolved = {
+    fft: { inputs: [input], outputs: [output, { ...output, id: "1", vlen: 256 }] },
+    peaks: { inputs: [{ ...output, vlen: 256 }], outputs: [output] },
+  };
+  const mapped = mapIR(graph, registry, null, resolved);
+  expect(mapped.nodes[1].data.registry?.outputs.map((p) => p.vlen)).toEqual([2, 256]);
+  expect(mapped.nodes[2].data.registry?.inputs[0].vlen).toBe(256);
+  expect(mapped.nodes[2].data.registry?.label).toBe("Peaks");
+  expect(mapped.edges[1]).toMatchObject({ source: "fft", sourceHandle: "1", target: "peaks", targetHandle: "0" });
+});
+
 it("uses resolved instance ports instead of catalog multiplicity templates", () => {
   const changed = structuredClone(ir);
   changed.nodes.push({ ...changed.nodes[0], id: "src2" });

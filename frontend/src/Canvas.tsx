@@ -14,7 +14,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { IR, Block, Layout, Operation, InstancePorts } from "./types";
-import { mapIR, type FlowNode } from "./mapping";
+import { mapIR, portType, type FlowNode } from "./mapping";
 import { useWorkspace } from "./store";
 function BlockNode({ data, selected }: NodeProps<FlowNode>) {
   const { node, registry } = data;
@@ -30,7 +30,9 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
         <span className="node-icon">∿</span>
         <div>
           <strong>{node.id}</strong>
-          <small>{node.block_id}</small>
+          <small title={node.block_id}>
+            {node.embedded_python ? registry?.label ?? node.block_id : node.block_id}
+          </small>
         </div>
       </div>
       <div className="node-params">
@@ -52,7 +54,7 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
             <div
               className="port"
               key={p.id}
-              title={`${p.domain} · ${p.dtype} · vlen=${p.vlen ?? 1}`}
+              title={`${p.domain} · ${portType(p)}`}
             >
               <Handle
                 type="target"
@@ -61,8 +63,7 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
                 style={{ top: 12 + index * 24 }}
               />
               <span>
-                in {p.id} · {p.dtype_options?.join("/") ?? p.dtype}
-                {Number(p.vlen) > 1 ? `[${p.vlen}]` : ""}
+                in {p.label && p.label !== p.id ? p.label : p.id} · {portType(p)}
               </span>
             </div>
           ))}
@@ -72,11 +73,10 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
             <div
               className="port right"
               key={p.id}
-              title={`${p.domain} · ${p.dtype} · vlen=${p.vlen ?? 1}`}
+              title={`${p.domain} · ${portType(p)}`}
             >
               <span>
-                {p.dtype_options?.join("/") ?? p.dtype}
-                {Number(p.vlen) > 1 ? `[${p.vlen}]` : ""} · out {p.id}
+                {portType(p)} · out {p.label && p.label !== p.id ? p.label : p.id}
               </span>
               <Handle
                 type="source"
@@ -102,6 +102,7 @@ export function Canvas({
   error,
   ports,
   readOnly = false,
+  onInspect,
 }: {
   ir: IR;
   registry: Block[];
@@ -111,6 +112,7 @@ export function Canvas({
   error?: string;
   ports?: InstancePorts;
   readOnly?: boolean;
+  onInspect?: (id: string | null) => void;
 }) {
   const [nodes, setNodes] = useState<FlowNode[]>(
       () => mapIR(ir, registry, layout, ports).nodes,
@@ -119,6 +121,7 @@ export function Canvas({
       () => mapIR(ir, registry, layout, ports).edges,
     );
   const setSelected = useWorkspace((s) => s.setSelected);
+  const inspect = readOnly ? onInspect : setSelected;
   useEffect(() => {
     const mapped = mapIR(ir, registry, layout, ports);
     setNodes((current) => {
@@ -156,13 +159,13 @@ export function Canvas({
         onNodesChange={(changes) =>
           setNodes((n) => applyNodeChanges(changes, n))
         }
-        onNodeClick={readOnly ? undefined : (_, n) => setSelected(n.id)}
-        onPaneClick={readOnly ? undefined : () => setSelected(null)}
+        onNodeClick={inspect && ((_, n) => inspect(n.id))}
+        onPaneClick={inspect && (() => inspect(null))}
         onConnect={readOnly ? undefined : connect}
         nodesDraggable={!readOnly}
         nodesConnectable={!readOnly}
         edgesReconnectable={!readOnly}
-        elementsSelectable={!readOnly}
+        elementsSelectable={Boolean(inspect)}
         onNodeDragStop={(_, n) =>
           !readOnly &&
           saveLayout?.({

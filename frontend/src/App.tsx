@@ -273,6 +273,7 @@ function Workspace({ id }: { id: string }) {
     [error, setError] = useState<Error | null>(null),
     [events, setEvents] = useState<Record<string, unknown>[]>([]),
     [side, setSide] = useState<"properties" | "agent">("properties"),
+    [experimentSelected, setExperimentSelected] = useState<string | null>(null),
     [restored, setRestored] = useState(false);
   const create = useNewConversation(setError);
   const selected = useWorkspace((s) => s.selected),
@@ -393,6 +394,28 @@ function Workspace({ id }: { id: string }) {
     ir = data.ir,
     blocks = registry.data?.blocks ?? [],
     busy = executionRunning(data);
+  const experiment = tab === "Experiment";
+  const propertyGraph = experiment
+    ? data.context?.experiment?.simulation_flowgraph
+    : ir;
+  const propertyPorts = experiment
+    ? data.context?.simulation_ports
+    : data.validation.ports;
+  const propertySelection = experiment ? experimentSelected : selected;
+  const propertyNode = propertyGraph?.nodes.find(
+    (node) => node.id === propertySelection,
+  );
+  const properties = propertyGraph && (
+    <Properties
+      key={`${tab}:${propertySelection ?? "empty"}`}
+      ports={propertySelection ? propertyPorts?.[propertySelection] : undefined}
+      node={propertyNode}
+      registry={blocks.find((block) => block.id === propertyNode?.block_id)}
+      ir={propertyGraph}
+      mutate={experiment ? undefined : (ops) => mutation.mutate(ops)}
+      busy={mutation.isPending}
+    />
+  );
   return (
     <div
       className={
@@ -487,6 +510,7 @@ function Workspace({ id }: { id: string }) {
               state={data}
               blocks={blocks}
               onOpenAgent={() => setTab("Agent")}
+              onInspect={setExperimentSelected}
             />
           ) : tab === "Execution" ? (
             <Execution id={id} state={data} />
@@ -513,7 +537,10 @@ function Workspace({ id }: { id: string }) {
         </section>
         <aside className="right-panel">
           {tab === "Experiment" ? (
-            <ExperimentResults state={data} />
+            <>
+              {propertyNode && properties}
+              <ExperimentResults state={data} />
+            </>
           ) : (
             <>
               <div className="side-tabs">
@@ -540,23 +567,7 @@ function Workspace({ id }: { id: string }) {
                 />
               ) : (
                 <>
-                  {ir && (
-                    <Properties
-                      ports={
-                        selected ? data.validation.ports?.[selected] : undefined
-                      }
-                      key={selected ?? "empty"}
-                      node={ir.nodes.find((n) => n.id === selected)}
-                      registry={blocks.find(
-                        (b) =>
-                          b.id ===
-                          ir.nodes.find((n) => n.id === selected)?.block_id,
-                      )}
-                      ir={ir}
-                      mutate={(o) => mutation.mutate(o)}
-                      busy={mutation.isPending}
-                    />
-                  )}
+                  {properties}
                   <div className="validation-panel">
                     <h4>Validation</h4>
                     <p>

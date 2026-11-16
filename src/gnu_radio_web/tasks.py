@@ -6,6 +6,7 @@ from gnu_radio_artifacts.attempts import attempt_directory
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
+from gnu_radio_flowgraph_ir.embedded import EPB_ID
 from gnu_radio_review.context import ReviewContextBuilder
 from gnu_radio_review.hardware import hardware_review_issues
 from gnu_radio_review.stages import release_ready
@@ -287,7 +288,7 @@ class Tasks:
                 or validation["semantic"] != "passed"
             ):
                 integrity = "; ".join(e["message"] for e in validation["errors"])
-            known = {b["id"] for b in index["blocks"]}
+            known = {b["id"] for b in index["blocks"]} | {EPB_ID}
             if environment and all(n["block_id"] in known for n in ir["nodes"]):
                 issues = hardware_review_issues(ir, index, environment)
             first_ir_epoch = spec.get("requirements_epoch", 0) + 1 if spec else 1

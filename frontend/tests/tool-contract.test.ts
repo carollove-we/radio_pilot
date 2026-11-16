@@ -7,6 +7,7 @@ import {
   jsonTool,
   publishContract,
 } from "../../.opencode/lib/json-schema";
+import { describe as describeBlock, search } from "../../.opencode/tools/gnu-radio-blocks";
 
 const root = path.resolve("..");
 const python = path.join(root, ".venv/bin/python");
@@ -37,6 +38,19 @@ const ctx = {
   sessionID: "contract-validation",
   agent: "dsp-reviewer",
 } as any;
+
+it("directs exact EPB lookups to the original IR", async () => {
+  for (const reply of [
+    await search.execute({ query: " Embedded Python Block " } as never, ctx),
+    await describeBlock.execute({ block_id: "epy_block" } as never, ctx),
+  ]) {
+    expect(JSON.parse(typeof reply === "string" ? reply : reply.output)).toMatchObject({
+      block_id: "epy_block",
+      status: "embedded_python",
+      submit_tool: "gnu-radio-flowgraph-ir_emit",
+    });
+  }
+});
 
 it("keeps native task schemas separate from shared argument definitions", () => {
   for (const name of ["task", "task_id", "empty", "receipt", "question"]) {

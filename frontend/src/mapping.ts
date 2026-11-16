@@ -1,5 +1,5 @@
 import type { Node, Edge } from "@xyflow/react";
-import type { IR, Block, Layout, IRNode, InstancePorts } from "./types";
+import type { IR, Block, Layout, IRNode, InstancePorts, Port } from "./types";
 export type BlockData = {
   node: IRNode;
   registry?: Block;
@@ -7,6 +7,39 @@ export type BlockData = {
   [key: string]: unknown;
 };
 export type FlowNode = Node<BlockData, "block">;
+
+export function blockForNode(
+  node: IRNode,
+  installed: Block | undefined,
+  ports?: InstancePorts[string],
+): Block | undefined {
+  if (!node.embedded_python) return installed && { ...installed, ...ports };
+  return {
+    id: node.block_id,
+    label: node.description ?? node.role ?? node.id,
+    category: "Embedded Python",
+    inputs: ports?.inputs ?? node.embedded_python.inputs,
+    outputs: ports?.outputs ?? node.embedded_python.outputs,
+    parameters: Object.entries(node.parameters).map(([id, binding]) => ({
+      id,
+      label: id,
+      dtype: ports?.parameter_types?.[id] ?? binding.value_type ?? "variable reference",
+      default: ports?.parameter_values?.[id],
+      has_default: false,
+      options: [],
+      option_labels: [],
+    })),
+  };
+}
+
+export function portType(port: Port): string {
+  const dtype = port.dtype_options?.length ? port.dtype_options.join("/") : port.dtype;
+  const length = port.vlen;
+  if (length && typeof length === "object" && "parameter_ref" in length)
+    return `${dtype}[${length.parameter_ref}]`;
+  return Number(length) > 1 ? `${dtype}[${length}]` : dtype;
+}
+
 export function mapIR(
   ir: IR,
   registry: Block[],
@@ -24,9 +57,7 @@ export function mapIR(
       },
       data: {
         node,
-        registry: lookup.has(node.block_id)
-          ? { ...lookup.get(node.block_id)!, ...ports?.[node.id] }
-          : undefined,
+        registry: blockForNode(node, lookup.get(node.block_id), ports?.[node.id]),
       },
     })),
     edges: ir.connections.map((e, index) => ({

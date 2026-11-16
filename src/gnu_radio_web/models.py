@@ -1,7 +1,7 @@
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 
 class Strict(BaseModel):
@@ -32,7 +32,7 @@ class AddBlock(Strict):
     op: Literal["add_block"]
     block_id: str
     instance_id: str
-    role: str = "DSP block"
+    description: str = Field(default="DSP block", validation_alias=AliasChoices("description", "role"))
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 

@@ -37,6 +37,27 @@ and records analysis → Planner delivers verified artifacts. No core file, core
 submission or core review is used. Only v3 experiments are supported; create a
 current design instead of resuming old core/v1/v2 or standalone simulation routes.
 
+Use the installed block search and describe tools for catalog blocks. Create an
+Embedded Python Block directly in the original IR with `block_id: epy_block`, a
+node `description`, and the complete GNU Radio class in `embedded_python.source`.
+Declare `embedded_python.inputs` and `outputs` with `id`, `domain`, `dtype`, `vlen`
+and an optional `label`. Stream IDs are `"0"`, `"1"`, etc. Use the GRC dtype names
+(for example `float` for NumPy float32). For PMT ports use the registered name,
+`domain` and `dtype` both `message`, and `vlen: 1`. Bind public constructor
+arguments of `class blk` through node `parameters` with typed literals or variable
+references. Use an integer `vlen` or `{"parameter_ref": "fft_size"}` referencing a
+positive integer binding. Use `parameters: {}` for source with fixed settings.
+Keep external I/O in the graph.
+For example, a peak selector can take one power-spectrum vector and output a fixed
+vector with a peak count and frequency/power pairs for a regular file sink.
+
+Original review checks the EPB source, constructor and port contract. In the
+experiment graph include each original EPB under `block_id: epy_block`,
+`parameters: {}`, and `original_epb` set to its original node ID. This inherits the
+reviewed source, ports and resolved parameters. Experiment review verifies the EPB is exercised and the
+measurements read its captured output. The host compiles the experiment to run it,
+then emits the original GRC and Python bundle after the predictions pass.
+
 The experiment document contains the COMPLETE simulation_flowgraph (all sources,
 processing, sinks, assets, variables and edges) and simulation_plan (input_basis,
 fixtures, measurement_program, typed predictions). input_basis claims must cover

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from gnu_radio_artifacts.attempts import attempt_workspace, process_result
 from gnu_radio_artifacts.process import launch, finish
+from gnu_radio_artifacts.sandbox import isolated_command
 
 import hashlib
 import json
@@ -30,6 +31,8 @@ from gnu_radio_validation import (
     temporary_evidence,
     verified,
 )
+
+from .bundle import compile_outputs, embedded_blocks, python_modules
 
 _sha256 = file_digest
 
@@ -152,7 +155,10 @@ class GrcCompiler:
             raise ValueError("GRC input must be an existing absolute regular file")
         if not compiled_dir.is_absolute() or not compiled_dir.is_dir() or compiled_dir.is_symlink():
             raise ValueError("compiled output must be an existing absolute directory")
-        return [grcc, "-o", str(compiled_dir), str(grc)]
+        command = [grcc, "-o", str(compiled_dir), str(grc)]
+        if embedded_blocks(grc):
+            return isolated_command(command, compiled_dir.parent, readonly=(grc,))
+        return command
 
     def run(self, *, retry: bool = False) -> dict[str, Any]:
         context = self._prepare()
@@ -172,11 +178,11 @@ class GrcCompiler:
                 self.compile_command(context["grc"], compiled_dir), staging,
                 self.timeout_seconds,
             )
+            compiled = compiled_dir / f"{self.task_id.replace('-', '_')}.py"
+            modules = compile_outputs(context["grc"], compiled, result)
+            success = modules is not None
             log = staging / "compile.log"
             log.write_text(result["stdout"] + result["stderr"], encoding="utf-8")
-            compiled = compiled_dir / f"{self.task_id.replace('-', '_')}.py"
-            success = (result["exit_code"] == 0 and not result["timed_out"]
-                       and compiled.is_file() and not compiled.is_symlink())
             outcome = ("compile_timed_out" if result["timed_out"] else
                        "compiled" if success else "compile_failed")
             report: dict[str, Any] = {
@@ -192,12 +198,14 @@ class GrcCompiler:
                 "grc_path": relative_path(context["grc"]),
                 "python_path": relative_path(destination / "compiled" / compiled.name) if success else None,
                 "python_sha256": _sha256(compiled) if success else None,
+                **({"python_modules": modules} if modules else {}),
                 "stage": {
                     **({"failure_kind": result["failure_kind"]} if result.get("failure_kind") else {}),
                     "exit_code": result["exit_code"],
                     "timed_out": result["timed_out"],
                     "log_truncated": result["log_truncated"],
-                    "isolation": "host_direct: no filesystem or network namespace; process time and resource limits only",
+                    "isolation": "bubblewrap: task-scoped files, no network" if embedded_blocks(context["grc"])
+                    else "host_direct: no filesystem or network namespace; process time and resource limits only",
                     "log": relative_path(destination / "compile.log"),
                     "log_sha256": _sha256(log),
                 },
@@ -248,9 +256,10 @@ class GrcCompiler:
         if report["outcome"] == "compiled":
             if (report["stage"]["exit_code"] != 0 or report["stage"]["timed_out"] or
                 absolute_path(report["python_path"]) != compiled or not compiled.is_file() or
-                compiled.is_symlink() or _sha256(compiled) != report["python_sha256"]):
+                compiled.is_symlink() or _sha256(compiled) != report["python_sha256"] or
+                python_modules(context["grc"], compiled) != report.get("python_modules", {})):
                 raise ValueError("compiled Python was modified or compile outcome is inconsistent")
-        elif report["python_path"] is not None or report["python_sha256"] is not None:
+        elif report["python_path"] is not None or report["python_sha256"] is not None or report.get("python_modules"):
             raise ValueError("failed compilation cannot claim a Python artifact")
         if (report["outcome"] == "compile_timed_out") != report["stage"]["timed_out"]:
             raise ValueError("compile timeout outcome is inconsistent")

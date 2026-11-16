@@ -198,7 +198,7 @@ class GraphService:
                 {
                     "id": operation["instance_id"],
                     "block_id": operation["block_id"],
-                    "role": operation["role"],
+                    "description": operation["description"],
                     "parameters": operation["parameters"],
                 }
             )

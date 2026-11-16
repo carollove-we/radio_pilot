@@ -49,8 +49,21 @@ def validate_document(document: Any, filename: str, label: str) -> None:
     raise ValueError(f"{label} schema violation at {location}: {error.message}")
 
 
+def _node_description_view(graph: Any) -> Any:
+    """Validate legacy artifacts without rewriting the bytes covered by their IDs."""
+    if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list):
+        return graph
+    nodes = []
+    for node in graph["nodes"]:
+        if isinstance(node, dict) and "role" in node and "description" not in node:
+            node = dict(node)
+            node["description"] = node.pop("role")
+        nodes.append(node)
+    return {**graph, "nodes": nodes}
+
+
 def validate_flowgraph_draft(document: Any) -> None:
-    validate_document(document, "flowgraph-ir-v1.schema.json", "flowgraph IR")
+    validate_document(_node_description_view(document), "flowgraph-ir-v1.schema.json", "flowgraph IR")
 
 
 def validate_review_draft(document: Any) -> None:
@@ -70,6 +83,8 @@ def validate_compile_report(document: Any) -> None:
 
 
 def validate_dsp_experiment(document: Any) -> None:
+    if isinstance(document, dict) and "simulation_flowgraph" in document:
+        document = {**document, "simulation_flowgraph": _node_description_view(document["simulation_flowgraph"])}
     validate_document(document, "dsp-experiment-v3.schema.json", "DSP experiment")
 
 

@@ -59,7 +59,7 @@ def requests(ir, index, environment, *, for_review=False):
         ],
     )
     for node in ir["nodes"]:
-        block = blocks[node["block_id"]]
+        block = blocks.get(node["block_id"], {})
         name = node["block_id"]
         if not (
             block.get("semantics", {}).get("hardware_related")

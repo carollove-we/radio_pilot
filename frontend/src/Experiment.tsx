@@ -1,19 +1,19 @@
 import { Canvas } from "./Canvas";
 import { Badge } from "./Status";
-import type { Block, IR, InstancePorts, State } from "./types";
+import type { Block, State } from "./types";
 
 export function Experiment({
   state,
   blocks,
   onOpenAgent,
+  onInspect,
 }: {
   state: State;
   blocks: Block[];
   onOpenAgent?: () => void;
+  onInspect?: (id: string | null) => void;
 }) {
-  const experiment = state.context?.experiment as
-    { simulation_flowgraph?: IR } | undefined;
-  const graph = experiment?.simulation_flowgraph;
+  const graph = state.context?.experiment?.simulation_flowgraph;
   if (!graph)
     return (
       <div className="empty">
@@ -36,7 +36,8 @@ export function Experiment({
       registry={blocks}
       layout={null}
       readOnly
-      ports={state.context?.simulation_ports as InstancePorts | undefined}
+      onInspect={onInspect}
+      ports={state.context?.simulation_ports}
     />
   );
 }

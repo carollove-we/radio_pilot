@@ -209,7 +209,7 @@
             "required": [
               "id",
               "block_id",
-              "role",
+              "description",
               "parameters"
             ],
             "properties": {
@@ -221,7 +221,7 @@
                 "type": "string",
                 "minLength": 1
               },
-              "role": {
+              "description": {
                 "type": "string",
                 "minLength": 1
               },
@@ -230,6 +230,11 @@
                 "additionalProperties": {
                   "$ref": "#/$defs/graph_parameter_binding"
                 }
+              },
+              "original_epb": {
+                "type": "string",
+                "minLength": 1,
+                "description": "For epy_block, ID of the node in the approved original IR. Its source, ports and resolved parameters are inherited. Use empty parameters."
               },
               "notes": {
                 "type": "string"
@@ -734,7 +739,7 @@
       "required": [
         "id",
         "block_id",
-        "role",
+        "description",
         "parameters"
       ],
       "properties": {
@@ -746,7 +751,7 @@
           "type": "string",
           "minLength": 1
         },
-        "role": {
+        "description": {
           "type": "string",
           "minLength": 1
         },

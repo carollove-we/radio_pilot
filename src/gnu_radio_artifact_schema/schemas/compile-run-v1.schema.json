@@ -83,6 +83,11 @@
         }
       ]
     },
+    "python_modules": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]*\\.py$"},
+      "additionalProperties": {"$ref": "#/$defs/hash"}
+    },
     "stage": {
       "type": "object",
       "additionalProperties": false,

@@ -1,16 +1,25 @@
 from __future__ import annotations
 
+import ast
 import copy
 import hashlib
 import json
 import math
 import os
 import re
+import sys
 import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from gnu_radio_flowgraph_ir.embedded import (
+    EPB_ID,
+    PORT_FIELDS,
+    embedded_constructor,
+    embedded_ports,
+    resolve_embedded_parameters,
+)
 from gnu_radio_flowgraph_ir.paths import absolute_path, project_root, relative_path
 from gnu_radio_validation import file_digest
 
@@ -33,6 +42,16 @@ def _python_value(value: Any, value_type: str | None = None) -> str:
             raise ValueError("IR complex values must be finite")
         return repr(number)
     raise ValueError(f"unsupported IR value type: {type(value).__name__}")
+
+
+def _embedded_source(node, expressions):
+    if not expressions:
+        return node["embedded_python"]["source"]
+    tree, args = embedded_constructor(node)
+    # GRC probes with a no-argument constructor and uses the same defaults
+    # for the generated node. Both therefore use the frozen IR values.
+    args.defaults = [ast.parse(expressions[arg.arg], mode="eval").body for arg in args.args[1:]]
+    return ast.unparse(tree) + "\n"
 
 
 @lru_cache(maxsize=128)
@@ -201,12 +220,25 @@ class GrcEmitter:
                 _python_value(variable["value"], variable.get("value_type"))
             )
 
-        nodes = {}
+        nodes, embedded = {}, []
         for node in flowgraph_ir["nodes"]:
             block = graph.new_block(node["block_id"])
             if block is None:
                 raise ValueError(f"installed GRC has no block: {node['block_id']}")
             block.params["id"].set_value(node["id"])
+            nodes[node["id"]] = block
+            if node["block_id"] == EPB_ID:
+                parameters = resolve_embedded_parameters(node, variables)
+                reserved = sorted(parameters.keys() & block.params.keys())
+                if reserved:
+                    raise ValueError(f"EPB {node['id']} uses reserved GRC parameters: {reserved}")
+                expressions = {
+                    name: _python_value(binding["value"], binding["value_type"])
+                    for name, binding in parameters.items()
+                }
+                block.params["_source_code"].set_value(_embedded_source(node, expressions))
+                embedded.append((block, embedded_ports(node, parameters), expressions))
+                continue
             for parameter_id, binding in node["parameters"].items():
                 if parameter_id not in block.params:
                     raise ValueError(
@@ -218,10 +250,29 @@ class GrcEmitter:
                         self.capture_outputs,
                     )
                 )
-            nodes[node["id"]] = block
 
         # Dynamic port multiplicity and dtype are evaluated from the actual block parameters.
         graph.rewrite()
+        for block, definition, expressions in embedded:
+            if block._epy_reload_error:
+                raise ValueError(f"EPB {block.name} cannot be inspected: {block._epy_reload_error}")
+            if expressions:
+                # An unsuccessful probe is rejected above, so this is the fresh signature.
+                _, entry, arguments, *_ = ast.literal_eval(block.states["_io_cache"])
+                observed = {name: ast.literal_eval(value) for name, value in arguments}
+                expected = {name: ast.literal_eval(value) for name, value in expressions.items()}
+                if entry != "blk" or observed != expected:
+                    raise ValueError(f"EPB {block.name} GRC constructor does not match its IR parameters")
+                for name, expression in expressions.items():
+                    block.params[name].set_value(expression)
+            for direction, entries in (("inputs", block.active_sinks), ("outputs", block.active_sources)):
+                actual = sorted((p.key, p.domain, p.dtype, p.vlen) for p in entries)
+                declared = sorted(tuple(p[k] for k in PORT_FIELDS) for p in definition[direction])
+                if actual != declared:
+                    raise ValueError(
+                        f"EPB {block.name} {direction} do not match the IR. "
+                        f"Declared {declared}, GRC constructed {actual}"
+                    )
         return platform, graph, nodes
 
     def build(self, flowgraph_ir: dict[str, Any], task_id: str):
@@ -284,10 +335,46 @@ class GrcEmitter:
             f"installed GRC has no active port {endpoint['node']}:{endpoint['port']}; available: {[p.key for p in ports]}"
         )
 
+    def _render(self, flowgraph_ir, task_id, staged):
+        platform, graph = self.build(flowgraph_ir, task_id)
+        platform.save_flow_graph(str(staged), graph)
+        loaded = platform.make_flow_graph()
+        loaded.grc_file_path = str(staged)
+        parsed = platform.parse_flow_graph(str(staged))
+        if loaded.import_data(parsed):
+            raise ValueError("GRC reload dropped a connection")
+        loaded.rewrite()
+        loaded.validate()
+        if not loaded.is_valid():
+            raise ValueError(
+                "GRC reload rejected the flowgraph: "
+                + "; ".join(loaded.get_error_messages()[:12])
+            )
+        if loaded.export_data() != graph.export_data():
+            raise ValueError("GRC round-trip changed blocks, parameters, or connections")
+
+    def _render_embedded(self, flowgraph_ir, staged):
+        from gnu_radio_artifacts.sandbox import isolated_command
+        from gnu_radio_compile import GrcCompiler
+
+        staged.with_suffix(".json").write_text(json.dumps({
+            "ir": flowgraph_ir, "capture_outputs": self.capture_outputs,
+        }), encoding="utf-8")
+        backend = Path(__file__).resolve().parents[1]
+        command = isolated_command(
+            [sys.executable, "-m", "gnu_radio_grc.embedded_worker", str(staged)],
+            staged.parent, readonly=(backend,),
+            environment={"PYTHONPATH": str(backend), "GRA_ROOT": str(project_root())},
+        )
+        result = GrcCompiler.command(command, staged.parent, 30)
+        if result["exit_code"] != 0 or not staged.is_file() or staged.is_symlink():
+            detail = result["stderr"].strip()
+            message = detail[-3000:] if detail else "worker timed out or produced no GRC"
+            raise ValueError(f"embedded Python GRC generation failed: {message}")
+
     def emit(
         self, flowgraph_ir: dict[str, Any], task_id: str, output: Path
     ) -> dict[str, Any]:
-        platform, graph = self.build(flowgraph_ir, task_id)
         output = absolute_path(output)
         if output.name != f"{task_id}.grc":
             raise ValueError(
@@ -300,23 +387,10 @@ class GrcEmitter:
             prefix=".grc-", dir=output.parent
         ) as directory:
             staged = Path(directory) / output.name
-            platform.save_flow_graph(str(staged), graph)
-            loaded = platform.make_flow_graph()
-            loaded.grc_file_path = str(staged)
-            parsed = platform.parse_flow_graph(str(staged))
-            if loaded.import_data(parsed):
-                raise ValueError("GRC reload dropped a connection")
-            loaded.rewrite()
-            loaded.validate()
-            if not loaded.is_valid():
-                raise ValueError(
-                    "GRC reload rejected the flowgraph: "
-                    + "; ".join(loaded.get_error_messages()[:12])
-                )
-            if loaded.export_data() != graph.export_data():
-                raise ValueError(
-                    "GRC round-trip changed blocks, parameters, or connections"
-                )
+            if any(node["block_id"] == EPB_ID for node in flowgraph_ir["nodes"]):
+                self._render_embedded(flowgraph_ir, staged)
+            else:
+                self._render(flowgraph_ir, task_id, staged)
             generated = staged.read_bytes()
             if output.exists():
                 if output.read_bytes() != generated:

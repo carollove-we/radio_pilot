@@ -53,7 +53,7 @@ def hardware_review_issues(
     hardware_nodes: list[dict[str, Any]] = []
     for node in flowgraph_ir["nodes"]:
         block_id = node["block_id"].lower()
-        if (blocks[node["block_id"]].get("semantics", {}).get("hardware_related")
+        if (blocks.get(node["block_id"], {}).get("semantics", {}).get("hardware_related")
                 or block_id.startswith(tuple(HARDWARE_PREFIXES))):
             hardware_nodes.append(node)
 

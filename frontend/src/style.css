@@ -837,6 +837,21 @@ td small {
   color: #7f9386;
   font-size: 11px;
 }
+.properties-ports {
+  list-style: none;
+  padding: 0;
+}
+.properties-ports li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.6rem;
+  margin-bottom: 0.4rem;
+}
+.properties .epb-source {
+  max-height: 18rem;
+  overflow: auto;
+}
 .danger {
   color: #b35b4f;
   font-size: 10px;

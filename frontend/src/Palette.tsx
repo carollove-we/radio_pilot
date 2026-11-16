@@ -176,6 +176,7 @@ export function Palette({
                     op: "add_block",
                     instance_id: instance,
                     block_id: adding.id,
+                    description: adding.label,
                     parameters,
                   },
                 ];

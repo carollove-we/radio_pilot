@@ -7,6 +7,8 @@ from typing import Any
 
 from gnu_radio_artifact_schema import validate_flowgraph_draft
 
+from .embedded import EPB_ID, embedded_ports, resolve_embedded_parameters, validate_embedded
+
 SIMPLE_DYNAMIC_TYPE = re.compile(
     r"^\$\{\s*([A-Za-z_][\w]*)(?:\.([A-Za-z_][\w]*))?\s*\}$"
 )
@@ -43,6 +45,10 @@ class FlowgraphReferenceValidator:
         selected_blocks: dict[str, dict[str, Any]] = {}
         for node_id, node in nodes.items():
             block_id = node["block_id"]
+            if block_id == EPB_ID:
+                continue
+            if "embedded_python" in node:
+                raise ValueError(f"node {node_id} must use {EPB_ID} to embed Python")
             block = blocks.get(block_id)
             if block is None:
                 raise ValueError(f"unknown block id in flowgraph IR: {block_id}")
@@ -58,6 +64,9 @@ class FlowgraphReferenceValidator:
 
         ports = self.resolve_ports(document, block_index)
         for node_id, node in nodes.items():
+            if node["block_id"] == EPB_ID:
+                validate_embedded(node, ports[node_id])
+                continue
             self._check_node_parameters(
                 node, selected_blocks[node_id], assets, variables,
                 parameter_types=ports[node_id].get("parameter_types"),
@@ -92,6 +101,9 @@ class FlowgraphReferenceValidator:
         variables = {v["id"]: v for v in document["variables"]}
         result, dynamic = {}, []
         for node in document["nodes"]:
+            if node["block_id"] == EPB_ID:
+                result[node["id"]] = embedded_ports(node, resolve_embedded_parameters(node, variables))
+                continue
             block = blocks[node["block_id"]]
             result[node["id"]] = {"inputs": [], "outputs": []}
             needs_grc = bool(block.get("source"))

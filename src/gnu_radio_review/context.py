@@ -7,6 +7,7 @@ from typing import Any
 
 from gnu_radio_artifact_schema import FLOWGRAPH_SCHEMA_VERSION
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_flowgraph_ir.embedded import EPB_ID
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_hardware.capabilities import plan
 
@@ -75,6 +76,8 @@ class ReviewContextBuilder:
             if not isinstance(node, dict):
                 raise ValueError("each flowgraph node must be an object")
             block_id = node.get("block_id")
+            if block_id == EPB_ID:
+                continue
             if block_id not in blocks_by_id:
                 raise ValueError(f"flowgraph references unknown block id: {block_id}")
             if block_id not in seen_block_ids:
