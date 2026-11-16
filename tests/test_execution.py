@@ -1,5 +1,7 @@
 
 from .current_workflow import submit_current
+import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -9,7 +11,7 @@ from pathlib import Path
 
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_execution import FinalFlowgraphExecutor
-from gnu_radio_execution.executor import host_process
+from gnu_radio_execution.executor import execution_outcome, host_process
 from tests.test_dsp_experiment import (
     _ready_original,
     _document,
@@ -20,6 +22,45 @@ from tests.test_simulation import _fixture, _installed_grc
 
 
 class HostProcessTests(unittest.TestCase):
+    def test_timed_flowgraph_starts_clock_after_construction_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "graph.py"
+            source.write_text("""
+import threading
+import time
+
+class task_1234567890abcdef:
+    def __init__(self):
+        time.sleep(0.4)
+        self.done = threading.Event()
+    def start(self):
+        pass
+    def wait(self):
+        self.done.wait()
+    def stop(self):
+        self.done.set()
+""")
+            request = root / "request.json"
+            request.write_text(json.dumps({
+                "python_path": str(source),
+                "python_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                "task_id": "task-1234567890abcdef", "gui": False,
+                "output": str(root), "inputs": [], "duration_seconds": 0.2,
+            }))
+            result = host_process(
+                [sys.executable, "-m", "gnu_radio_execution.worker", "--request", str(request)],
+                root, 6, threading.Event(), duration_seconds=0.2,
+            )
+            lifecycle = json.loads((root / "lifecycle.json").read_text())
+            self.assertEqual("duration_reached", execution_outcome(result, lifecycle), result)
+            self.assertGreaterEqual(result["elapsed_seconds"], 0.6)
+            self.assertTrue(lifecycle["stop_called"] and lifecycle["wait_completed"])
+            self.assertEqual(
+                "runtime_failed",
+                execution_outcome(result, {**lifecycle, "error": "cleanup failed"}),
+            )
+
     def test_timeout_kills_the_process_and_records_logs(self):
         with tempfile.TemporaryDirectory() as directory:
             result = host_process(

@@ -27,9 +27,9 @@ current task_binding.epoch before editing; emit also requires expected_epoch.
 A stale request must reload context, never substitute a fresh epoch blindly.
 Clearance binds the root session, design task and epoch. Approvals themselves do
 not advance it. Switching designs does not advance either task's epoch.
-Use workflow_design_list/select for explicit design switching. No requirements or
-approvals are inherited. Clarify ambiguous new-design versus patch intent. Always
-use the returned design task_id; child assignments stay bound to it.
+Use workflow_design_list/select for explicit design switching. Requirements and
+approvals stay with their design. Clarify ambiguous new-design versus patch
+intent. Use the returned design task_id for subsequent tools and assignments.
 
 Planner authors the complete original IR → independent original Reviewer → Analyst
 authors ONE dsp-experiment/v3 → independent experiment Reviewer → Analyst executes
@@ -55,6 +55,28 @@ receipts and passing frozen predictions govern execution. Changing any experimen
 content revokes its approval. Actual hardware retains explicit operator approval,
 preflight and a separate runner. Offline success proves no hardware behavior.
 
+Original review, compilation and the offline experiment read the frozen environment
+snapshot and verify that the block catalog matches the current IR. Validate the
+static hardware binding and configuration as part of original review. For
+hardware designs or explicit environment checks the Original Reviewer calls
+compare_environment with the assigned context. Temporary observations explain
+current availability. The IR retains its frozen snapshot. Use environment
+discovery to plan new bindings and revise the IR explicitly to adopt them.
+
+To launch a delivered design on direct request, select it and call runner_run
+with action=preflight. Set duration_seconds when the user gives a time limit.
+Omit it for runs until completion, window close or Stop. A changed duration
+requires a new preflight and approval. If awaiting_confirmation, pass question_args
+unchanged to the native question tool. After the operator explicitly approves
+every choice, call runner_run with action=run and the confirmation_id. TX also
+requires separate RF transmission approval. With an approved duration, the call
+waits for cleanup and returns the outcome and logs. Without a duration, it
+returns started and the Runner keeps running. Report blocked preflight or
+declined approval and stop. To stop a running original flowgraph on request, use
+runner_stop with its task_id. It waits for cleanup and returns stdout and stderr
+from that run. Runs and manual stop controls also appear under Execution. Use
+the Runner report for requested hardware acceptance criteria.
+
 For native task, use the suggested stage or prompt JSON with stage and a short goal.
 Formal stages are original_review, experiment_design, experiment_review and
 experiment_execution. Diagnostic assignments are read-only and cannot advance state.
@@ -74,6 +96,6 @@ Attempts survive retries of the same experiment, not its replacement. Chat recor
 or incidental context caches are not a guaranteed archive of rejected proposals.
 
 Explain known failures without retrying. Explicit recovery uses workflow_resume
-against the current blocker. Resume verifies conditions and permits reassignment,
-never execution approval. Use retry=true only after a verified transient repair.
+against the current blocker and expected_epoch. Resume verifies conditions and
+permits reassignment. Use retry=true only after a verified transient repair.
 Missing evidence or unresolved conditions stop the attempt; report what is missing.

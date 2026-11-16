@@ -37,7 +37,8 @@ def selectors(text):
     return result
 
 
-def requests(ir, index, environment):
+def requests(ir, index, environment, *, for_review=False):
+    """Resolve configuration from the IR. Review uses only frozen definitions and selectors."""
     blocks = {b["id"]: b for b in index["blocks"]}
     variables = {v["id"]: v["value"] for v in ir["variables"]}
     devices = {d["device_id"]: d for d in environment["devices"]}
@@ -118,9 +119,11 @@ def requests(ir, index, environment):
 
             backend = backend_for(name)
             if backend == "alsa":
-                from .audio import output_device
+                pcm = value("device_name", "")
+                if not for_review:
+                    from .audio import output_device
 
-                pcm = output_device(value("device_name", ""))
+                    pcm = output_device(pcm)
                 count = number(
                     value("num_inputs", 1), "audio input count", integer=True
                 )
@@ -129,6 +132,11 @@ def requests(ir, index, environment):
                     raise ValueError(
                         "audio requires 1..32 inputs and a positive integer sample rate"
                     )
+                if for_review and pcm == "":
+                    # The effective default PCM depends on the execution host.
+                    continue
+                if not isinstance(pcm, str):
+                    raise ValueError("audio PCM must be a literal string")
                 candidates = [
                     d
                     for d in bound
@@ -159,8 +167,8 @@ def requests(ir, index, environment):
             if backend == "uhd":
                 backend, driver = "uhd", "uhd"
                 # Range queries cannot validate alternate clocks/subdevice mappings
-                # without changing hardware settings; fail closed for this version.
-                if (
+                # without changing hardware settings; fail closed for preflight.
+                if not for_review and (
                     value("num_mboards") != 1
                     or value("clock_rate") != 0
                     or value("sd_spec0")
@@ -187,13 +195,18 @@ def requests(ir, index, environment):
                     if driver == "custom":
                         driver = selectors(value("dev")).get("driver")
                 else:
-                    template = yaml.safe_load(Path(block["source"]).read_text())[
-                        "templates"
-                    ]["make"]
+                    if for_review:
+                        template = block.get("implementation", {}).get("constructor_template") or ""
+                    else:
+                        template = yaml.safe_load(Path(block["source"]).read_text())[
+                            "templates"
+                        ]["make"]
                     match = re.search(
                         r"dev\s*=\s*['\"]driver=([a-zA-Z0-9_]+)['\"]", template
                     )
                     if not match:
+                        if for_review:
+                            continue
                         raise ValueError(
                             "installed Soapy template has no verifiable driver selector"
                         )
@@ -225,6 +238,8 @@ def requests(ir, index, environment):
                     for i in range(count)
                 ]
             else:
+                if for_review:
+                    continue
                 raise ValueError(f"no deterministic capability adapter for {name}")
             if not 1 <= count <= 32 or len(set(channels)) != count:
                 raise ValueError(
@@ -245,7 +260,7 @@ def requests(ir, index, environment):
                 if backend == "uhd"
                 else {"serial", "driver", "label", "addr"}
             )
-            if set(address) - identity_keys:
+            if not for_review and set(address) - identity_keys:
                 raise ValueError(
                     "non-identity device arguments need a dedicated read-only preflight adapter"
                 )
@@ -290,11 +305,11 @@ def requests(ir, index, environment):
             )
         except (KeyError, OSError, ValueError, TypeError) as error:
             errors.append({"node_id": node["id"], "message": str(error)})
-    if not result and not errors:
+    if not for_review and not result and not errors:
         errors.append(
             {"node_id": None, "message": "IR has no supported hardware source/sink"}
         )
-    if {r["device_id"] for r in result} != {
+    if not for_review and {r["device_id"] for r in result} != {
         b["device_id"] for b in ir["hardware_binding"]["devices"]
     }:
         errors.append(

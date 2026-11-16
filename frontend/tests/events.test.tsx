@@ -97,6 +97,14 @@ it("refreshes child progress on subagent events", () => {
   );
 });
 
+it("refreshes chat questions forwarded from the design's conversation", () => {
+  const { client, socket } = subscribe();
+  const key = ["questions", "task-test"];
+  client.setQueryData(key, []);
+  socket.receive({ type: "design_activity", source_type: "agent_question" });
+  expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+});
+
 it("refreshes the expanded child stream and Planner's delegation metadata", () => {
   const { client, socket } = subscribe();
   client.setQueryData(["agent-events", "task-test", "child", 1000], {});

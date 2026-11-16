@@ -156,11 +156,11 @@ it.each([
       .disabled,
   ).toBe(true);
 });
-it("has no duration setting and never sends run deadlines", async () => {
+it("omits a deadline when the duration is blank", async () => {
   vi.mocked(api).mockResolvedValue(status);
   show();
   await screen.findByText("Explicit Hardware Execution Approval");
-  expect(screen.queryByRole("spinbutton")).toBeNull();
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Run duration (seconds)" }).value).toBe("");
   fireEvent.click(screen.getByText("Run Hardware Preflight"));
   await waitFor(() =>
     expect(api).toHaveBeenCalledWith(
@@ -172,6 +172,50 @@ it("has no duration setting and never sends run deadlines", async () => {
         review_id: "review-current",
       },
     ),
+  );
+});
+it("requires a fresh preflight and confirmation when the hardware duration changes", async () => {
+  let latest = { ...preflight, duration_seconds: null as number | null };
+  vi.mocked(api).mockImplementation(async (path, method, payload) => {
+    if (method !== "POST") return { ...status, preflight: latest };
+    if (path.endsWith("/preflight")) {
+      latest = {
+        ...preflight,
+        duration_seconds: (payload as { duration_seconds: number }).duration_seconds,
+        preflight_id: "timed-preflight",
+      };
+      return latest;
+    }
+    return { approval_id: "timed-approval" };
+  });
+  show();
+  const unbounded = await screen.findByLabelText<HTMLInputElement>(
+    "I approve this hardware configuration until completion or Stop.",
+  );
+  fireEvent.click(unbounded);
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Run duration (seconds)" }), {
+    target: { value: "20.5" },
+  });
+  expect(unbounded.checked).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Approve and run hardware" }).disabled).toBe(true);
+  fireEvent.click(screen.getByText("Run Hardware Preflight"));
+  const timed = await screen.findByLabelText<HTMLInputElement>(
+    "I approve this hardware configuration for up to 20.5 seconds.",
+  );
+  expect(timed.checked).toBe(false);
+  fireEvent.click(timed);
+  fireEvent.click(screen.getByText("Approve and run hardware"));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(
+      "/tasks/task-test/hardware/execution", "POST",
+      expect.objectContaining({ preflight_id: "timed-preflight", duration_seconds: 20.5 }),
+    ),
+  );
+  expect(api).toHaveBeenCalledWith(
+    "/tasks/task-test/hardware/preflight", "POST", expect.objectContaining({ duration_seconds: 20.5 }),
+  );
+  expect(api).toHaveBeenCalledWith(
+    "/tasks/task-test/hardware/approval", "POST", expect.objectContaining({ duration_seconds: 20.5 }),
   );
 });
 it("stops a running hardware process", async () => {

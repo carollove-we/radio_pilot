@@ -30,8 +30,11 @@ from gnu_radio_validation import file_digest as _sha256
 from gnu_radio_validation import validated
 
 
-def host_process(command, cwd, timeout, stop, callback=None):
-    """A cancellable host process; only validation probes supply a deadline."""
+COMPLETED_OUTCOMES = {"executed", "duration_reached"}
+
+
+def host_process(command, cwd, timeout, stop, callback=None, *, duration_seconds=None):
+    """Supervise a host command, optionally timing a flowgraph from activation."""
     env = {
         name: os.environ[name]
         for name in (
@@ -49,6 +52,8 @@ def host_process(command, cwd, timeout, stop, callback=None):
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["GRA_ROOT"] = str(project_root())
     started = time.monotonic()
+    timeout_at = started + timeout if timeout is not None else float("inf")
+    duration_at = float("inf")
     offsets = [0, 0]
     decoders = [codecs.getincrementaldecoder("utf-8")("replace") for _ in range(2)]
     reason = None
@@ -61,6 +66,7 @@ def host_process(command, cwd, timeout, stop, callback=None):
         except (OSError, subprocess.SubprocessError) as error:
             err.write(f"{type(error).__name__}: {error}".encode())
             return {"exit_code": None, "timed_out": False, "stopped": False,
+                    "duration_reached": False,
                     "failure_kind": "startup_failed", "elapsed_seconds": time.monotonic() - started,
                     "execution_mode": "host_direct", "python_executable": sys.executable,
                     "stdout_log": str(cwd / "stdout.log"), "stderr_log": str(cwd / "stderr.log")}
@@ -81,13 +87,21 @@ def host_process(command, cwd, timeout, stop, callback=None):
         try:
             while process.poll() is None:
                 publish()
-                if stop.is_set() or (
-                    timeout is not None and time.monotonic() - started >= timeout
-                ):
-                    reason = "stopped" if stop.is_set() else "timed_out"
-                    finish(process)
+                if stop.is_set():
+                    reason = "stopped"
                     break
-                stop.wait(0.1)
+                if duration_seconds is not None and duration_at == float("inf"):
+                    try:
+                        activation = _json(cwd / "lifecycle.json").get("activation_monotonic")
+                    except FileNotFoundError:
+                        activation = None
+                    if activation is not None:
+                        duration_at = activation + duration_seconds
+                remaining = min(timeout_at, duration_at) - time.monotonic()
+                if remaining <= 0:
+                    reason = "duration_reached" if duration_at < timeout_at else "timed_out"
+                    break
+                stop.wait(min(remaining, 0.05 if duration_seconds is not None else 0.1))
         finally:
             finish(process)
             publish(final=True)
@@ -97,12 +111,28 @@ def host_process(command, cwd, timeout, stop, callback=None):
         "exit_code": process.returncode,
         "timed_out": reason == "timed_out",
         "stopped": reason == "stopped",
+        "duration_reached": reason == "duration_reached",
         "elapsed_seconds": time.monotonic() - started,
         "execution_mode": "host_direct",
         "python_executable": sys.executable,
         "stdout_log": str(cwd / "stdout.log"),
         "stderr_log": str(cwd / "stderr.log"),
     }
+
+
+def execution_outcome(runtime, lifecycle):
+    if runtime["stopped"]:
+        return "stopped"
+    if runtime["timed_out"]:
+        return "timed_out"
+    if not (lifecycle and lifecycle["started"] and lifecycle["wait_completed"]):
+        return "runtime_failed"
+    if runtime.get("duration_reached"):
+        # The supervisor returns 130 when it stops a process tree with SIGTERM.
+        if runtime["exit_code"] in (0, 130) and lifecycle["stop_called"] and "error" not in lifecycle:
+            return "duration_reached"
+        return "runtime_failed"
+    return "executed" if runtime["exit_code"] == 0 else "runtime_failed"
 
 
 class FinalFlowgraphExecutor:
@@ -117,8 +147,14 @@ class FinalFlowgraphExecutor:
         expected_experiment_id,
         expected_review_id,
         expected_epoch=None,
+        duration_seconds=None,
         output_callback=None,
     ):
+        if duration_seconds is not None and (
+            type(duration_seconds) not in (float, int)
+            or not 0 < duration_seconds <= sys.float_info.max
+        ):
+            raise ValueError("Run duration must be a finite positive number of seconds")
         self.workflow = DspExperimentWorkflow(
             state_dir,
             task_id,
@@ -129,6 +165,7 @@ class FinalFlowgraphExecutor:
             expected_review_id=expected_review_id,
         )
         self.expected_epoch = expected_epoch
+        self.duration_seconds = None if duration_seconds is None else float(duration_seconds)
         self.state = self.workflow.state_dir
         self.task_id = task_id
         self.callback = output_callback
@@ -258,6 +295,7 @@ class FinalFlowgraphExecutor:
                 "gui": context["gui"],
                 "inputs": context["inputs"],
                 "devices": [],
+                "duration_seconds": self.duration_seconds,
             },
         )
         runtime = host_process(
@@ -272,16 +310,14 @@ class FinalFlowgraphExecutor:
             None,
             self.stop_event,
             self.callback,
+            duration_seconds=self.duration_seconds,
         )
-        outcome = (
-            "stopped"
-            if runtime["stopped"]
-            else "timed_out"
-            if runtime["timed_out"]
-            else "runtime_failed"
-            if runtime["exit_code"] != 0
-            else "executed"
+        lifecycle = (
+            _json(directory / "lifecycle.json")
+            if (directory / "lifecycle.json").is_file()
+            else None
         )
+        outcome = execution_outcome(runtime, lifecycle)
         outputs = []
         for item in context["outputs"]:
             path = absolute_path(item["path"])
@@ -293,18 +329,9 @@ class FinalFlowgraphExecutor:
                 )
                 if error:
                     observation["measurement_error"] = error
-            elif outcome == "executed":
+            elif outcome in COMPLETED_OUTCOMES:
                 outcome = "output_missing"
             outputs.append(observation)
-        lifecycle = (
-            _json(directory / "lifecycle.json")
-            if (directory / "lifecycle.json").is_file()
-            else None
-        )
-        if outcome == "executed" and not (
-            lifecycle and lifecycle["started"] and lifecycle["wait_completed"]
-        ):
-            outcome = "runtime_failed"
         for item in context["inputs"]:
             path = absolute_path(item["path"])
             if not path.is_file() or _sha256(path) != item["sha256"]:
@@ -326,6 +353,7 @@ class FinalFlowgraphExecutor:
                 "experiment_id": context["delivery"]["experiment_id"],
                 "compile_report_id": compiled["report_id"],
                 "python_sha256": compiled["python_sha256"],
+                "duration_seconds": self.duration_seconds,
                 "inputs": context["inputs"],
                 "outputs": outputs,
                 "runtime": runtime,

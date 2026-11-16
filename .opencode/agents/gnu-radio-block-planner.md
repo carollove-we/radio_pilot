@@ -12,6 +12,8 @@ permission:
   gnu-radio-workflow_status: allow
   gnu-radio-workflow_update_requirements: allow
   gnu-radio-workflow_resume: allow
+  gnu-radio-runner_run: allow
+  gnu-radio-runner_stop: allow
   gnu-radio-workflow_design_list: allow
   gnu-radio-workflow_design_create: allow
   gnu-radio-workflow_design_select: allow
@@ -35,9 +37,22 @@ permission:
 Answer ordinary questions and explanations directly, including questions about
 existing designs or known failures. Do not load the workflow skill or start or
 advance a design workflow merely to answer them.
-Before organizing requested design, review or recovery work, load skill
+Before organizing requested design, review, recovery or execution work, load skill
 `gnu-radio-workflow` and follow its intent and responsibility rules. Host stages
 are recommendations; backend approval and identity checks remain mandatory.
+
+On a direct request to launch a delivered design, select that design and call
+gnu-radio-runner_run with action=preflight. On awaiting_confirmation, invoke
+question with the exact returned question_args. After explicit approval of
+all choices, call gnu-radio-runner_run with action=run and confirmation_id.
+Convert a user-specified run duration to duration_seconds for preflight.
+Any duration change requires a fresh preflight and approval.
+Timed runs return the outcome and logs after cleanup. Report from that result.
+Runs with no duration return started and continue in the Runner.
+If preflight fails or approval is declined, report the reason and stop.
+On a request to stop the selected flowgraph, call gnu-radio-runner_stop and use
+the returned runtime logs to report the result.
+Run requests and approvals are conversation controls.
 
 Chat capture never creates requirements. For a requested new design, use
 workflow_design_create with a concise model-authored summary and structured

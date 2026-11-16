@@ -3,11 +3,13 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import type { State } from "./types";
 import { Badge } from "./Status";
+import { RunDuration } from "./RunDuration";
 
 type Preflight = {
   preflight_id: string;
   passed: boolean;
   contains_tx: boolean;
+  duration_seconds?: number | null;
   expires_at: number;
   checks: { name: string; status: string; evidence: unknown }[];
   binding: {
@@ -25,6 +27,7 @@ type HardwareStatus = {
     run_id: string;
     flowgraph_ir_id: string;
     outcome: string;
+    duration_seconds?: number | null;
     error: string | null;
     lifecycle: unknown;
     outputs: unknown[];
@@ -44,6 +47,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
   const path = taskPath(id) + "/hardware";
   const [confirmed, setConfirmed] = useState(false);
   const [transmit, setTransmit] = useState(false);
+  const [duration, setDuration] = useState<number | null | undefined>(null);
   const current = useQuery({
     queryKey: ["task", id, "hardware"],
     queryFn: () => api<HardwareStatus>(path),
@@ -55,7 +59,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
   useEffect(() => {
     setConfirmed(false);
     setTransmit(false);
-  }, [id, state.active_ir?.flowgraph_ir_id, preflight?.preflight_id]);
+  }, [id, state.active_ir?.flowgraph_ir_id, preflight?.preflight_id, duration]);
   const request = {
     base_ir_id: state.active_ir?.flowgraph_ir_id,
     ...(state.active_ir?.epoch === undefined
@@ -63,6 +67,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
       : { expected_epoch: state.active_ir.epoch }),
     experiment_id: state.context?.experiment?.artifact.experiment_id,
     review_id: state.context?.review?.review_id,
+    ...(typeof duration === "number" ? { duration_seconds: duration } : {}),
   };
   const check = useMutation({
     mutationFn: () => api(path + "/preflight", "POST", request),
@@ -109,8 +114,9 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
     state.agent_running ||
     check.isPending ||
     start.isPending;
+  const durationMatches = (preflight?.duration_seconds ?? null) === duration;
   const valid =
-    preflight?.passed &&
+    preflight?.passed && durationMatches &&
     preflight.binding.flowgraph_ir_id === state.active_ir?.flowgraph_ir_id &&
     preflight.expires_at * 1000 > Date.now();
   const error = check.error || start.error || stop.error || current.error;
@@ -123,7 +129,8 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
         channel. Preflight opens the device without starting a stream. All seven
         checks must pass before approval.
       </p>
-      <button disabled={!ready || !!busy} onClick={() => check.mutate()}>
+      <RunDuration disabled={!!busy} invalid={duration === undefined} onChange={setDuration} />
+      <button disabled={!ready || !!busy || duration === undefined} onClick={() => check.mutate()}>
         {check.isPending ? "Checking hardware…" : "Run Hardware Preflight"}
       </button>
       {!ready && (
@@ -174,14 +181,15 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
           )}
           {!valid && (
             <p className="warning">
-              Preflight is blocked, expired or differs from the current IR. Run
-              preflight again.
+              {durationMatches
+                ? "Preflight is blocked, expired or differs from the current IR. Run preflight again."
+                : "Run preflight again for the selected duration."}
             </p>
           )}
           <h3>Explicit Hardware Execution Approval</h3>
           <p>
-            Approval is valid for one run until completion, window close or
-            Stop. Permission to start expires with preflight after five minutes.
+            Approval is valid for one run. Permission to start expires with
+            preflight after five minutes.
             The runner rechecks device capabilities before starting.
           </p>
           <label>
@@ -191,7 +199,9 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
               disabled={!valid || !!busy}
               onChange={(e) => setConfirmed(e.target.checked)}
             />
-            I approve this hardware configuration until completion or Stop.
+            {preflight.duration_seconds == null
+              ? "I approve this hardware configuration until completion or Stop."
+              : "I approve this hardware configuration for up to " + preflight.duration_seconds + " seconds."}
           </label>
           {preflight.contains_tx && (
             <label>
@@ -241,6 +251,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
             <p>
               Exit {report.runtime.exit_code} ·{" "}
               {report.runtime.elapsed_seconds.toFixed(2)} s · host_direct
+              {report.duration_seconds != null && <> · Run limit {report.duration_seconds} s</>}
             </p>
           )}
           <pre>

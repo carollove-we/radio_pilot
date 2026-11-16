@@ -29,4 +29,4 @@ environment-scan:
 OPENCODE ?= .cache/tools/opencode-v1.18.31/opencode
 .PHONY: opencode
 opencode:
-	OPENCODE_ENABLE_EXA=1 XDG_DATA_HOME=$(CURDIR)/.cache/opencode-data XDG_STATE_HOME=$(CURDIR)/.cache/opencode-state XDG_CACHE_HOME=$(CURDIR)/.cache/opencode-cache $(OPENCODE) serve --hostname 127.0.0.1 --port 4096
+	OPENCODE_ENABLE_QUESTION_TOOL=1 OPENCODE_ENABLE_EXA=1 XDG_DATA_HOME=$(CURDIR)/.cache/opencode-data XDG_STATE_HOME=$(CURDIR)/.cache/opencode-state XDG_CACHE_HOME=$(CURDIR)/.cache/opencode-cache $(OPENCODE) serve --hostname 127.0.0.1 --port 4096

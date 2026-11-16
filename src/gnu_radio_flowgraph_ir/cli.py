@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+from gnu_radio_environment.snapshots import load_snapshot
+
 from gnu_radio_artifacts.attempts import execution_lease
 
 from .current import advance_active_ir, read_active_ir, require_task_epoch, task_state_lock, write_pointer
@@ -69,7 +71,10 @@ def _record(args: argparse.Namespace) -> int:
         history_dir = args.history_dir or args.state_dir / "flowgraphs"
         document = json.loads(args.document)
         index = _read_object(args.index)
-        environment = _read_object(args.environment)
+        identity = document.get("provenance", {}).get("environment_snapshot_id")
+        if not isinstance(identity, str) or not identity:
+            raise ValueError("IR requires an environment_snapshot_id")
+        environment = load_snapshot(args.environment, identity)
         lineage = document.get("lineage")
         current_flowgraph = _read_object(output) if output.exists() else None
         previous_active = read_active_ir(args.state_dir)

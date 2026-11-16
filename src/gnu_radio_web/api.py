@@ -1,4 +1,5 @@
 import asyncio
+
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
@@ -18,9 +19,11 @@ from .models import (
     HardwareRun,
     Layout,
     Message,
+    PlannerRunRequest,
     ProjectEdit,
     QuestionReply,
 )
+from .planner_run import PlannerRun, TimedRun
 from .tasks import TEMPLATES
 from gnu_radio_review.designs import DesignStore, conversation_state
 
@@ -48,6 +51,7 @@ def allowed_origin(origin, host):
 def routes(tasks, runtime, spawn):
     router = APIRouter(prefix="/api")
     credentials = Credentials(tasks.bridge, tasks.settings.root)
+    planner_run = PlannerRun(runtime, spawn)
 
     @router.get("/settings/api-key")
     async def credential_status(response: Response):
@@ -87,7 +91,7 @@ def routes(tasks, runtime, spawn):
 
     @router.get("/registry")
     async def registry(q: str = "", category: str = ""):
-        index, _ = tasks.graph.facts()
+        index = tasks.graph.catalog()
         blocks = index["blocks"]
         categories = sorted({b.get("category", "") for b in blocks})
         query = q.casefold()
@@ -117,7 +121,9 @@ def routes(tasks, runtime, spawn):
         result = []
         for project in tasks.repository.list():
             try:
-                snapshot = await asyncio.to_thread(tasks.snapshot, project["task_id"])
+                snapshot = await asyncio.to_thread(
+                    tasks.conversation_snapshot, project["task_id"]
+                )
                 result.append(
                     {
                         **project,
@@ -261,7 +267,8 @@ def routes(tasks, runtime, spawn):
 
     @router.get("/tasks/{task_id}/questions")
     async def questions(task_id: str):
-        return await tasks.bridge.questions(tasks.project(task_id)["session_id"])
+        session = tasks.project(task_id)["session_id"]
+        return planner_run.present_questions(session, await tasks.bridge.questions(session))
 
     @router.post("/tasks/{task_id}/questions/{request_id}")
     async def answer(task_id: str, request_id: str, request: QuestionReply):
@@ -290,6 +297,21 @@ def routes(tasks, runtime, spawn):
         tasks.project(task_id)
         return await asyncio.to_thread(runtime.hardware_report, task_id)
 
+    @router.post("/tasks/{task_id}/agent/run")
+    async def run_from_planner(task_id: str, request: PlannerRunRequest):
+        if request.action == "stop":
+            return await planner_run.handle(task_id, request)
+        async with tasks.locks.setdefault(task_id, asyncio.Lock()):
+            result = await planner_run.handle(task_id, request)
+        if isinstance(result, TimedRun):
+            logs = await runtime.wait_with_logs(task_id, result.run)
+            return {
+                "status": "finished",
+                "duration_seconds": result.duration_seconds,
+                **logs,
+            }
+        return result
+
     @router.post("/tasks/{task_id}/hardware/preflight")
     async def hardware_preflight(task_id: str, request: HardwarePreflight):
         async with tasks.locks.setdefault(task_id, asyncio.Lock()):
@@ -303,13 +325,14 @@ def routes(tasks, runtime, spawn):
     @router.post("/tasks/{task_id}/hardware/execution", status_code=202)
     async def hardware_execution(task_id: str, request: HardwareRun):
         async with tasks.locks.setdefault(task_id, asyncio.Lock()):
-            spawn(await runtime.start_hardware(task_id, request))
+            await runtime.start_hardware(task_id, request, spawn=spawn)
         return {"accepted": True}
 
     @router.post("/tasks/{task_id}/hardware/execution/stop")
     async def hardware_stop(task_id: str):
         tasks.project(task_id)
-        return runtime.stop_hardware(task_id)
+        runtime.stop_graph(task_id, mode="hardware")
+        return {"stopping": True}
 
     @router.get("/tasks/{task_id}/execution")
     async def final_execution(task_id: str):
@@ -319,13 +342,14 @@ def routes(tasks, runtime, spawn):
     @router.post("/tasks/{task_id}/execution", status_code=202)
     async def start_final(task_id: str, request: FinalExecute):
         async with tasks.locks.setdefault(task_id, asyncio.Lock()):
-            spawn(await runtime.start_final(task_id, request))
+            await runtime.start_final(task_id, request, spawn=spawn)
         return {"accepted": True}
 
     @router.post("/tasks/{task_id}/execution/stop")
     async def stop_final(task_id: str):
         tasks.project(task_id)
-        return runtime.stop_final(task_id)
+        runtime.stop_graph(task_id, mode="software")
+        return {"stopping": True}
 
     @router.websocket("/tasks/{task_id}/events")
     async def events(websocket: WebSocket, task_id: str):

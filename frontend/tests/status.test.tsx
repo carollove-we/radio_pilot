@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
-import { afterEach } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
 import { GateNotice, Workflow, executionRunning } from "../src/Status";
 import type { State } from "../src/types";
+
 afterEach(cleanup);
+
 const state = {
   hardware: { status: "blocked", issues: [{ code: "HARDWARE_UNBOUND" }] },
   stages: {
@@ -12,6 +13,7 @@ const state = {
     simulation: { status: "running", artifact_id: "simulation-current" },
   },
 } as unknown as State;
+
 describe("trust status presentation", () => {
   it("keeps Agent messaging busy even when a task already has a terminal verdict", () => {
     expect(
@@ -33,10 +35,10 @@ describe("trust status presentation", () => {
       }),
     ).toBe(false);
   });
-  it("renders missing hardware and stale approval explicitly", () => {
+  it("renders an invalid snapshot binding and stale approval explicitly", () => {
     render(<GateNotice state={state} />);
     expect(screen.getByRole("alert").textContent).toContain(
-      "Required hardware not available",
+      "Hardware binding is invalid for the design snapshot",
     );
     expect(screen.getByText(/Previous review is stale/)).toBeTruthy();
   });
@@ -48,7 +50,7 @@ describe("trust status presentation", () => {
     );
     expect(screen.queryByText("passed")).toBeNull();
   });
-  it("shows the two current reviews without historical core stages", () => {
+  it("shows the six workflow stages in order", () => {
     render(
       <Workflow
         state={{
@@ -67,13 +69,25 @@ describe("trust status presentation", () => {
               status: "running",
               artifact_id: "experiment-review",
             },
+            simulation: { status: "pending", artifact_id: null },
+            delivery: { status: "pending", artifact_id: null },
           },
         }}
       />,
     );
-    expect(screen.getByText("1 · Original review")).toBeTruthy();
-    expect(screen.getByText("Experiment")).toBeTruthy();
-    expect(screen.queryByText("Additional core review")).toBeNull();
-    expect(screen.getByText("Experiment design")).toBeTruthy();
+    const workflow = screen.getByLabelText("Workflow stages");
+    expect(
+      Array.from(
+        workflow.querySelectorAll(".stage"),
+        (stage) => stage.firstElementChild?.textContent,
+      ),
+    ).toEqual([
+      "Design",
+      "Original review",
+      "Experiment design",
+      "Experiment review",
+      "Simulation",
+      "Delivery",
+    ]);
   });
 });

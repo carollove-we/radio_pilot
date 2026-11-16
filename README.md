@@ -133,6 +133,8 @@ make environment-scan
 完成后应有 `frontend/dist/index.html`、`.cache/gnu-radio-blocks/index.json` 和
 `.cache/gnu-radio-environment/snapshot.json`。没有 SDR 设备也可以构建项目、使用页面及进行离线 DSP 实验；
 硬件驱动、Soapy 插件和设备权限按[硬件执行说明](docs/hardware-execution.md)另行准备。
+扫描内容按 ID 存在同目录的 `snapshots/`，恢复和审查按 IR 引用复用冻结快照。
+实机验收通过 **Execution** 页的独立预检、操作者批准和运行完成。
 
 ### 4. 安装固定版本 OpenCode
 
@@ -184,6 +186,8 @@ make web
 保存后即可开始对话。首次获取的项目不含个人模型连接和凭据。
 后端健康检查可使用 `curl --fail http://127.0.0.1:8010/api/health`；返回 `status: ok`
 只表示后端可用，模型对话还需要 OpenCode 服务和有效的模型连接。
+
+Planner 发起流图运行时会连接本地 Web Runner。如果 Web 使用自定义端口，启动 OpenCode 时将 `GRA_WEB_URL` 设为对应的本机 HTTP 地址。
 
 前端开发时可额外运行 `pnpm --dir frontend dev`，打开 Vite 输出的地址；
 它会将 `/api` 和 WebSocket 转发到 8010，仍需保留上述两个服务。

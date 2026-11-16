@@ -2,7 +2,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .executor import FinalFlowgraphExecutor
+from .executor import COMPLETED_OUTCOMES, FinalFlowgraphExecutor
 
 
 def main():
@@ -22,6 +22,7 @@ def main():
         default=Path(".cache/gnu-radio-environment/snapshot.json"),
     )
     parser.add_argument("--expected-epoch", type=int)
+    parser.add_argument("--duration-seconds", type=float, help="Stop after this many seconds of flowgraph execution")
     parser.add_argument("--expected-ir-id", required=True)
     parser.add_argument("--expected-experiment-id", required=True)
     parser.add_argument("--expected-review-id", required=True)
@@ -39,7 +40,7 @@ def main():
             raise ValueError("select a design to execute")
         report = FinalFlowgraphExecutor(**args).run()
         print(json.dumps(report, indent=2))
-        return 0 if report["outcome"] == "executed" else 1
+        return 0 if report["outcome"] in COMPLETED_OUTCOMES else 1
     except (OSError, ValueError, RuntimeError) as error:
         print(json.dumps({"error": type(error).__name__, "message": str(error)}))
         return 2

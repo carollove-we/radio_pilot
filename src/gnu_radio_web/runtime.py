@@ -1,5 +1,8 @@
 from gnu_radio_artifacts.attempts import attempt_directory, execution_lease
 import asyncio
+import os
+from dataclasses import dataclass
+from functools import partial
 from uuid import uuid4
 
 from gnu_radio_execution import FinalFlowgraphExecutor
@@ -9,17 +12,23 @@ from gnu_radio_hardware import HardwareExecution
 from .errors import WebError
 
 
+@dataclass(frozen=True)
+class GraphRun:
+    mode: str
+    executor: FinalFlowgraphExecutor | HardwareExecution
+    job: asyncio.Task
+
+
 class Runtime:
     def __init__(self, tasks):
         self.tasks = tasks
-        self.executors = {}
-        self.hardware_executors = {}
+        self.graph_runs: dict[str, GraphRun] = {}
         self.reservations = {}
         self.reservation_locks = {}
 
-    async def reserve(self, task_id, *, final=False):
+    async def reserve(self, task_id, *, final=False, from_planner=False):
         async with self.reservation_locks.setdefault(task_id, asyncio.Lock()):
-            await self.hardware_idle(task_id)
+            await self.hardware_idle(task_id, from_planner=from_planner)
             token = uuid4().hex
             self.reservations[task_id] = token
             self.tasks.runtime_running.add(task_id)
@@ -55,22 +64,23 @@ class Runtime:
             expected_ir_id=request.base_ir_id,
             expected_experiment_id=request.experiment_id,
             expected_review_id=request.review_id,
+            duration_seconds=request.duration_seconds,
             output_callback=lambda stream, text: self.tasks.events.publish(
                 task_id, "hardware_" + stream, text=text
             ),
         )
 
-    async def hardware_idle(self, task_id):
+    async def hardware_idle(self, task_id, *, from_planner=False):
         project = self.tasks.project(task_id)
-        if task_id in self.tasks.runtime_running or await self.tasks.bridge.busy(
-            task_id, project["session_id"]
+        if task_id in self.tasks.runtime_running or (
+            not from_planner and await self.tasks.bridge.busy(task_id, project["session_id"])
         ):
             raise WebError("TASK_BUSY", "Task is already running", 409)
 
     def hardware_report(self, task_id):
         state = self.tasks.artifacts.state(task_id)
         return dict(
-            running=task_id in self.hardware_executors,
+            running=self.graph_running(task_id, "hardware"),
             **{
                 name: HardwareExecution.read(state, name)
                 if (state / f"hardware-{name}.json").exists()
@@ -79,10 +89,10 @@ class Runtime:
             },
         )
 
-    async def preflight(self, task_id, request):
-        token = await self.reserve(task_id, final=True)
+    async def preflight(self, task_id, request, *, from_planner=False):
+        token = await self.reserve(task_id, final=True, from_planner=from_planner)
         try:
-            report = await asyncio.to_thread(self.hardware(task_id, request).preflight)
+            report = await self.validate(self.hardware(task_id, request).preflight)
             self.tasks.repository.run(
                 task_id,
                 "hardware_preflight",
@@ -94,8 +104,8 @@ class Runtime:
         finally:
             self.release(task_id, token)
 
-    async def approve_hardware(self, task_id, request):
-        await self.hardware_idle(task_id)
+    async def approve_hardware(self, task_id, request, *, from_planner=False):
+        await self.hardware_idle(task_id, from_planner=from_planner)
         approval = await asyncio.to_thread(
             self.hardware(task_id, request).approve,
             request.preflight_id,
@@ -111,8 +121,8 @@ class Runtime:
         )
         return approval
 
-    async def start_hardware(self, task_id, request):
-        token = await self.reserve(task_id, final=True)
+    async def start_hardware(self, task_id, request, *, spawn, from_planner=False):
+        token = await self.reserve(task_id, final=True, from_planner=from_planner)
         try:
             executor = self.hardware(task_id, request)
 
@@ -124,69 +134,43 @@ class Runtime:
         except BaseException:
             self.release(task_id, token)
             raise
-        self.hardware_executors[task_id] = executor
-        self.tasks.runtime_running.add(task_id)
-        self.tasks.final_running.add(task_id)
-        self.tasks.events.publish(task_id, "hardware_started")
-
-        async def run():
-            job = asyncio.create_task(
-                asyncio.to_thread(
-                    executor.run, request.preflight_id, request.approval_id
-                )
-            )
-            try:
-                report = await asyncio.shield(job)
-                self.tasks.repository.run(
-                    task_id, "hardware_execute", report["outcome"], report
-                )
-                self.tasks.events.publish(task_id, "hardware_result", report=report)
-            except (OSError, ValueError, RuntimeError) as error:
-                self.tasks.events.publish(task_id, "blocked", error=str(error))
-            except asyncio.CancelledError:
-                executor.stop()
-                await asyncio.shield(job)
-                raise
-            finally:
-                self.hardware_executors.pop(task_id, None)
-                self.release(task_id, token)
-                await self.tasks.refresh(task_id)
-
-        return run()
-
-    def stop_hardware(self, task_id):
-        executor = self.hardware_executors.get(task_id)
-        if executor is None:
-            raise WebError("EXECUTION_IDLE", "No hardware graph is running", 409)
-        executor.stop()
-        return {"stopping": True}
+        return self._start_graph(
+            task_id, token, "hardware", executor,
+            partial(executor.run, request.preflight_id, request.approval_id),
+            spawn,
+        )
 
     def final_report(self, task_id):
         state = self.tasks.artifacts.state(task_id)
         return {
-            "running": task_id in self.executors,
+            "running": self.graph_running(task_id, "software"),
             "report": FinalFlowgraphExecutor.read(state)
             if (state / "execution.json").exists()
             else None,
         }
 
-    async def start_final(self, task_id, request):
+    def final_executor(self, task_id, request):
         tasks = self.tasks
-        token = await self.reserve(task_id, final=True)
+        return FinalFlowgraphExecutor(
+            tasks.artifacts.state(task_id),
+            task_id,
+            tasks.settings.index,
+            tasks.settings.environment,
+            expected_epoch=request.expected_epoch,
+            expected_ir_id=request.base_ir_id,
+            expected_experiment_id=request.experiment_id,
+            expected_review_id=request.review_id,
+            duration_seconds=request.duration_seconds,
+            output_callback=lambda stream, text: tasks.events.publish(
+                task_id, "execution_" + stream, text=text
+            ),
+        )
+
+    async def start_final(self, task_id, request, *, spawn, from_planner=False):
+        tasks = self.tasks
+        token = await self.reserve(task_id, final=True, from_planner=from_planner)
         try:
-            executor = FinalFlowgraphExecutor(
-                tasks.artifacts.state(task_id),
-                task_id,
-                tasks.settings.index,
-                tasks.settings.environment,
-                expected_epoch=request.expected_epoch,
-                expected_ir_id=request.base_ir_id,
-                expected_experiment_id=request.experiment_id,
-                expected_review_id=request.review_id,
-                output_callback=lambda stream, text: tasks.events.publish(
-                    task_id, "execution_" + stream, text=text
-                ),
-            )
+            executor = self.final_executor(task_id, request)
 
             def check():
                 with task_state_lock(tasks.artifacts.state(task_id)):
@@ -196,41 +180,82 @@ class Runtime:
         except BaseException:
             self.release(task_id, token)
             raise
-        self.executors[task_id] = executor
-        tasks.runtime_running.add(task_id)
-        tasks.final_running.add(task_id)
-        tasks.events.publish(task_id, "execution_started")
+        return self._start_graph(task_id, token, "software", executor, executor.run, spawn)
+
+    def _start_graph(self, task_id, token, mode, executor, execute, spawn):
+        tasks = self.tasks
+        event = "hardware" if mode == "hardware" else "execution"
+        action = "hardware_execute" if mode == "hardware" else "execute_final"
 
         async def run():
-            job = asyncio.create_task(asyncio.to_thread(executor.run))
+            job = asyncio.create_task(asyncio.to_thread(execute))
             try:
                 report = await asyncio.shield(job)
-                tasks.repository.run(
-                    task_id, "execute_final", report["outcome"], report
-                )
-                tasks.events.publish(task_id, "execution_result", report=report)
+                tasks.repository.run(task_id, action, report["outcome"], report)
+                tasks.events.publish(task_id, event + "_result", report=report)
+                return report
             except (OSError, ValueError, RuntimeError, WebError) as error:
-                tasks.repository.run(
-                    task_id, "execute_final", "blocked", {"message": str(error)}
-                )
+                if mode == "software":
+                    tasks.repository.run(task_id, action, "blocked", {"message": str(error)})
                 tasks.events.publish(task_id, "blocked", error=str(error))
+                return {"outcome": "blocked", "error": str(error)}
             except asyncio.CancelledError:
                 executor.stop()
                 await asyncio.shield(job)
                 raise
             finally:
-                self.executors.pop(task_id, None)
+                self.graph_runs.pop(task_id, None)
                 self.release(task_id, token)
                 await tasks.refresh(task_id)
 
-        return run()
+        active = GraphRun(mode, executor, spawn(run()))
+        self.graph_runs[task_id] = active
+        tasks.events.publish(task_id, event + "_started")
+        return active
 
-    def stop_final(self, task_id):
-        executor = self.executors.get(task_id)
-        if executor is None:
-            raise WebError("EXECUTION_IDLE", "No final graph is running", 409)
-        executor.stop()
-        return {"stopping": True}
+    def graph_running(self, task_id, mode):
+        run = self.graph_runs.get(task_id)
+        return run is not None and run.mode == mode
+
+    def stop_graph(self, task_id, *, mode=None):
+        run = self.graph_runs.get(task_id)
+        if run is None or (mode is not None and run.mode != mode):
+            raise WebError("EXECUTION_IDLE", "No matching flowgraph is running", 409)
+        run.executor.stop()
+        return run
+
+    async def stop_with_logs(self, task_id):
+        return await self.wait_with_logs(task_id, self.stop_graph(task_id))
+
+    async def wait_with_logs(self, task_id, run: GraphRun):
+        report = await asyncio.shield(run.job)
+        return await asyncio.to_thread(self._execution_logs, task_id, run.mode, report)
+
+    def _execution_logs(self, task_id, mode, report):
+        run_id = report.get("run_id")
+        logs = {}
+        if report.get("runtime"):
+            directory = "hardware-runs" if mode == "hardware" else "executions"
+            for stream in ("stdout", "stderr"):
+                name = f"{directory}/{run_id}/{stream}.log"
+                path = self.tasks.artifacts.path(task_id, name)
+                with path.open("rb") as handle:
+                    size = handle.seek(0, os.SEEK_END)
+                    offset = max(0, size - 8_192)
+                    handle.seek(offset)
+                    logs[stream] = {
+                        "path": name,
+                        "content": handle.read(8_192).decode("utf-8", errors="replace"),
+                        "truncated": offset > 0,
+                    }
+        return {
+            "task_id": task_id,
+            "run_id": run_id,
+            "mode": mode,
+            "outcome": report["outcome"],
+            "error": report.get("error"),
+            "logs": logs,
+        }
 
     def execute(self, task_id, request):
         tasks = self.tasks

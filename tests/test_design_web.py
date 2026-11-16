@@ -58,6 +58,65 @@ class DesignWebTests(unittest.TestCase):
                 self.assertEqual(409, rejected.status_code, rejected.text)
                 self.assertFalse((workflow.state_dir / "execution.json").exists())
 
+    def test_recent_status_follows_the_current_design(self):
+        from .review_evidence import evidence_args
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(Path(tmp))
+            settings.runs.mkdir(parents=True)
+            workflow, document = complete_fixture(settings.runs)
+            spec = TaskSpecStore().load(workflow.state_dir)
+            owner = spec["conversation_id"]
+            receipt = workflow.submit(document, expected_epoch=2)
+            workflow.review({
+                "schema_version": "dsp-experiment-review/v1",
+                "flowgraph_ir_id": document["flowgraph_ir_id"],
+                "experiment_id": receipt["experiment_id"],
+                "verdict": "approved",
+                "summary": "Reviewed finite magnitude test.",
+                "findings": [],
+            }, **evidence_args(workflow, "experiment"))
+            workflow.execute()
+            workflow.report({
+                "schema_version": "dsp-analysis/v1",
+                "route": "release",
+                "stage": "delivery",
+                "summary": "Frozen magnitude and frame-count predictions passed.",
+                "evidence": [workflow.run_get()["report_id"]],
+                "self_check": ["Checked the recorded simulation and compilation."],
+                "remaining_uncertainty": [],
+            })
+            for target, source in (
+                (settings.index, workflow.block_index),
+                (settings.environment, workflow.environment),
+            ):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(source.read_bytes())
+            app = create_app(settings, FakeOpenCode)
+            app.state.tasks.repository.register(owner, spec["source_session_id"], "Conversation")
+            with TestClient(app) as client:
+                def recent():
+                    response = client.get("/api/projects")
+                    self.assertEqual(200, response.status_code, response.text)
+                    self.assertEqual([owner], [row["task_id"] for row in response.json()])
+                    row = response.json()[0]
+                    self.assertEqual("Conversation", row["title"])
+                    return row["status"], row["simulation"], row["delivery"]
+
+                self.assertEqual(("completed", "passed", "passed"), recent())
+
+                second = DesignStore(settings.runs / owner).create(
+                    "Second design", spec["requirements"], workflow.task_id,
+                    summary="Independent unfinished design",
+                )
+                self.assertEqual(("pending", "pending", "pending"), recent())
+                selected = client.post(f"/api/tasks/{owner}/designs/select", json={
+                    "design_id": workflow.task_id,
+                    "expected_active_design_id": second["design_id"],
+                })
+                self.assertEqual(200, selected.status_code, selected.text)
+                self.assertEqual(("completed", "passed", "passed"), recent())
+
     def test_cli_resolves_only_the_explicit_design_in_its_conversation(self):
         with tempfile.TemporaryDirectory() as tmp:
             session = "runner-selector"

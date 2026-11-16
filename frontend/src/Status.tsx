@@ -1,4 +1,5 @@
 import type { State } from "./types";
+
 export function executionRunning(state: State) {
   return (
     state.agent_running || state.runtime_running || state.status === "running"
@@ -7,14 +8,18 @@ export function executionRunning(state: State) {
 
 const labels: Record<string, string> = {
   original_ir: "Design",
-  original_review: "1 · Original review",
+  original_review: "Original review",
   experiment: "Experiment design",
-  experiment_review: "Experiment",
+  experiment_review: "Experiment review",
   simulation: "Simulation",
   delivery: "Delivery",
 };
 export function Badge({ status }: { status: string }) {
-  return <span className={"badge " + status}>{status}</span>;
+  return (
+    <span className={"badge " + status}>
+      {status === "duration_reached" ? "Duration reached" : status}
+    </span>
+  );
 }
 export function Workflow({ state }: { state: State }) {
   if (state.ir === null && !state.active_ir) return null;
@@ -38,6 +43,7 @@ export function Workflow({ state }: { state: State }) {
     </div>
   );
 }
+
 export function GateNotice({ state }: { state: State }) {
   return (
     <>
@@ -72,7 +78,9 @@ export function GateNotice({ state }: { state: State }) {
       )}
       {state.hardware.status === "blocked" && (
         <div className="notice error" role="alert">
-          <strong>BLOCKED · Required hardware not available.</strong>
+          <strong>
+            BLOCKED · Hardware binding is invalid for the design snapshot.
+          </strong>
           <p>{JSON.stringify(state.hardware.issues)}</p>
         </div>
       )}

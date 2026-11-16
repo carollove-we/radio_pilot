@@ -75,6 +75,6 @@ export const update_requirements = jsonTool(
 );
 export const resume = jsonTool("gnu-radio-workflow_resume", {
   description:
-    "Verify the current blocker, versions, actual dependencies and approvals once. Returns resumable, needs_review or blocked; never executes or changes frozen predictions.",
+    "Verify the current blocker, epoch, dependencies and approvals. Returns resumable, needs_review or blocked without executing the experiment.",
   execute: (args, context) => control("resume", args, context),
 });

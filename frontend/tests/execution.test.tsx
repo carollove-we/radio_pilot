@@ -39,16 +39,22 @@ function show(value: State) {
     </QueryClientProvider>,
   );
 }
-it("executes only the current delivered identities", async () => {
+it.each(["", "12.5"])("executes the current delivered identities with optional duration %s", async (duration) => {
   vi.mocked(api).mockResolvedValue({ running: false, report: null });
   show(state);
-  expect(screen.queryByRole("spinbutton")).toBeNull();
+  const durationInput = screen.getByRole("spinbutton", { name: "Run duration (seconds)" });
+  if (duration) {
+    fireEvent.change(durationInput, { target: { value: "0" } });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run final flowgraph" }).disabled).toBe(true);
+    fireEvent.change(durationInput, { target: { value: duration } });
+  }
   fireEvent.click(screen.getByText("Run final flowgraph"));
   await waitFor(() =>
     expect(api).toHaveBeenCalledWith("/tasks/task-test/execution", "POST", {
       base_ir_id: "ir-current",
       experiment_id: "experiment-current",
       review_id: "review-current",
+      ...(duration ? { duration_seconds: Number(duration) } : {}),
     }),
   );
 });

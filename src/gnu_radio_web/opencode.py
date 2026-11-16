@@ -201,8 +201,8 @@ class OpenCode:
             "revision, use the existing review lineage and review the revised IR. "
             "Read the persisted original review and resolve its findings as appropriate. "
             "Stop after the original review / clearance result, including a rejected or "
-            "blocked result. Do not delegate to simulation-analyst or start DSP core "
-            "selection, experiment design, compilation, simulation or delivery in this turn."
+            "blocked result. Do not delegate to simulation-analyst or start experiment "
+            "design, compilation, simulation or delivery in this turn."
             if review_only
             else "Respond to the latest user request in the conversation. Questions and explanations "
             "can be answered directly; do not start or continue a design workflow unless requested. "

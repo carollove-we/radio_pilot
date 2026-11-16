@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from gnu_radio_artifacts.storage import write_pointer
+from gnu_radio_environment.snapshots import load_snapshot
 from gnu_radio_validation import read_json, validated
 
 from .evidence import EvidenceError, EvidenceReader, _complete_sources, digest, encoded
@@ -73,10 +74,11 @@ def load_reader(
 
         from .context import ReviewContextBuilder
 
+        ir = read_json(state_dir / "flowgraph-ir.json")
         context = ReviewContextBuilder().build(
-            read_json(state_dir / "flowgraph-ir.json"),
+            ir,
             read_json(index),
-            read_json(environment),
+            load_snapshot(environment, ir["provenance"]["environment_snapshot_id"]),
             spec,
             read_active_ir(state_dir),
         )
@@ -144,7 +146,7 @@ def _pins(state_dir: Path, index: Path, environment: Path, dependencies=()) -> s
             "review-evidence/sources.json",
         )
     )
-    paths.update((index, environment))
+    paths.add(index)
     paths.update(
         source / name
         for name in (
@@ -154,14 +156,18 @@ def _pins(state_dir: Path, index: Path, environment: Path, dependencies=()) -> s
             "stages.py",
             "planner_stage.py",
             "context.py",
+            "hardware.py",
+            "workflow_control.py",
         )
     )
     paths.update(
         source.parent / name
         for name in (
+            "gnu_radio_environment/snapshots.py",
             "gnu_radio_dsp_experiment/workflow.py",
             "gnu_radio_grc/emitter.py",
             "gnu_radio_hardware/capabilities.py",
+            "gnu_radio_hardware/configuration.py",
             "gnu_radio_dsp_experiment/design.py",
             "gnu_radio_dsp_experiment/measurements.py",
             "gnu_radio_grc/templates.py",
@@ -177,7 +183,7 @@ def _pins(state_dir: Path, index: Path, environment: Path, dependencies=()) -> s
                 state_dir / "dsp-experiments" / identity / name
                 for name in ("compilation/report.json", "simulation/report.json")
             )
-    return digest(dependency_stamps(paths))
+    return digest([str(environment.absolute()), dependency_stamps(paths)])
 
 
 @validated
@@ -399,14 +405,15 @@ def main(argv=None):
                 phase = stage_context(args.state_dir).get("phase")
                 if phase in STAGES and STAGES[phase][1] == args.scope:
                     stage = phase
-            result = page_reader(
+            reader = page_reader(
                 args.state_dir,
                 args.scope,
                 args.index,
                 args.environment,
                 args.context_id,
                 stage=stage,
-            ).read(
+            )
+            result = reader.read(
                 args.session_id,
                 args.agent,
                 args.context_id,

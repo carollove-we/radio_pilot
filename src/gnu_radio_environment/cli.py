@@ -5,9 +5,11 @@ import json
 import sys
 from pathlib import Path
 
+from gnu_radio_artifacts import read_object
 from gnu_radio_hardware.capabilities import overview
 
 from .scanner import EnvironmentScanner
+from .snapshots import archive_snapshot, publish_snapshot
 
 DEFAULT_OUTPUT = Path(".cache/gnu-radio-environment/snapshot.json")
 
@@ -21,18 +23,27 @@ def _parser() -> argparse.ArgumentParser:
     scan = subparsers.add_parser("scan", help="scan software, SDR, and audio devices")
     scan.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     scan.add_argument("--timeout", type=float, default=10.0)
+    archive = subparsers.add_parser("archive", help="import existing snapshots or original review contexts")
+    archive.add_argument("sources", type=Path, nargs="+")
+    archive.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.command == "archive":
+            archived = []
+            for path in args.sources:
+                value = read_object(path)
+                snapshot = value if "snapshot_id" in value else value.get("content", {}).get("environment")
+                if not isinstance(snapshot, dict):
+                    raise ValueError(f"No environment snapshot in {path}")
+                archived.append(archive_snapshot(args.output, snapshot))
+            print(json.dumps({"archived": sorted(set(archived))}))
+            return 0
         snapshot = EnvironmentScanner(timeout_seconds=args.timeout).scan()
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(
-            json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        publish_snapshot(args.output, snapshot)
         json.dump({**snapshot, "output": str(args.output), "hardware_preflight": overview()}, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return 0

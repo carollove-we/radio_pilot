@@ -121,6 +121,34 @@ it("sends a follow-up to the same task after Stop", async () => {
   );
 });
 
+it("submits both explicit run and RF transmission choices from the native question", async () => {
+  const options = (label: string) => [
+    { label, description: "Allow" },
+    { label: "Cancel", description: "Stay stopped" },
+  ];
+  vi.mocked(api).mockImplementation(async (path) =>
+    path.endsWith("/questions")
+      ? [{ id: "q-run", questions: [
+          { question: "Start the flowgraph?", custom: false, options: options("Approve run") },
+          { question: "Authorize RF transmission?", custom: false, options: options("Approve RF transmit") },
+        ] }]
+      : [],
+  );
+  show({ agent_running: true, agent_status: "running" });
+  const run = await screen.findByRole("combobox", { name: "Start the flowgraph?" });
+  const transmit = screen.getByRole("combobox", { name: "Authorize RF transmission?" });
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Submit answers" });
+  fireEvent.change(run, { target: { value: "Approve run" } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(transmit, { target: { value: "Approve RF transmit" } });
+  fireEvent.click(submit);
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith("/tasks/task-test/questions/q-run", "POST", {
+      answers: [["Approve run"], ["Approve RF transmit"]],
+    }),
+  );
+});
+
 it("presents an aborted historical turn as stopped without a failure alert", async () => {
   vi.mocked(api).mockImplementation(async (path) =>
     path.endsWith("/messages")

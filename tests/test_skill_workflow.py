@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 from gnu_radio_artifacts import read_object
 from gnu_radio_artifacts.attempts import attempt_status
-from gnu_radio_flowgraph_ir.current import CURRENT_POINTERS, write_pointer
+from gnu_radio_flowgraph_ir.current import CURRENT_POINTERS, task_binding, write_pointer
 from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_review.planner_stage import stage_context
 from gnu_radio_review.workflow_control import resume
@@ -228,8 +228,16 @@ class TwoReviewTests(unittest.TestCase):
         dependency = Path(self.tmp.name) / "dependency"
         blocked = self.blockage(dependency)
         options = dict(
-            index=self.workflow.block_index, environment=self.workflow.environment
+            index=self.workflow.block_index, environment=self.workflow.environment,
+            expected_epoch=task_binding(self.state)["epoch"],
         )
+        with self.assertRaisesRegex(ValueError, "stale expected_epoch"):
+            resume(
+                self.state,
+                blocked["analysis_id"],
+                **{**options, "expected_epoch": options["expected_epoch"] - 1},
+            )
+        self.assertFalse((self.state / "workflow-recovery.json").exists())
         self.assertEqual(
             "blocked", resume(self.state, blocked["analysis_id"], **options)["status"]
         )
@@ -238,6 +246,7 @@ class TwoReviewTests(unittest.TestCase):
         dependency.write_text("restored")
         recovered = resume(self.state, blocked["analysis_id"], **options)
         self.assertEqual("resumable", recovered["status"])
+        self.assertEqual(options["expected_epoch"], recovered["versions"]["epoch"])
         self.assertEqual("experiment_execution", stage_context(self.state)["phase"])
         self.workflow.generate()
         self.assertTrue(Path(blocked["artifact_path"]).exists())
@@ -287,6 +296,7 @@ class TwoReviewTests(unittest.TestCase):
             result = resume(
                 self.state,
                 blocked["analysis_id"],
+                expected_epoch=task_binding(self.state)["epoch"],
                 index=self.workflow.block_index,
                 environment=self.workflow.environment,
             )
@@ -366,6 +376,7 @@ class TwoReviewTests(unittest.TestCase):
             self.state,
             blocked["analysis_id"],
             ["user-recovery-fact"],
+            expected_epoch=task_binding(self.state)["epoch"],
             index=self.workflow.block_index,
             environment=self.workflow.environment,
         )
@@ -485,6 +496,34 @@ class RuntimeReservationTests(unittest.IsolatedAsyncioTestCase):
             finish.set()
             with self.assertRaises(asyncio.CancelledError):
                 await runner
+        self.assertFalse(self.tasks.runtime_running)
+
+    async def test_cancelled_log_wait_does_not_stop_the_graph(self):
+        finished = threading.Event()
+
+        def execute():
+            finished.wait(6)
+            return {"outcome": "executed"}
+
+        token = await self.runtime.reserve("task", final=True)
+        run = self.runtime._start_graph(
+            "task", token, "software", SimpleNamespace(stop=finished.set),
+            execute,
+            asyncio.create_task,
+        )
+        waiter = asyncio.create_task(self.runtime.wait_with_logs("task", run))
+        try:
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await waiter
+            self.assertIn("task", self.tasks.runtime_running)
+            self.assertFalse(run.job.done())
+            self.assertFalse(finished.is_set())
+        finally:
+            finished.set()
+            result = await self.runtime.wait_with_logs("task", run)
+        self.assertEqual("executed", result["outcome"])
         self.assertFalse(self.tasks.runtime_running)
 
 

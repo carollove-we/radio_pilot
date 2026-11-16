@@ -170,6 +170,51 @@
       ],
       "additionalProperties": false
     },
+    "gnu-radio-dsp-review_compare_environment": {
+      "type": "object",
+      "x-agent": "dsp-reviewer",
+      "properties": {
+        "task_id": {"$ref": "#/$defs/task_id"},
+        "context_id": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      },
+      "required": ["task_id", "context_id"],
+      "additionalProperties": false
+    },
+    "gnu-radio-runner_run": {
+      "type": "object",
+      "x-agent": "gnu-radio-block-planner",
+      "properties": {
+        "task_id": {"$ref": "#/$defs/task_id"},
+        "action": {"enum": ["preflight", "run"]},
+        "duration_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Optional maximum run time in seconds. Set it during preflight."
+        },
+        "confirmation_id": {
+          "type": "string",
+          "pattern": "^run-[a-f0-9]{32}$",
+          "description": "Fresh ID returned by preflight and used after the native question reply"
+        }
+      },
+      "required": ["task_id", "action"],
+      "if": {"properties": {"action": {"const": "run"}}},
+      "then": {
+        "required": ["confirmation_id"],
+        "not": {"required": ["duration_seconds"]}
+      },
+      "else": {"not": {"required": ["confirmation_id"]}},
+      "additionalProperties": false
+    },
+    "gnu-radio-runner_stop": {
+      "type": "object",
+      "x-agent": "gnu-radio-block-planner",
+      "properties": {
+        "task_id": {"$ref": "#/$defs/task_id"}
+      },
+      "required": ["task_id"],
+      "additionalProperties": false
+    },
     "gnu-radio-dsp-review_submit": {
       "type": "object",
       "properties": {
@@ -529,6 +574,11 @@
         "expected_block_id": {
           "type": "string",
           "minLength": 1
+        },
+        "expected_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Current task epoch read from status. Required for an independent design."
         },
         "source_message_ids": {
           "type": "array",

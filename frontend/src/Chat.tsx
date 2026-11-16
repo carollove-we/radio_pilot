@@ -261,27 +261,32 @@ function QuestionForm({
       }}
     >
       <h4>Planner needs your input</h4>
-      {question.questions.map((q, index) => (
-        <label key={index}>
-          {q.question}
-          <input
-            list={"answers-" + question.id + index}
-            value={answers[index]}
-            onChange={(e) =>
-              setAnswers((a) =>
-                a.map((v, i) => (i === index ? e.target.value : v)),
-              )
-            }
-          />
-          <datalist id={"answers-" + question.id + index}>
-            {q.options.map((o) => (
-              <option key={o.label} value={o.label}>
-                {o.description}
-              </option>
-            ))}
-          </datalist>
-        </label>
-      ))}
+      {question.questions.map((q, index) => {
+        const id = "answers-" + question.id + index;
+        const update = (answer: string) =>
+          setAnswers((current) => current.map((value, i) => i === index ? answer : value));
+        const options = q.options.map((option) => (
+          <option key={option.label} value={option.label}>
+            {q.custom === false ? option.label : option.description}
+          </option>
+        ));
+        return (
+          <label key={index}>
+            {q.question}
+            {q.custom === false ? (
+              <select value={answers[index]} onChange={(e) => update(e.target.value)}>
+                <option value="" disabled>Choose an answer</option>
+                {options}
+              </select>
+            ) : (
+              <>
+                <input list={id} value={answers[index]} onChange={(e) => update(e.target.value)} />
+                <datalist id={id}>{options}</datalist>
+              </>
+            )}
+          </label>
+        );
+      })}
       <button disabled={answers.some((a) => !a.trim()) || reply.isPending}>
         Submit answers
       </button>

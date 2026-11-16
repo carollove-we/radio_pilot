@@ -1,23 +1,26 @@
 """Deterministic hardware gates and single-use host execution until completion or operator stop."""
 
-import fcntl
 from gnu_radio_artifacts.attempts import execution_exclusive
 
 import hashlib
+import json
 import os
 import re
 import sys
 import threading
 import time
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import quote
 
 from gnu_radio_artifacts import read_object as _json
 from gnu_radio_validation import file_digest as _sha256
 from gnu_radio_artifacts import content_id as _id, utc_now as _now
-from gnu_radio_execution.executor import FinalFlowgraphExecutor, host_process
+from gnu_radio_execution.executor import (
+    COMPLETED_OUTCOMES,
+    FinalFlowgraphExecutor,
+    execution_outcome,
+    host_process,
+)
 from gnu_radio_flowgraph_ir.current import (
     CURRENT_POINTERS,
     task_state_lock,
@@ -27,6 +30,7 @@ from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_validation import validated
 
 from .configuration import requests
+from .locks import device_locks
 from .probe_worker import CHECKS
 
 TTL = 300
@@ -128,11 +132,17 @@ class HardwareExecution:
             "dependencies": dependencies,
             "definitions": definitions,
             "block_index_sha256": _sha256(self.executor.workflow.block_index),
-            "environment_sha256": _sha256(self.executor.workflow.environment),
+            "environment_sha256": hashlib.sha256(
+                json.dumps({k: v for k, v in environment.items() if k != "captured_at"},
+                           sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
             "implementation": implementation_id(),
             "python_executable": sys.executable,
             "effective_uid": os.geteuid(),
-            "termination": "completion_or_user_stop",
+            "termination": (
+                "completion_or_user_stop" if self.executor.duration_seconds is None
+                else "completion_user_stop_or_duration"
+            ),
             "display": {
                 n: os.environ.get(n)
                 for n in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "QT_QPA_PLATFORM")
@@ -147,33 +157,8 @@ class HardwareExecution:
         )
         return context
 
-    @contextmanager
     def device_locks(self, devices):
-        # Locks shared by every task in this runs root, held during probes/run.
-        directory = self.state.parent / ".hardware-locks"
-        directory.mkdir(exist_ok=True)
-        streams = []
-        try:
-            for key in sorted(
-                {
-                    "alsa-playback"
-                    if d.get("backend") == "alsa"
-                    else quote(d["driver"], safe="") + "-" + quote(d["serial"], safe="")
-                    for d in devices
-                }
-            ):
-                stream = (directory / (key + ".lock")).open("a+b")
-                streams.append(stream)
-                try:
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError as error:
-                    raise ValueError(
-                        "hardware device is busy in another task"
-                    ) from error
-            yield
-        finally:
-            for stream in streams:
-                stream.close()
+        return device_locks(self.state, devices)
 
     def probes(self, context, directory):
         modules = sorted(
@@ -267,6 +252,7 @@ class HardwareExecution:
                     "preflight_id": preflight_id,
                     "task_id": self.task_id,
                     "binding": context["binding"],
+                    "duration_seconds": self.executor.duration_seconds,
                     "checks": checks,
                     "observations": observations,
                     "passed": all(c["status"] == "passed" for c in checks),
@@ -296,6 +282,8 @@ class HardwareExecution:
             raise ValueError("a current passing Hardware Preflight is required")
         if time.time() >= report["expires_at"]:
             raise ValueError("Hardware Preflight expired; run preflight again")
+        if report.get("duration_seconds") != self.executor.duration_seconds:
+            raise ValueError("Run duration changed; run Hardware Preflight again")
         context = self.context()
         if time.time() >= report["expires_at"]:
             raise ValueError(
@@ -421,6 +409,7 @@ class HardwareExecution:
                         "gui": context["gui"],
                         "devices": context["devices"],
                         "inputs": context["inputs"],
+                        "duration_seconds": self.executor.duration_seconds,
                     },
                 )
                 runtime = host_process(
@@ -435,24 +424,14 @@ class HardwareExecution:
                     None,
                     self.stop_event,
                     self.callback,
+                    duration_seconds=self.executor.duration_seconds,
                 )
                 lifecycle = (
                     _json(directory / "lifecycle.json")
                     if (directory / "lifecycle.json").is_file()
                     else None
                 )
-                outcome = (
-                    "stopped"
-                    if runtime["stopped"]
-                    else "timed_out"
-                    if runtime["timed_out"]
-                    else "runtime_failed"
-                    if runtime["exit_code"] != 0
-                    or not lifecycle
-                    or not lifecycle["started"]
-                    or not lifecycle["wait_completed"]
-                    else "executed"
-                )
+                outcome = execution_outcome(runtime, lifecycle)
         except (OSError, ValueError, RuntimeError) as exception:
             error = str(exception)
             if self.stop_event.is_set():
@@ -463,7 +442,7 @@ class HardwareExecution:
             observation = {**item, "exists": path.is_file()}
             if path.is_file():
                 observation.update(bytes=path.stat().st_size, sha256=_sha256(path))
-            elif outcome == "executed":
+            elif outcome in COMPLETED_OUTCOMES:
                 outcome = "output_missing"
             outputs.append(observation)
         with task_state_lock(self.state):
@@ -501,6 +480,7 @@ class HardwareExecution:
                     "preflight_id": preflight_id,
                     "approval_id": approval_id,
                     "binding": context["binding"],
+                    "duration_seconds": preflight.get("duration_seconds"),
                     "live_observations": observations,
                     "outcome": outcome,
                     "error": error,

@@ -320,12 +320,16 @@ class EvidenceReader:
         ]
         self.objects = {}
         self.root = copy.deepcopy(self.content)
+        hardware_reserve = 160 if (
+            scope == "original"
+            and self.content.get("flowgraph_ir", {}).get("hardware_binding", {}).get("required")
+        ) else 0
         # Split only when the ACTUAL serialized response exceeds the tool budget.
         # Large semantic objects remain immutable and separately addressable.
         while (
             len(encoded(self._response(self.root, self.objects)))
             + len(encoded([*self.objects, *self.unavailable]))
-            + 128
+            + 128 + hardware_reserve
             > self.limit
         ):
             candidates = [
@@ -594,6 +598,8 @@ class EvidenceReader:
         if not path.exists():
             return False
         proof = read_json(path)
+        # Legacy proofs may include a live observation alongside the frozen receipt.
+        proof.pop("hardware_review", None)
         try:
             return (
                 self.approve(

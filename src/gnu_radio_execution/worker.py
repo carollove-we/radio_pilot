@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import signal
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -58,6 +59,9 @@ def run(request):
             status["effective_configuration"] = effective_configuration(
                 graph, request["devices"]
             )
+        if request.get("duration_seconds") is not None:
+            status["activation_monotonic"] = time.monotonic()
+            write_pointer(output / "lifecycle.json", status)
         if stop.is_set():
             return
         graph.start()
@@ -107,6 +111,9 @@ def run(request):
                     status["wait_completed"] = True
                 if app:
                     graph.close()
+        except Exception as error:
+            status["error"] = str(error)
+            raise
         finally:
             write_pointer(output / "lifecycle.json", status)
 

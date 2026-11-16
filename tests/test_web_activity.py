@@ -118,6 +118,7 @@ class ActivityTests(unittest.TestCase):
             "agent_running": False,
             "agent_status": "idle",
             "runtime_running": False,
+            "hardware": {"status": "pending", "issues": []},
             "integrity_error": None,
         }
         snapshot["stages"] = {

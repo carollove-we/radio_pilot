@@ -107,18 +107,19 @@ class Execute(Strict):
     retry: bool = False
 
 
+RunDuration = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
+
+
 class FinalExecute(Strict):
     expected_epoch: int | None = Field(default=None, ge=1)
     base_ir_id: str
     experiment_id: str
     review_id: str
+    duration_seconds: RunDuration | None = None
 
 
-class HardwarePreflight(Strict):
-    expected_epoch: int | None = Field(default=None, ge=1)
-    base_ir_id: str
-    experiment_id: str
-    review_id: str
+class HardwarePreflight(FinalExecute):
+    pass
 
 
 class HardwareApproval(HardwarePreflight):
@@ -139,6 +140,13 @@ class HardwareApproval(HardwarePreflight):
 class HardwareRun(HardwarePreflight):
     preflight_id: str
     approval_id: str
+
+
+class PlannerRunRequest(Strict):
+    action: Literal["preflight", "run", "stop"]
+    session_id: str = Field(min_length=1, max_length=160)
+    confirmation_id: str | None = Field(default=None, pattern=r"^run-[0-9a-f]{32}$")
+    duration_seconds: RunDuration | None = None
 
 
 class QuestionReply(Strict):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -11,7 +12,12 @@ from pathlib import Path
 from gnu_radio_artifacts import content_id, read_object
 from gnu_radio_artifacts.attempts import execution_lease
 from gnu_radio_artifacts.storage import write_immutable, write_pointer
-from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
+from gnu_radio_flowgraph_ir.current import (
+    read_active_ir,
+    require_task_epoch,
+    task_binding,
+    task_state_lock,
+)
 from gnu_radio_validation import file_digest
 from .task_spec import TaskSpecStore
 
@@ -72,6 +78,15 @@ def verify_block(state, block_id, document):
     if block_id != expected or read_object(history) != read_object(state / filename):
         raise ValueError("Blocked report differs from immutable history")
     versions = identity(state)
+    if (
+        "epoch" in versions
+        and filename == "dsp-review.json"
+        and (
+            document.get("task_binding") != task_binding(state)
+            or document.get("active_ir_epoch") != versions["epoch"]
+        )
+    ):
+        raise ValueError("Blocked report refers to a stale design epoch")
     if document.get("flowgraph_ir_id") != versions["flowgraph_ir_id"]:
         raise ValueError("Blocked report refers to a stale original design")
     if (
@@ -89,19 +104,79 @@ def verify_block(state, block_id, document):
         basis = experiment["document"]["simulation_plan"]["input_basis"]
         if basis["task_spec_id"] != versions["task_spec_id"]:
             raise ValueError("Blocked experiment refers to stale requirements")
+        if (
+            "epoch" in versions
+            and experiment["artifact"].get("task_binding") != task_binding(state)
+        ):
+            raise ValueError("Blocked experiment refers to a stale design epoch")
 
 
 def identity(state):
     spec = TaskSpecStore().load(state)
     active = read_active_ir(state)
+    binding = task_binding(state)
     experiment = state / "dsp-experiment.json"
     return {
+        **({"epoch": binding["epoch"]} if binding is not None else {}),
         "task_spec_id": spec["task_spec_id"],
         "flowgraph_ir_id": active["flowgraph_ir_id"] if active else None,
         "experiment_id": read_object(experiment)["artifact"]["experiment_id"]
         if experiment.exists()
         else None,
     }
+
+
+def _recovery_matches(state, value, *, blocker=None, scope=None):
+    current = identity(state)
+    recorded = value.get("versions")
+    if recorded == current:
+        return True
+    if "epoch" not in current or recorded != {k: v for k, v in current.items() if k != "epoch"}:
+        return False
+
+    # Older records can be retained as evidence if a verified dependency pins
+    # the generation. The experiment ID includes its task binding.
+    binding = task_binding(state)
+    if current["experiment_id"]:
+        experiment = read_object(state / "dsp-experiment.json")["artifact"]
+        return experiment.get("task_binding") == binding
+    if blocker is not None:
+        return blocker.get("task_binding") == binding
+
+    # With one retained original review, a later approval may have replaced
+    # the blocker. Preserve its proof only if the recorded context included
+    # this recovery and the current epoch.
+    if scope != "original":
+        return False
+    review_path = state / "dsp-review.json"
+    if not review_path.is_file():
+        return False
+    review = read_object(review_path)
+    review_id = review.get("artifact", {}).get("review_id", "")
+    if review.get("task_binding") != binding or not re.fullmatch(r"dsp-review-[0-9a-f]{16}", review_id):
+        return False
+    if review_id == value.get("block_id"):
+        return True
+    from gnu_radio_validation import read_json
+
+    from .evidence import digest
+
+    evidence = state / "review-evidence"
+    proof_path = evidence / "approvals" / f"{review_id}.json"
+    if not proof_path.is_file():
+        return False
+    context_id = read_json(proof_path).get("context_id", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", context_id):
+        return False
+    context_path = evidence / "contexts" / f"{context_id}.json"
+    if not context_path.is_file():
+        return False
+    context = read_json(context_path).get("content", {})
+    return (
+        digest(context) == context_id
+        and context.get("task_binding") == binding
+        and context.get("recovery_evidence", {}).get("recovery_id") == value.get("recovery_id")
+    )
 
 
 def check_conditions(state, blockage):
@@ -131,7 +206,7 @@ def recovery_phase(state):
     value = read_object(path)
     block_id, doc, _ = block(state)
     verify_block(state, block_id, doc)
-    if value.get("block_id") != block_id or value.get("versions") != identity(state):
+    if value.get("block_id") != block_id or not _recovery_matches(state, value, blocker=doc):
         return None
     history = state / "recoveries" / f"{value['recovery_id']}.json"
     if (
@@ -147,11 +222,21 @@ def recovery_phase(state):
     return value["resume_phase"]
 
 
-def resume(state, expected_block_id, source_message_ids=None, *, index, environment):
+def resume(
+    state,
+    expected_block_id,
+    source_message_ids=None,
+    *,
+    expected_epoch=None,
+    index,
+    environment,
+):
+    require_task_epoch(state, expected_epoch)
     block_id, doc, phase = block(state)
     if block_id != expected_block_id:
         raise ValueError("Stale blocked report; read current status")
     verify_block(state, block_id, doc)
+    versions = identity(state)
     conversation = TaskSpecStore().conversation(state)
     trusted = {m["message_id"] for m in conversation["messages"]}
     sources = source_message_ids or []
@@ -205,7 +290,7 @@ def resume(state, expected_block_id, source_message_ids=None, *, index, environm
         reason = "Independent review required before execution"
     value = {
         "block_id": block_id,
-        "versions": identity(state),
+        "versions": versions,
         "resume_phase": phase,
         "source_message_ids": sources,
         "reason": reason,
@@ -274,7 +359,7 @@ def recovery_evidence(state, scope):
     expected_scope = (
         "original" if value.get("resume_phase") == "original_review" else "experiment"
     )
-    if scope != expected_scope or value.get("versions") != identity(state):
+    if scope != expected_scope or not _recovery_matches(state, value, scope=scope):
         return {}
     identity_value = value.get("recovery_id", "")
     if (

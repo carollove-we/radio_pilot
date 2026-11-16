@@ -146,6 +146,7 @@ export type Question = {
   questions: {
     question: string;
     header: string;
+    custom?: boolean;
     options: { label: string; description: string }[];
   }[];
 };

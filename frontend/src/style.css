@@ -315,6 +315,7 @@ td small {
 }
 .badge.approved,
 .badge.passed,
+.badge.duration_reached,
 .badge.completed {
   background: #e3f2ea;
   color: #278465;

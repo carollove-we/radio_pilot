@@ -50,6 +50,8 @@ export function useEvents(
             "agent-events",
           ])
             void client.invalidateQueries({ queryKey: [key, id] });
+          if (event.source_type === "agent_question")
+            void client.invalidateQueries({ queryKey: ["questions", id] });
           return;
         }
         if (event.type === "state_updated")

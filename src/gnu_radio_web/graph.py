@@ -4,6 +4,8 @@ from contextlib import contextmanager
 
 from gnu_radio_artifact_schema import validate_flowgraph_draft
 from gnu_radio_artifacts.attempts import execution_lease
+from gnu_radio_artifacts import read_object
+from gnu_radio_environment.snapshots import load_snapshot
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.current import (
     advance_active_ir,
@@ -31,13 +33,14 @@ class GraphService:
     def __init__(self, artifacts, repository):
         self.artifacts, self.repository = artifacts, repository
 
-    def facts(self):
-        import json
+    def catalog(self):
+        return read_object(self.artifacts.settings.index)
 
-        settings = self.artifacts.settings
-        return json.loads(settings.index.read_text()), json.loads(
-            settings.environment.read_text()
+    def facts(self, ir):
+        environment = load_snapshot(
+            self.artifacts.settings.environment, ir["provenance"]["environment_snapshot_id"]
         )
+        return self.catalog(), environment
 
     def validate_current(self, task_id):
         with task_state_lock(self.artifacts.state(task_id)):
@@ -61,7 +64,7 @@ class GraphService:
             }
         try:
             ports = {}
-            checked = FlowgraphReferenceValidator().validate(draft, *self.facts(), resolved_ports=ports)
+            checked = FlowgraphReferenceValidator().validate(draft, *self.facts(draft), resolved_ports=ports)
             return {
                 "schema": "passed",
                 "semantic": "passed",
@@ -70,7 +73,7 @@ class GraphService:
                 "ports": ports,
                 "scope": "Catalog structure only; DSP correctness requires independent review and simulation.",
             }
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             return {
                 "schema": "passed",
                 "semantic": "failed",
@@ -130,13 +133,13 @@ class GraphService:
                 self.apply(draft, operation.model_dump())
             if draft == previous_draft:
                 try:
-                    FlowgraphReferenceValidator().validate(draft, *self.facts())
+                    FlowgraphReferenceValidator().validate(draft, *self.facts(draft))
                 except ValueError as error:
                     raise self.error(error) from error
                 return {"ir": original, "active_ir": active, "invalidated": False}
             draft.pop("lineage", None)
             try:
-                artifact = FlowgraphIrRecorder().record(draft, *self.facts())
+                artifact = FlowgraphIrRecorder().record(draft, *self.facts(draft))
             except ValueError as error:
                 raise self.error(error) from error
             new_id = artifact["artifact"]["ir_id"]

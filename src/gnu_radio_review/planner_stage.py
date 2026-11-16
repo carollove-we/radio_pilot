@@ -22,7 +22,7 @@ PLANNING_INSTRUCTION = (
     "start planning from trusted TaskSpec: scan the "
     "environment, describe selected blocks, clarify requirements and emit a complete IR. "
     "Diagnostic delegation remains available before design. "
-    "Missing required hardware is blocked."
+    "Record any missing hardware binding evidence before approving a hardware design."
 )
 
 
@@ -205,7 +205,11 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         "recommended_next_step": phase,
         "approval_status": {key: verdict(key) for key in ("original_review", "experiment_review")},
         "blocked_reason": feedback.get("document", feedback) if phase == "blocked" and feedback else None,
-        "instruction": f"Recommended stage={phase}; suggested role={agent or 'Planner'}; refs={json.dumps(references, separators=(',', ':'))}. Reuse the current IR; do not regenerate without a proven fault or changed request. Missing downstream artifacts are expected. Persisted results govern routing; execution approval is unchanged.",
+        "instruction": (
+            f"Recommended stage={phase}; suggested role={agent or 'Planner'}; refs={json.dumps(references, separators=(',', ':'))}. "
+            "Reuse the current IR; do not regenerate without a proven fault or changed request. "
+            "Missing downstream artifacts are expected. Persisted results govern routing. "
+        ),
     }
 
 
@@ -427,10 +431,11 @@ def main(argv=None):
                     chosen = "diagnostic"
                 definition = assignment(chosen) if chosen != "diagnostic" else {
                     "role": args.subagent, "reader_scope": "task", "submit_tool": None}
+                index = Path(".cache/gnu-radio-blocks/index.json")
+                environment = Path(".cache/gnu-radio-environment/snapshot.json")
                 reader = page_reader(
-                    args.state_dir, definition["reader_scope"],
-                    Path(".cache/gnu-radio-blocks/index.json"),
-                    Path(".cache/gnu-radio-environment/snapshot.json"), stage=chosen)
+                    args.state_dir, definition["reader_scope"], index, environment, stage=chosen
+                )
                 context.update(phase=chosen, assignment=definition, handoff={
                     "artifact_task_id": args.state_dir.name, "stage": chosen,
                     "context_id": reader.context_id,
@@ -440,7 +445,11 @@ def main(argv=None):
         print(json.dumps(context))
         return 0
     except (OSError, ValueError, KeyError) as error:
-        print(str(error), file=sys.stderr)
+        details = getattr(error, "details", None)
+        print(
+            json.dumps({"message": str(error), **details}, separators=(",", ":"))
+            if details else str(error), file=sys.stderr
+        )
         return 2
 
 

@@ -7,7 +7,7 @@ permission:
   gnu-radio-context_read: allow
   websearch: allow
   webfetch: allow
-  gnu-radio-environment_scan: allow
+  gnu-radio-dsp-review_compare_environment: allow
   gnu-radio-dsp-review_submit: allow
   gnu-radio-dsp-experiment_review: allow
   gnu-radio-blocks_search: allow
@@ -23,8 +23,15 @@ Never change requirements or graphs, approve your own design, or operate hardwar
 original_review: Compare the complete original graph against current effective
 requirements and relevant clarifications. Check algorithms, signal assumptions,
 rates, gains, filtering, concrete ports, file interfaces and hardware bindings.
-Unresolved facts or unsupported device configuration prevent clearance.
-Record dsp-review/v1 as plausible, revise or blocked, with precise findings.
+Validate the design's hardware binding, supported direction and configuration
+against the frozen environment and block catalog for the current IR and epoch.
+For hardware-bound designs or an explicit environment check, call
+gnu-radio-dsp-review_compare_environment once with the assigned task_id and context_id.
+Use the bound-device findings to describe current availability separately from
+the frozen design evidence. Include relevant drift in the review summary.
+A probe error means unverified. Block for current
+availability only if required by the user's task. Record dsp-review/v1 as
+plausible, revise or blocked, with precise findings.
 
 experiment_review: Review the ONE complete simulation graph and method against
 the current requirements and approved original. Check functional coverage and

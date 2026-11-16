@@ -26,6 +26,9 @@ import { collectUsage, declaredLimit, usageHeader } from "../lib/llm-usage";
 const guardedTools = new Set([
   "gnu-radio-flowgraph-ir_emit",
   "gnu-radio-context_read",
+  "gnu-radio-runner_run",
+  "gnu-radio-runner_stop",
+  "gnu-radio-dsp-review_compare_environment",
   "gnu-radio-dsp-review_context",
   "gnu-radio-dsp-review_status",
   "gnu-radio-dsp-review_get",
@@ -532,7 +535,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       const stage = await plannerStage(state);
       plannerPhases.set(input.sessionID, { taskID: state.taskID, phase: stage.phase });
       output.system.push(
-        `Verified artifact_task_id=${state.taskID}. Use this task ID for workflow and context tools. Respond to the user's current intent; ordinary conversation does not require a flowgraph or workflow execution. Load skill gnu-radio-workflow when organizing design, review or recovery. Host status is advisory: ${stage.instruction}`,
+        `Verified artifact_task_id=${state.taskID}. Use this task ID for workflow and context tools. Respond to the user's current intent; ordinary conversation does not require a flowgraph or workflow execution. Load skill gnu-radio-workflow when organizing design, review, recovery or execution. Host status is advisory: ${stage.instruction}`,
       );
     },
     "chat.message": async (input, output) => {
@@ -596,6 +599,24 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       });
       preflight.check();
       try {
+        if (input.tool.startsWith("gnu-radio-runner_")) {
+          if (root.id !== input.sessionID)
+            throw new Error("Only the root Planner can request final execution");
+          return;
+        }
+        if (input.tool === "gnu-radio-dsp-review_compare_environment") {
+          if (root.id === input.sessionID)
+            throw new Error("An assigned Original Reviewer is required");
+          const assigned = usageAssignments.get(input.sessionID)?.assignment
+            ?? (await binding(state, input.sessionID)).assignment;
+          if (
+            assigned.stage !== "original_review" ||
+            assigned.artifact_task_id !== state.taskID ||
+            assigned.context_id !== output.args?.context_id
+          )
+            throw new Error("Environment comparison requires this session's assigned Original Review context");
+          return;
+        }
         if (input.tool.startsWith("gnu-radio-workflow_design_")) {
           if (root.id !== input.sessionID)
             throw new Error("Only Planner manages designs and requirements");

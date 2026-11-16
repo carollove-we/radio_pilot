@@ -2,12 +2,14 @@ import argparse
 import json
 from pathlib import Path
 
+from gnu_radio_execution.executor import COMPLETED_OUTCOMES
+
 from .service import HardwareExecution
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Hardware Preflight → explicit operator approval → Hardware Runner until completion or user stop"
+        description="Hardware Preflight → explicit operator approval → Hardware Runner"
     )
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--task-id", required=True)
@@ -22,6 +24,8 @@ def main():
     parser.add_argument("--expected-ir-id", required=True)
     parser.add_argument("--expected-experiment-id", required=True)
     parser.add_argument("--expected-review-id", required=True)
+    parser.add_argument("--expected-epoch", type=int)
+    parser.add_argument("--duration-seconds", type=float, help="Use the same run duration for preflight, approval and execution")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("preflight")
     approve = commands.add_parser("approve")
@@ -54,7 +58,7 @@ def main():
         return (
             0
             if result.get("passed", True)
-            and result.get("outcome", "executed") == "executed"
+            and result.get("outcome", "executed") in COMPLETED_OUTCOMES
             else 1
         )
     except (OSError, ValueError, RuntimeError) as error:

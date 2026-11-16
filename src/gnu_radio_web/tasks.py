@@ -40,7 +40,7 @@ TEMPLATES = [
     {
         "id": "sdr",
         "title": "SDR design",
-        "description": "Start with a hardware availability check",
+        "description": "Use the environment scan to select an SDR",
         "prompt": "Check the latest environment scan for a compatible SDR. If available, ask for missing RF signal requirements and design a receive flowgraph. If no device is present, report blocked; do not substitute offline simulation for the hardware gate.",
     },
 ]
@@ -189,6 +189,18 @@ class Tasks:
             **kwargs,
         )
 
+    def conversation_snapshot(self, conversation_id):
+        """Use the selected design for the conversation's dashboard status."""
+        catalog = DesignStore(self.artifacts.state(conversation_id)).catalog()
+        design_id = catalog.get("active_design_id")
+        if design_id is None:
+            return self.snapshot(conversation_id)
+        if not isinstance(design_id, str):
+            raise ValueError("Invalid active design ID")
+        if self.project(design_id).get("conversation_id") != conversation_id:
+            raise ValueError("Active design does not belong to this conversation")
+        return self.snapshot(design_id)
+
     def snapshot(self, task_id):
         """Presentation never waits for a compiler or simulation to release its lock.
 
@@ -264,14 +276,19 @@ class Tasks:
         )
         simulation_log = None
         if ir:
-            index, environment = self.graph.facts()
+            try:
+                index, environment = self.graph.facts(ir)
+            except (OSError, ValueError) as error:
+                integrity = str(error)
+                index, environment = {"blocks": []}, {}
+
             if (
                 validation["schema"] != "passed"
                 or validation["semantic"] != "passed"
             ):
                 integrity = "; ".join(e["message"] for e in validation["errors"])
             known = {b["id"] for b in index["blocks"]}
-            if all(n["block_id"] in known for n in ir["nodes"]):
+            if environment and all(n["block_id"] in known for n in ir["nodes"]):
                 issues = hardware_review_issues(ir, index, environment)
             first_ir_epoch = spec.get("requirements_epoch", 0) + 1 if spec else 1
             changed = bool(active and active["epoch"] > first_ir_epoch) or (
@@ -438,6 +455,7 @@ class Tasks:
                         "agent_running",
                         "agent_status",
                         "runtime_running",
+                        "hardware",
                         "integrity_error",
                     )
                 },

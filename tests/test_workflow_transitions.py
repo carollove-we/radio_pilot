@@ -18,7 +18,7 @@ from gnu_radio_artifacts.attempts import (
 )
 from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_compile import GrcCompiler
-from gnu_radio_flowgraph_ir.current import task_state_lock
+from gnu_radio_flowgraph_ir.current import task_binding, task_state_lock
 from gnu_radio_review.planner_stage import stage_context
 from gnu_radio_review.stages import release_ready
 from gnu_radio_dsp_experiment.runtime import ExperimentRunner
@@ -125,7 +125,13 @@ class WorkflowTransitionsTests(unittest.TestCase):
             self.assertEqual(1, command.call_count)
         blocked = self.analysis(compiled=first["report_id"])
         from gnu_radio_review.workflow_control import resume
-        resume(self.workflow.state_dir, blocked["analysis_id"], index=self.workflow.block_index, environment=self.workflow.environment)
+        resume(
+            self.workflow.state_dir,
+            blocked["analysis_id"],
+            expected_epoch=task_binding(self.workflow.state_dir)["epoch"],
+            index=self.workflow.block_index,
+            environment=self.workflow.environment,
+        )
         with patch.object(
             GrcCompiler, "command", side_effect=fixtures._compiled_command
         ) as command:

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from gnu_radio_artifact_schema import validate_clearance_artifact
+from gnu_radio_environment.snapshots import load_snapshot
 from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock, invalidate_after
 
 from .clearance import ReviewerClearanceRecorder
@@ -54,6 +55,12 @@ def _parser() -> argparse.ArgumentParser:
     get = commands.add_parser("get", help="return the recorded review for the current flowgraph state")
     _add_evidence_arguments(get)
     _add_storage_arguments(get)
+
+    compare = commands.add_parser("compare-environment", help="compare the current host to an Original Review snapshot")
+    compare.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
+    compare.add_argument("--index", type=Path, default=DEFAULT_INDEX)
+    compare.add_argument("--environment", type=Path, default=DEFAULT_ENVIRONMENT)
+    compare.add_argument("--context-id", required=True)
 
     submit = commands.add_parser("submit", help="record a provenance-bound advisory review")
     _add_evidence_arguments(submit)
@@ -165,6 +172,12 @@ def _ensure_clearance(
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.command == "compare-environment":
+            from .hardware import compare_environment
+
+            result = compare_environment(args.state_dir, args.index, args.environment, args.context_id)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
         with task_state_lock(args.state_dir):
             return _run(args)
     except (OSError, ValueError, json.JSONDecodeError) as error:
@@ -197,20 +210,22 @@ def _run(args: argparse.Namespace) -> int:
                 args.clearance_history_dir or args.state_dir / "clearances"
             )
         index = _read(args.index)
-        environment = _read(args.environment)
         if args.command == "resolve":
+            clearance = _read(args.clearance)
+            validate_clearance_artifact(clearance)
             result = ReviewerClearanceResolver().resolve_from_history(
-                _read(args.clearance),
+                clearance,
                 args.flowgraph_history_dir,
                 args.review_history_dir,
                 index,
-                environment,
+                load_snapshot(args.environment, clearance["provenance"]["environment_snapshot_id"]),
             )
             json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
             sys.stdout.write("\n")
             return 0
 
         flowgraph = _read(args.flowgraph)
+        environment = load_snapshot(args.environment, flowgraph.get("provenance", {}).get("environment_snapshot_id"))
         context = ReviewContextBuilder().build(
             flowgraph, index, environment, task_spec, active_ir,
         )
@@ -223,8 +238,8 @@ def _run(args: argparse.Namespace) -> int:
             submitted = DspReviewRecorder().record(
                 json.loads(args.document), flowgraph, index, environment, task_spec, active_ir,
             )
-        if args.command == "submit" and json.loads(args.document).get("verdict") == "plausible":
-            proof = reader.approve(args.reviewer_session, args.evidence_receipt)
+            if submitted["verdict"] == "plausible":
+                proof = reader.approve(args.reviewer_session, args.evidence_receipt)
         store = ReviewArtifactStore(args.output, args.history_dir)
         existing = store.find_for_state(
             context["review_state_id"],
@@ -267,7 +282,7 @@ def _run(args: argparse.Namespace) -> int:
                     args, flowgraph, review, index, environment, task_spec, active_ir,
                 ),
             }
-        elif existing is not None:
+        elif existing is not None and submitted["verdict"] == existing[0]["verdict"]:
             review, path = existing
             result = {
                 **review,

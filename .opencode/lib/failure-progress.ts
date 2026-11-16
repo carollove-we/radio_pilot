@@ -39,10 +39,17 @@ export function failureAttempt(
         files.push(path.join("dsp-experiments", id, file));
     }
   } catch { /* No active experiment yet. */ }
-  files.push(
-    path.join(context.worktree, ".cache/gnu-radio-environment/snapshot.json"),
-    path.join(context.worktree, ".cache/gnu-radio-blocks/index.json"),
-  );
+  const environment = path.join(context.worktree, ".cache/gnu-radio-environment");
+  let snapshot = path.join(environment, "snapshot.json");
+  try {
+    const ir = JSON.parse(readFileSync(path.join(state.stateDir, "flowgraph-ir.json"), "utf8"));
+    const identity = ir.provenance?.environment_snapshot_id;
+    if (/^environment-[0-9a-f]{16}$/.test(identity)) {
+      const frozen = path.join(environment, "snapshots", identity + ".json");
+      if (statSync(frozen).isFile()) snapshot = frozen;
+    }
+  } catch { /* Planning and pre-archive designs still use the latest scan. */ }
+  files.push(snapshot, path.join(context.worktree, ".cache/gnu-radio-blocks/index.json"));
   const stamps = files.map((file) => {
     try {
       if (!path.isAbsolute(file)) {

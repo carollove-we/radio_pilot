@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from gnu_radio_environment.snapshots import load_snapshot
 from gnu_radio_review import ReviewerClearanceResolver
 
 from .emitter import GrcEmitter
@@ -44,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
             state_dir / "flowgraphs",
             state_dir / "reviews",
             _read(args.index),
-            _read(args.environment),
+            load_snapshot(args.environment, clearance.get("provenance", {}).get("environment_snapshot_id")),
         )
         output = args.output or (
             state_dir / "generated" / flowgraph_ir["artifact"]["ir_id"] / f"{args.task_id}.grc"

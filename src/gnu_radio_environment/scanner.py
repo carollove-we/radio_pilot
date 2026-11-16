@@ -9,9 +9,15 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Protocol
+
+from gnu_radio_hardware.locks import DeviceBusy, device_locks
+
+from .snapshots import SCHEMA_VERSION, snapshot_identity
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 ALSA_CARD = re.compile(r"^card\s+(\d+):\s+([^\[]+)\[([^\]]+)\],\s+device\s+(\d+):\s+([^\[]+)", re.IGNORECASE)
@@ -73,10 +79,11 @@ class EnvironmentScanner:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.timeout_seconds = timeout_seconds
 
-    def scan(self) -> dict[str, Any]:
+    def scan(self, *, state_dir: Path | None = None) -> dict[str, Any]:
         version, version_probe = self._version()
         probes = [version_probe]
         devices: list[dict[str, Any]] = []
+        empty_discoveries = []
         definitions = (
             ("uhd", ["uhd_find_devices"], self._parse_uhd),
             ("soapy", ["SoapySDRUtil", "--find"], self._parse_soapy),
@@ -85,9 +92,11 @@ class EnvironmentScanner:
             ("alsa_playback_pcms", ["aplay", "-L"], self._parse_playback_pcms),
         )
         for name, command, parser in definitions:
-            found, probe = self._probe_hardware(name, command, parser)
+            found, probe, explicitly_empty = self._probe_hardware(name, command, parser)
             devices.extend(found)
             probes.append(probe)
+            if explicitly_empty:
+                empty_discoveries.append(name)
         identities = [
             (d.get("discovery_backend"), d.get("driver"), d.get("serial"))
             for d in devices
@@ -106,7 +115,19 @@ class EnvironmentScanner:
                     "unique_serial_required",
                 ))
                 continue
-            channels, probe = self._probe_directions(device)
+            lock = (
+                device_locks(state_dir, [device])
+                if state_dir is not None else nullcontext()
+            )
+            try:
+                with lock:
+                    channels, probe = self._probe_directions(device)
+            except DeviceBusy:
+                channels = None
+                probe = self._probe_record(
+                    f"{device['discovery_backend']}_direction", [], False, False,
+                    None, 0, "device_busy",
+                )
             probes.append(probe)
             if channels is not None:
                 device["stream_channels"] = channels
@@ -125,14 +146,14 @@ class EnvironmentScanner:
             "devices": devices,
             "probes": probes,
         }
-        digest = hashlib.sha256(
-            json.dumps(fingerprint, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()[:16]
         return {
-            "schema_version": "gnu-radio-environment/v1",
-            "snapshot_id": f"environment-{digest}",
+            "schema_version": SCHEMA_VERSION,
+            "snapshot_id": snapshot_identity(fingerprint),
             "captured_at": self.clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
             **fingerprint,
+            # UHD reports a clean empty result with exit code 1. Keep the
+            # archived fingerprint stable and expose that distinction for review.
+            **({"empty_discoveries": empty_discoveries} if state_dir is not None else {}),
         }
 
     def _version(self) -> tuple[str, dict[str, Any]]:
@@ -153,10 +174,10 @@ class EnvironmentScanner:
         name: str,
         command: list[str],
         parser: Callable[[str], list[dict[str, Any]]],
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], bool]:
         executable = self.command_finder(command[0])
         if not executable:
-            return [], self._probe_record(name, command, False, False, None, 0, "command_not_found")
+            return [], self._probe_record(name, command, False, False, None, 0, "command_not_found"), False
         result = self.runner.run([executable, *command[1:]], self.timeout_seconds)
         combined = ANSI.sub("", f"{result.stdout}\n{result.stderr}")
         success = result.return_code == 0
@@ -169,7 +190,11 @@ class EnvironmentScanner:
             error = "probe_reported_errors"
         if not success:
             devices = []
-        return devices, self._probe_record(name, command, True, success, result.return_code, len(devices), error)
+        explicitly_empty = (
+            name == "uhd" and result.return_code == 1 and not result.error
+            and "no uhd devices found" in combined.lower() and "[ERROR]" not in combined
+        )
+        return devices, self._probe_record(name, command, True, success, result.return_code, len(devices), error), explicitly_empty
 
     @staticmethod
     def _safe_selector(serial: Any) -> bool:

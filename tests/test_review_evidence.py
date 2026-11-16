@@ -271,6 +271,9 @@ class EvidenceProtocolTests(unittest.TestCase):
         reader.bind("review", {**proof, "stage": "experiment_review"})
         self.assertFalse(reader.covered("review"))
         reader.bind("review", proof)
+        self.assertTrue(reader.covered("review"))
+        reader.bind("review", {**proof, "hardware_review": {"status": "blocked"}})
+        self.assertTrue(reader.covered("review"))
         reader._path(args["reviewer_session"]).unlink()
         self.assertFalse(reader.covered("review"))
 

@@ -90,6 +90,19 @@ export const resolve = jsonTool("gnu-radio-dsp-review_resolve", {
   },
 });
 
+export const compare_environment = jsonTool("gnu-radio-dsp-review_compare_environment", {
+  description:
+    "Original Review only. Compare a fresh, temporary observation with the assigned IR's frozen environment. Returns environment IDs, changed fields, and bound device findings without publishing a snapshot.",
+
+  async execute(args, context) {
+    return runReviewTool(
+      ["compare-environment", "--context-id", args.context_id],
+      context,
+      stateForTaskID(context.worktree, args.task_id),
+    );
+  },
+});
+
 export const submit = jsonTool("gnu-radio-dsp-review_submit", {
   description:
     "Record one provenance-bound dsp-review/v1 advisory report in the Planner-supplied task_id. This does not validate DSP correctness, compilation, simulation, or runtime behavior.",

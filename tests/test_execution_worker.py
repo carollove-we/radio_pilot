@@ -10,7 +10,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from gnu_radio_web.models import FinalExecute, HardwarePreflight
+from gnu_radio_web.models import FinalExecute, HardwarePreflight, PlannerRunRequest
 
 
 class ExecutionWorkerTests(unittest.TestCase):
@@ -102,17 +102,24 @@ class task_1234567890abcdef({"Qt.QWidget" if gui else "object"}):
         self.assertTrue(lifecycle["stop_called"])
         self.assertFalse(list(root.glob("*.png")))
 
-    def test_execute_api_rejects_removed_deadline_overrides(self):
+    def test_run_duration_is_optional_and_accepts_only_finite_positive_seconds(self):
         identities = {"base_ir_id": "ir", "experiment_id": "exp", "review_id": "review"}
-        for model in (FinalExecute, HardwarePreflight):
-            self.assertEqual({**identities, "expected_epoch": None}, model(**identities).model_dump())
-            for field in (
-                "duration_seconds",
-                "timeout_seconds",
-                "gui_duration_seconds",
-            ):
+        for model, args in (
+            (FinalExecute, identities),
+            (HardwarePreflight, identities),
+            (PlannerRunRequest, {"action": "preflight", "session_id": "session"}),
+        ):
+            self.assertIsNone(model(**args).duration_seconds)
+            self.assertEqual(2.5, model(**args, duration_seconds=2.5).duration_seconds)
+            for bad in (0, -1, True, "10", float("inf"), float("nan")):
+                with (
+                    self.subTest(model=model.__name__, duration=bad),
+                    self.assertRaises(ValidationError),
+                ):
+                    model(**args, duration_seconds=bad)
+            for field in ("timeout_seconds", "gui_duration_seconds"):
                 with (
                     self.subTest(model=model.__name__, field=field),
                     self.assertRaises(ValidationError),
                 ):
-                    model(**identities, **{field: 10})
+                    model(**args, **{field: 10})

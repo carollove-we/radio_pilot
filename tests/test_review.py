@@ -47,12 +47,24 @@ def review_document(flowgraph_ir_id: str) -> dict:
 def hardware_flowgraph(bindings: list[dict], devices: list[dict]):
     index = copy.deepcopy(BLOCK_INDEX)
     index["blocks"].append({
-        "id": "uhd_usrp_source", "parameters": [], "inputs": [],
+        "id": "uhd_usrp_source",
+        "parameters": [
+            {"id": key, "dtype": dtype, "has_default": True, "default": default, "options": []}
+            for key, dtype, default in (
+                ("dev_addr", "string", "serial=TEST-RADIO"),
+                ("dev_args", "string", ""),
+                ("stream_chans", "raw", "[]"),
+                ("nchan", "int", 1),
+                ("samp_rate", "real", 48000),
+                ("center_freq0", "real", 100e6),
+            )
+        ],
+        "inputs": [],
         "outputs": [{"id": "0", "domain": "stream", "dtype": "complex"}],
         "semantics": {"hardware_related": True},
     })
     environment = copy.deepcopy(ENVIRONMENT)
-    environment["devices"] = devices
+    environment["devices"] = [{"serial": "TEST-RADIO", **d} for d in devices]
     original = flowgraph_document()
     original["nodes"][0].update({"block_id": "uhd_usrp_source", "parameters": {}})
     original["hardware_binding"] = {"required": True, "devices": bindings}
@@ -155,6 +167,26 @@ class DspReviewRecorderTests(unittest.TestCase):
         review = self.recorder.record(report, ir, index, environment)
         clearance = ReviewerClearanceRecorder().record(ir, review, index, environment)
         self.assertEqual("reviewer_cleared_for_simulation", clearance["clearance"]["status"])
+
+    def test_frozen_review_rejects_wrong_selector_even_if_preflight_adapter_is_limited(self):
+        ir, index, environment = hardware_flowgraph(
+            [{"device_id": "device-uhd-test"}],
+            [{"device_id": "device-uhd-test", "kind": "sdr", "driver": "uhd",
+              "direction_status": "verified", "capabilities": ["rx"]}],
+        )
+        self.assertEqual([], hardware_review_issues(ir, index, environment))
+        self.assertTrue(ReviewContextBuilder().build(
+            ir, index, environment)["hardware_preflight"]["configuration_errors"])
+
+        draft = {k: copy.deepcopy(v) for k, v in ir.items() if k != "artifact"}
+        draft["nodes"][0]["parameters"]["dev_addr"] = {
+            "kind": "literal", "value_type": "string", "value": "serial=WRONG-RADIO"
+        }
+        changed = FlowgraphIrRecorder().record(draft, index, environment)
+        report = review_document(changed["artifact"]["ir_id"])
+        report["verdict"] = "plausible"
+        with self.assertRaisesRegex(ValueError, "HARDWARE_CONFIGURATION_INVALID"):
+            self.recorder.record(report, changed, index, environment)
 
     def test_review_blocks_unsupported_or_unverified_stream_direction(self):
         device = {"device_id": "device-uhd-test", "kind": "sdr", "driver": "uhd",

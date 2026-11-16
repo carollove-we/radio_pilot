@@ -13,6 +13,8 @@ import sys
 import shutil
 import tempfile
 from pathlib import Path
+
+from gnu_radio_environment.snapshots import load_snapshot
 from typing import Any
 
 from gnu_radio_artifact_schema import (
@@ -168,7 +170,8 @@ class DspExperimentWorkflow:
     @verified
     def original(self) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
         clearance = _json(self.state_dir / "reviewer-clearance.json")
-        index, environment = _json(self.block_index), _json(self.environment)
+        index = _json(self.block_index)
+        environment = load_snapshot(self.environment, clearance.get("provenance", {}).get("environment_snapshot_id"))
         original = ReviewerClearanceResolver().resolve_from_history(
             clearance, self.state_dir / "flowgraphs", self.state_dir / "reviews",
             index, environment,
@@ -373,15 +376,12 @@ class DspExperimentWorkflow:
                 "artifact_path": relative_path(path)}
 
     def evidence_reader(self, scope):
-        spec = TaskSpecStore().load(self.state_dir)
         if scope == "original":
-            from gnu_radio_flowgraph_ir.current import read_active_ir
-            from gnu_radio_review.context import ReviewContextBuilder
-            original, _, index, environment = self.original()
-            context = ReviewContextBuilder().build(original, index, environment, spec, read_active_ir(self.state_dir))
-        else:
-            context = self.context()
-        return EvidenceReader(self.state_dir, scope, context, spec)
+            from gnu_radio_review.reader import load_reader
+
+            self.original()
+            return load_reader(self.state_dir, scope, self.block_index, self.environment)
+        return EvidenceReader(self.state_dir, scope, self.context(), TaskSpecStore().load(self.state_dir))
 
     @verified
     def approved(self, *, for_execution: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:

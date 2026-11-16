@@ -37,7 +37,7 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 | workflow_design_create | ... create | title、summary、requirements、expected_active_design_id；新设计不继承旧需求。 |
 | workflow_design_select | ... select | design_id、expected_active_design_id；校验会话归属并选择任务。 |
 | workflow_design_requirements | ... requirements | expected_task_spec_id、expected_epoch、summary、完整 requirements；全量替换当前交接。 |
-| workflow_status / resume | gnu_radio_review.workflow_control | 只读状态或核验显式恢复；不授予执行许可。 |
+| workflow_status / resume | gnu_radio_review.workflow_control | 读取状态或按当前阻塞报告恢复流程。独立设计的 resume 携带 `expected_epoch`。 |
 | context_read | gnu_radio_review.reader | task/original/experiment 或指定不可变证据；返回 task_binding 与当前交接。 |
 | 原生 task | OpenCode + 插件 | 简短目标或 stage/goal；阶段为 original_review、experiment_design、experiment_review、experiment_execution。诊断委派只读。 |
 
@@ -62,7 +62,7 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 
 ## 文件布局与替换策略
 
-会话目录：conversation.json、designs.json、子会话设计绑定。独立设计目录：design.json、task-epoch.json、task-spec.json、active-ir.json、flowgraph-ir.json、dsp-review.json、reviewer-clearance.json、dsp-experiment.json、experiment-epoch.json、dsp-experiment-review.json、dsp-analysis.json。最新原图和原审查在 flowgraphs/、reviews/ 中提供核验引用；新版本替换旧设计文件。
+会话目录：conversation.json、designs.json、子会话设计绑定。独立设计目录：design.json、task-epoch.json、task-spec.json、active-ir.json、flowgraph-ir.json、dsp-review.json、reviewer-clearance.json、dsp-experiment.json、experiment-epoch.json、dsp-experiment-review.json、dsp-analysis.json。最新原图和原审查在 flowgraphs/、reviews/ 中提供核验引用。新版本替换旧设计文件。恢复记录绑定当前设计代次。DSP 审查继续使用 IR 引用的不可变环境快照，实际运行使用独立的 Runner 预检和批准记录。
 
 当前实验的 dsp-experiments/<id>/ 保存 fixtures、generated、reviews、analyses、compilation、simulation 和 delivery.json。图在交接 document 中保存一份，运行时派生绝对资产路径，不再保存另一份相同实验 JSON。执行 attempt 保存真实报告、日志、捕获和生命周期；这些是运行证据，不是多份可选设计版本。
 

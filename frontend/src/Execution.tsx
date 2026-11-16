@@ -1,13 +1,16 @@
+import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import type { State } from "./types";
 import { Badge } from "./Status";
 import { HardwareExecution } from "./HardwareExecution";
+import { RunDuration } from "./RunDuration";
 
 type ExecutionReport = {
   run_id: string;
   flowgraph_ir_id: string;
   outcome: string;
+  duration_seconds?: number | null;
   runtime: {
     elapsed_seconds: number;
     exit_code: number;
@@ -30,6 +33,7 @@ export function Execution({ id, state }: { id: string; state: State }) {
 
 function OfflineExecution({ id, state }: { id: string; state: State }) {
   const path = taskPath(id) + "/execution";
+  const [duration, setDuration] = useState<number | null | undefined>(null);
   const current = useQuery({
     queryKey: ["task", id, "execution"],
     queryFn: () =>
@@ -44,6 +48,7 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
           : { expected_epoch: state.active_ir.epoch }),
         experiment_id: state.context?.experiment?.artifact.experiment_id,
         review_id: state.context?.review?.review_id,
+        ...(typeof duration === "number" ? { duration_seconds: duration } : {}),
       }),
     onSuccess: () => {
       void current.refetch();
@@ -57,6 +62,7 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
   });
   const report = current.data?.report;
   const running = current.data?.running;
+  const busy = Boolean(running || state.runtime_running || state.agent_running || start.isPending);
   const ready =
     state.stages.delivery.status === "passed" &&
     state.analysis?.document.route === "release";
@@ -66,19 +72,15 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
       <h2>Execute the final graph</h2>
       <p>
         Runs the delivered Python with its original input files and outputs on
-        this computer until EOF, window close or Stop. All reviews, passing DSP
-        predictions and the release report are required.
+        this computer. It stops at EOF, window close, Stop or the selected time
+        limit. All reviews, passing DSP predictions and the release report are
+        required.
       </p>
+      <RunDuration disabled={busy} invalid={duration === undefined} onChange={setDuration} />
       <div className="execution-actions">
         <button
           className="primary"
-          disabled={
-            !ready ||
-            Boolean(running) ||
-            state.runtime_running ||
-            state.agent_running ||
-            start.isPending
-          }
+          disabled={!ready || busy || duration === undefined}
           onClick={() => start.mutate()}
         >
           Run final flowgraph
@@ -105,6 +107,7 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
             Exit {report.runtime.exit_code} ·{" "}
             {report.runtime.elapsed_seconds.toFixed(2)} s ·{" "}
             {report.runtime.execution_mode}
+            {report.duration_seconds != null && <> · Run limit {report.duration_seconds} s</>}
           </p>
           {report.flowgraph_ir_id !== state.active_ir?.flowgraph_ir_id && (
             <p className="warning">This report belongs to an earlier IR.</p>

@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from gnu_radio_compile.compiler import _sha256
+from gnu_radio_environment.snapshots import publish_snapshot
 from gnu_radio_flowgraph_ir.current import write_pointer
 from gnu_radio_hardware.configuration import requests, selectors
 from gnu_radio_hardware.probe_worker import CHECKS, probe, ranges_support
@@ -609,6 +610,7 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
             _review,
             _review_after_read,
         )
+        from tests.test_environment_snapshots import snapshot
         from tests.test_flowgraph_ir import flowgraph_document
         from tests.test_review import review_document
         from tests.test_simulation import _fixture
@@ -639,7 +641,9 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
                     "direction_status": "verified",
                 }
             ]
+            environment = snapshot(environment["devices"])
             document = flowgraph_document()
+            document["provenance"]["environment_snapshot_id"] = environment["snapshot_id"]
             document["nodes"][0].update(
                 block_id="uhd_usrp_source",
                 parameters={
@@ -688,6 +692,7 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
             )
             draft = review_document(ir["artifact"]["ir_id"])
             draft["verdict"] = "plausible"
+            draft["provenance"] = ir["provenance"]
             for field in ("task_spec_id", "active_ir_epoch", "review_state_id"):
                 draft[field] = context[field]
             review = DspReviewRecorder().record(
@@ -706,6 +711,7 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
                 (state / "reviewer-clearance.json", clearance),
             ]:
                 write_pointer(path, value)
+            publish_snapshot(runner.environment, snapshot())
             workflow = DspExperimentWorkflow(
                 state, runner.task_id, runner.block_index, runner.environment
             )

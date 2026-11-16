@@ -3,14 +3,29 @@
 交付后的硬件流图现在有独立的执行路径：
 
 ```text
-原图审查 → 核心审查 → 测试方案审查 → 离线 DSP 实验通过 → Analyst release
+原图审查 → 完整实验审查 → 离线 DSP 实验通过 → Analyst release
   → Hardware Preflight（确定性程序）
   → Explicit Hardware Execution Approval（用户）
-  → Hardware Runner（限时、可停止）
+  → Hardware Runner（运行到结束或用户停止）
   → Hardware Runtime Report
 ```
 
-前端 Execution 页识别硬件 IR，显示 Hardware Preflight、七项证据、设备配置、批准复选框、运行与停止按钮，以及运行报告。通过预检不会自动批准或启动硬件。含 TX 的图需要额外勾选发射确认。Agent 仍负责设计与分析；它没有硬件批准或运行工具，也没有 bash/webfetch 权限。Planner 的 `release` 只交付代码，不代表硬件已执行。
+前端 Execution 页识别硬件 IR，显示 Hardware Preflight、七项证据、设备配置、批准复选框、运行与停止按钮，以及运行报告。通过预检不会自动批准或启动硬件。含 TX 的图需要额外勾选发射确认。Agent 负责设计、诊断与分析。Planner 的 `release` 交付通过 DSP 审查和离线实验的代码，实机验收以当前设计的运行报告为准。
+
+也可在 Agent 中要求 Planner 运行选中的已交付流图。Planner 通过 `gnu-radio-runner_run` 发起预检，用 OpenCode 原生问题等待用户选择 **Approve run**。含 TX 的图还须选择 **Approve RF transmit**。后端核对同一对话轮中的答复、确认 ID 和当前设计，再交给同一个 Runner。失败预检、拒绝、过期或已用确认均不能启动。运行报告和停止按钮仍在 Execution 页。纯软件流图在询问前核对交付和运行条件。
+
+在 Agent 中可以直接指定运行时长，例如“运行当前流图 30 秒”。Planner 在 `action=preflight` 时设置 `duration_seconds`，并在原生确认问题中展示时长。Execution 页的 **Run duration (seconds)** 接受相同设置，软件和硬件流图均支持小数秒。留空时根据流图自然结束、窗口关闭或 Stop 停止。
+
+Agent 的 `action=run` 在有已批准时长时等待本次运行写完报告，再返回 `finished`、实际结束状态和日志。流图自然结束或从 Execution 提前停止时也会返回。没有时长时，Runner 接单后立即返回 `started`。Execution 页的启动按钮仍即时返回接单状态。
+
+Planner 使用 `gnu-radio-runner_stop` 停止当前设计的运行。工具等待清理和报告写入后，返回该次运行的结果、`stdout`、`stderr` 和日志路径。每个输出流最多返回末尾 8 KiB，完整日志仍存于该次运行的 Artifacts。
+
+## 恢复设计与离线验证
+
+- 环境扫描将内容按 ID 保存到 `.cache/gnu-radio-environment/snapshots/`，再更新 `snapshot.json`。流图、审查、生成、编译、仿真和交付按 IR 中的 ID 验证原快照。
+- Original Reviewer 可调用 `gnu-radio-dsp-review_compare_environment`，按其分配的审查上下文读取冻结快照，并在内存中采集一次临时快照。工具返回规范化快照 ID、变化字段、绑定设备结论和探针失败原因。临时结果仅说明检查时的观测情况，IR 与审查凭据继续引用冻结快照。当前设备在线是任务明确要求时才作为审查条件。
+- 切回已有设计会复用该设计当前代的 IR 和有效审批。恢复当前任务时核对 epoch 与原有依赖，从需要重新核验的阶段继续。原图审查和离线实验依据冻结快照验证硬件绑定、配置和完整审查证据。
+- 原快照若尚未归档，可用 `python -m gnu_radio_environment archive <原快照或原图审查上下文路径>` 导入。该命令验证内容哈希；只存在全局最近一次快照时，只能据实恢复有来源的 ID。
 
 ## 确定性检查
 
@@ -52,7 +67,7 @@ UHD 当前支持单主板、默认时钟与默认 subdevice 映射。预检仅�
 
 交付校验复用确定性夹具生成的预期哈希，以及按 IR 内容、GRC 可执行语义、安装模板和 emitter 实现绑定的成功校验结果。缓存仅存在于进程内且有大小上限；真实夹具文件、GRC、编译 Python、日志和模板字节仍重新核对，文件修改不能靠缓存继续执行。审批时既在校验前检查过期，也在校验结束后检查，避免耗时校验产生已经过期的批准。这些优化不延长五分钟有效期，也不省略启动前的设备复检。
 
-批准是一次性的：运行器取得设备锁后、复检之前就原子记录消费。复检失败、启动失败或停止后再次执行也需要新的明确批准。不同任务不能通过本应用同时操作同一设备。进程组支持 Stop，SIGTERM 后三秒仍未退出则 SIGKILL；最终运行不设默认期限。代码快照校验后才在 worker 中执行；结束时调用 stop/wait，报告清理是否完成。强制终止的驱动可能无法留下完整生命周期记录，报告保留停止原因和进程退出信息，不推断清理成功。
+批准是一次性的：运行器取得设备锁后、复检之前就原子记录消费。复检失败、启动失败或停止后再次执行也需要新的明确批准。不同任务不能通过本应用同时操作同一设备。指定时长时，计时从 worker 即将调用 `graph.start()` 开始，预检和流图构造不计入。到期会请求停止并等待同一进程清理流程，正常清理完成记为 `duration_reached`。流图自然结束在前时记为 `executed`，报告中的实际耗时包含启动和清理。代码快照校验后才在 worker 中执行。强制终止的驱动可能无法留下完整生命周期记录，报告保留停止原因和进程退出信息，不推断清理成功。
 
 这是本机单用户 UI/CLI 的批准边界，不是多租户鉴权系统。批准记录中的有效 UID 标识本机进程，不构成远程身份认证。
 
@@ -67,9 +82,9 @@ UHD 当前支持单主板、默认时钟与默认 subdevice 映射。预检仅�
 | 启动 | `POST /api/tasks/{id}/hardware/execution` |
 | 停止 | `POST /api/tasks/{id}/hardware/execution/stop` |
 
-共用请求字段仅为 `base_ir_id`、`experiment_id`、`review_id`，时长和超时参数已移除。预检绑定 `termination=completion_or_user_stop`；流图自然结束、用户关闭窗口或 Stop 时停止，不自动截图。批准请求另含 `preflight_id`、`confirmed:true`，TX 另需 `transmit_confirmed:true`；启动请求另含 `preflight_id`、`approval_id`。后台重复验证全部门禁，不能绕过前端按钮检查。原来的 `/execution` 与 `gra-execute` 始终拒绝硬件。
+软件与硬件运行的请求都支持可选 `duration_seconds`，单位为秒，须为有限正数。硬件预检、批准和启动使用相同的 `base_ir_id`、`experiment_id`、`review_id`、当前 epoch 与时长。时长变化后重新预检并批准。批准请求另含 `preflight_id`、`confirmed:true`，TX 另需 `transmit_confirmed:true`。启动请求另含 `preflight_id`、`approval_id`。后台重复验证全部门禁。软件使用 `/execution` 或 `gra-execute`。
 
-CLI 安装在 uv 管理的 `.venv`，运行 `uv run --locked gra-hardware --help` 查看通用参数。先提供 `--state-dir`、`--task-id`、`--expected-ir-id`、`--expected-experiment-id`、`--expected-review-id` 等通用参数，再选择独立子命令：
+CLI 安装在 uv 管理的 `.venv`，运行 `uv run --locked gra-hardware --help` 查看通用参数。`gra-execute` 和 `gra-hardware` 都接受 `--duration-seconds`。对指定时长的实机运行，在以下三个子命令前传入相同的时长和设计参数。
 
 ```text
 preflight

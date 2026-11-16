@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from gnu_radio_artifact_schema import validate_compile_report
+from gnu_radio_environment.snapshots import load_snapshot
 from gnu_radio_artifacts import read_object as _json
 from gnu_radio_artifacts import report_id
 from gnu_radio_artifacts.attempts import attempt_directory, new_attempt, publish_attempt
@@ -84,7 +85,7 @@ class GrcCompiler:
             self.state_dir / "flowgraphs",
             self.state_dir / "reviews",
             index,
-            _json(self.environment),
+            load_snapshot(self.environment, clearance.get("provenance", {}).get("environment_snapshot_id")),
         )
         ir_id = ir["artifact"]["ir_id"]
         require_current_ir(self.state_dir, ir_id)

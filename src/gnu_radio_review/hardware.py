@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 HARDWARE_PREFIXES = {
@@ -17,7 +18,7 @@ def hardware_review_issues(
     block_index: dict[str, Any],
     environment: dict[str, Any],
 ) -> list[dict[str, str]]:
-    """Find unsupported claims of locally available hardware in one complete IR."""
+    """Validate hardware claims in an IR against its frozen design snapshot."""
     blocks = {item["id"]: item for item in block_index["blocks"]}
     devices = {
         item["device_id"]: item for item in environment["devices"]
@@ -118,4 +119,100 @@ def hardware_review_issues(
             for device in candidates
         ) else "DEVICE_STREAM_DIRECTION_UNSUPPORTED")
         issues.append({"code": code, "evidence": f"{node['id']}:{direction}"})
+    if flowgraph_ir["hardware_binding"]["required"] and not issues:
+        from gnu_radio_hardware.configuration import requests
+
+        _, errors = requests(flowgraph_ir, block_index, environment, for_review=True)
+        for error in errors:
+            node = error["node_id"]
+            issues.append({
+                "code": "HARDWARE_CONFIGURATION_INVALID",
+                "evidence": f"{node}: {error['message']}" if node else error["message"],
+            })
     return issues
+
+
+def _device_selector(device):
+    driver = device.get("driver")
+    if driver == "alsa":
+        return driver, device.get("address")
+    backend = device.get("discovery_backend") or ("uhd" if driver == "uhd" else "soapy")
+    return backend, driver, device.get("serial")
+
+
+def _compare_bindings(bindings, frozen, observed):
+    by_id = {device.get("device_id"): device for device in frozen["devices"]}
+    working_probes = {probe["name"] for probe in observed["probes"] if probe["success"]}
+    working_probes.update(observed.get("empty_discoveries", []))
+    results = []
+    for binding in bindings:
+        device_id = binding["device_id"]
+        original = by_id.get(device_id)
+        status, reason = "unverified", "missing_frozen_binding"
+        if original:
+            selector = _device_selector(original)
+            matches = [device for device in observed["devices"] if _device_selector(device) == selector]
+            alsa = selector[0] == "alsa"
+            discovery = selector[0]
+            if alsa:
+                address = selector[1] or ""
+                discovery = (
+                    "alsa_playback" if address.startswith("hw:") else "alsa_playback_pcms"
+                )
+            if not selector[-1]:
+                reason = "missing_device_selector"
+            elif len(matches) > 1:
+                reason = "ambiguous_device_selector"
+            elif not matches:
+                status, reason = (
+                    ("not_found", "bound_device_not_observed")
+                    if discovery in working_probes
+                    else ("unverified", "discovery_probe_failed")
+                )
+            elif not alsa and matches[0].get("direction_status") != "verified":
+                reason = "stream_direction_unverified"
+            elif any(original.get(key) != matches[0].get(key) for key in ("capabilities", "stream_channels")):
+                status, reason = "changed", "stream_capabilities_changed"
+            else:
+                status, reason = "unchanged", "matched"
+        results.append({"device_id": device_id, "status": status, "reason": reason})
+    return results
+
+
+def compare_environment(state: Path, index: Path, environment: Path, context_id: str):
+    """Observe the current host against an assigned Original Review context."""
+    from gnu_radio_environment import EnvironmentScanner
+    from gnu_radio_environment.snapshots import FINGERPRINT_FIELDS
+    from gnu_radio_flowgraph_ir.current import task_state_lock
+
+    from .reader import load_reader
+
+    def current():
+        with task_state_lock(state):
+            reader = load_reader(state, "original", index, environment)
+            if reader.context_id != context_id:
+                raise ValueError("Original Review context changed; reload current evidence")
+            return reader.content
+
+    content = current()
+    frozen = content["environment"]
+    observed = EnvironmentScanner().scan(state_dir=state)
+    current()
+    return {
+        "context_id": context_id,
+        "flowgraph_ir_id": content["flowgraph_ir_id"],
+        "active_ir_epoch": content["active_ir_epoch"],
+        "status": "unchanged" if frozen["snapshot_id"] == observed["snapshot_id"] else "changed",
+        "frozen_snapshot_id": frozen["snapshot_id"],
+        "observed_snapshot_id": observed["snapshot_id"],
+        "observed_at": observed["captured_at"],
+        "changed_fields": [key for key in FINGERPRINT_FIELDS if frozen.get(key) != observed[key]],
+        "bound_devices": _compare_bindings(
+            content["flowgraph_ir"]["hardware_binding"]["devices"], frozen, observed
+        ),
+        "probe_failures": [
+            {"name": probe["name"], "error": probe["error"]}
+            for probe in observed["probes"]
+            if not probe["success"] and probe["name"] not in observed.get("empty_discoveries", [])
+        ],
+    }
