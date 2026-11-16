@@ -2,13 +2,13 @@ import { create } from "zustand";
 export const tabs = [
   "Graph",
   "Agent",
+  "Usage",
   "TaskSpec",
   "IR",
   "Experiment",
   "Execution",
   "Generated GRC",
   "Generated Python",
-  "Usage",
   "Logs",
   "Artifacts",
 ] as const;

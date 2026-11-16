@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 
@@ -44,6 +45,7 @@ function connectionFor(settings: Settings, provider?: Provider): Connection {
 
 export function ApiSettings() {
   const client = useQueryClient();
+  const opener = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [initialized, setInitialized] = useState(false);
   const [form, setForm] = useState<Connection>(emptyConnection);
@@ -108,25 +110,40 @@ export function ApiSettings() {
     setNotice("");
     save.reset();
     clear.reset();
+    opener.current?.focus({ preventScroll: true });
   }
   return (
     <>
-      <button className="api-settings-button" onClick={() => setOpen(true)}>
+      <button
+        ref={opener}
+        type="button"
+        className="api-settings-button"
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
         API settings
       </button>
-      {open && (
+      {open && createPortal(
         <div className="modal-backdrop">
           <section
             className="modal api-settings-modal"
             role="dialog"
             aria-modal="true"
             aria-label="API settings"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (!pending) close();
+            }}
           >
             <button
+              type="button"
               className="close"
               onClick={close}
               aria-label="Close API settings"
               disabled={pending}
+              autoFocus
             >
               ×
             </button>
@@ -284,10 +301,14 @@ export function ApiSettings() {
                     ? "Clearing…"
                     : "Clear connection configuration"}
                 </button>
+                <button type="button" disabled={pending} onClick={close}>
+                  Close
+                </button>
               </div>
             </form>
           </section>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

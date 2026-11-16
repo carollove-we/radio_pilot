@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import type { State } from "./types";
 
@@ -11,6 +11,7 @@ export function DesignSelector({
   state: State;
   onError: (error: Error) => void;
 }) {
+  const client = useQueryClient();
   const catalog = state.designs;
   const select = useMutation({
     mutationFn: (design_id: string) =>
@@ -19,6 +20,7 @@ export function DesignSelector({
         expected_active_design_id: catalog?.active_design_id,
       }),
     onSuccess: (_, design_id) => {
+      void client.invalidateQueries({ queryKey: ["task", design_id] });
       location.hash = design_id;
     },
     onError,

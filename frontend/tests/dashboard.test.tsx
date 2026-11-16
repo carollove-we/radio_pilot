@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
@@ -85,6 +86,7 @@ it("opens empty conversations in chat without claiming the Planner is designing"
         layout: null,
       };
     if (path === "/registry") return { blocks: [] };
+    if (path === "/tasks/task-empty/llm-usage") return { calls: 0, roles: [] };
     return [];
   });
   render(
@@ -105,6 +107,17 @@ it("opens empty conversations in chat without claiming the Planner is designing"
   expect(screen.queryByLabelText("Workflow stages")).toBeNull();
   expect(screen.getByRole("button", { name: "Graph" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Experiment" })).toBeTruthy();
+  const usage = screen.getByRole("button", { name: "Usage" });
+  expect(usage.previousElementSibling).toBe(
+    within(screen.getByRole("navigation", { name: "Workspace views" })).getByRole(
+      "button",
+      { name: "Agent" },
+    ),
+  );
+  fireEvent.click(usage);
+  expect(
+    await screen.findByText(/This conversation has no usage records yet/),
+  ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Graph" }));
   expect(
     screen.getByRole("heading", { name: "No flowgraph yet" }),
@@ -117,6 +130,48 @@ it("opens empty conversations in chat without claiming the Planner is designing"
   expect(screen.queryByRole("button", { name: "DSP Core" })).toBeNull();
   expect(document.title).toBe("New conversation · GNU Radio");
   expect(screen.getByLabelText("Agent message")).toBeTruthy();
+});
+
+it("refreshes cached Recent status and includes the finished conversation under Completed", async () => {
+  location.hash = "";
+  const project = {
+    task_id: "task-finished",
+    title: "Finished conversation",
+    archived: 0,
+    status: "pending",
+    updated_at: "",
+    simulation: "pending",
+    delivery: "pending",
+  };
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: 30000, retry: false } },
+  });
+  client.setQueryData(["projects"], [project]);
+  vi.mocked(api).mockImplementation(async (path) =>
+    path === "/projects"
+      ? [
+          {
+            ...project,
+            status: "completed",
+            simulation: "passed",
+            delivery: "passed",
+          },
+        ]
+      : [],
+  );
+  render(
+    <QueryClientProvider client={client}>
+      <App />
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByRole("row", {
+    name: /Finished conversation.*completed/,
+  });
+  expect(row.textContent?.match(/passed/g)).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: /^completed$/i }));
+  expect(
+    screen.getByRole("link", { name: /Finished conversation/ }),
+  ).toBeTruthy();
 });
 
 it("shows Unknown for historical tasks without a trustworthy activity time", async () => {

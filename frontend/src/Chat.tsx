@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import { Badge } from "./Status";
@@ -18,6 +18,7 @@ export function Chat({
   state,
   onError,
   title = "OpenCode Agent",
+  visible = true,
 }: {
   id: string;
   state: Pick<
@@ -26,6 +27,7 @@ export function Chat({
   >;
   onError: (error: Error) => void;
   title?: string;
+  visible?: boolean;
 }) {
   const {
     agent_running: agentRunning = false,
@@ -34,11 +36,21 @@ export function Chat({
     snapshot_stale: snapshotStale = false,
   } = state;
   const [text, setText] = useState("");
+  const messageList = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
   const client = useQueryClient();
   const messages = useQuery({
     queryKey: ["messages", id],
     queryFn: () => api<AgentMessage[]>(taskPath(id) + "/messages"),
   });
+  useLayoutEffect(() => {
+    if (!visible) {
+      followLatest.current = true;
+      return;
+    }
+    const list = messageList.current;
+    if (list && followLatest.current) list.scrollTop = list.scrollHeight;
+  }, [messages.data, visible]);
   const agents = useQuery({
     queryKey: ["agents", id],
     queryFn: () => api<Activity[]>(taskPath(id) + "/agents"),
@@ -137,7 +149,16 @@ export function Chat({
       {agents.error && (
         <p className="error">子 Agent 动态：{agents.error.message}</p>
       )}
-      <div className="messages">
+      <div
+        className="messages"
+        ref={messageList}
+        onScroll={(event) => {
+          if (!visible) return;
+          const list = event.currentTarget;
+          followLatest.current =
+            list.scrollHeight - list.scrollTop - list.clientHeight < 32;
+        }}
+      >
         {messages.data?.length === 0 && (
           <div className="conversation-welcome">
             <span className="big-icon">∿</span>

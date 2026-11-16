@@ -19,6 +19,25 @@
           }
         }
       }
+    },
+    "qwen": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "qwen",
+      "env": [],
+      "options": {
+        "baseURL": "https://ws-d23jsfdhza1knqi3.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+      },
+      "models": {
+        "qwen3.8-flash": {
+          "name": "qwen3.8-flash",
+          "limit": {
+            "context": 1048576,
+            "output": 393216,
+            "input": 655360
+          }
+        }
+
+      }
     }
   },
   "share": "disabled",
@@ -28,7 +47,8 @@
     "invalid": "allow"
   },
   "enabled_providers": [
-    "deepseek1"
+    "deepseek1",
+    "qwen"
   ],
-  "model": "deepseek1/deepseek-flash"
+  "model": "qwen/qwen3.8-flash"
 }

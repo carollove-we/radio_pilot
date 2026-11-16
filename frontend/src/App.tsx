@@ -70,6 +70,7 @@ function Dashboard() {
   const projects = useQuery({
     queryKey: ["projects"],
     queryFn: () => api<Project[]>("/projects"),
+    refetchOnMount: "always",
   });
   const templates = useQuery({
     queryKey: ["templates"],
@@ -407,31 +408,35 @@ function Workspace({ id }: { id: string }) {
       <GateNotice state={data} />
       <ErrorBox error={error ?? state.error} onClose={() => setError(null)} />
       <nav className="tabs" aria-label="Workspace views">
-        <a className="projects-link" href="#">
-          ← Conversations
-        </a>
-        <button disabled={create.isPending} onClick={() => create.mutate({})}>
-          ＋ New conversation
-        </button>
-        <DesignSelector id={id} state={data} onError={setError} />
-        {tabs
-          .filter(
-            (t) =>
-              ir ||
-              ["Graph", "Agent", "Experiment", "Usage", "Logs", "Artifacts"].includes(
-                t,
-              ) ||
-              (t === "TaskSpec" && data.task_spec),
-          )
-          .map((t) => (
-            <button
-              className={t === tab ? "active" : ""}
-              key={t}
-              onClick={() => setTab(t)}
-            >
-              {t}
-            </button>
-          ))}
+        <div className="workspace-actions">
+          <a className="projects-link" href="#">
+            ← Conversations
+          </a>
+          <button disabled={create.isPending} onClick={() => create.mutate({})}>
+            ＋ New conversation
+          </button>
+          <DesignSelector id={id} state={data} onError={setError} />
+        </div>
+        <div className="workspace-views">
+          {tabs
+            .filter(
+              (t) =>
+                ir ||
+                ["Graph", "Agent", "Experiment", "Usage", "Logs", "Artifacts"].includes(
+                  t,
+                ) ||
+                (t === "TaskSpec" && data.task_spec),
+            )
+            .map((t) => (
+              <button
+                className={t === tab ? "active" : ""}
+                key={t}
+                onClick={() => setTab(t)}
+              >
+                {t}
+              </button>
+            ))}
+        </div>
         <ApiSettings />
       </nav>
       <div className="workspace-body">
@@ -531,6 +536,7 @@ function Workspace({ id }: { id: string }) {
                   title={data.project.title}
                   state={data}
                   onError={setError}
+                  visible={tab !== "Agent" && tab !== "Usage"}
                 />
               ) : (
                 <>

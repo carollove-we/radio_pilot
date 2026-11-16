@@ -72,7 +72,7 @@ export function LlmUsage({ id, active }: { id: string; active: boolean }) {
         </p>
       )}
       {result?.calls === 0 && (
-        <p>No model calls recorded for this conversation yet.</p>
+        <p>Usage is recorded for new model calls. This conversation has no usage records yet.</p>
       )}
       {result && result.calls > 0 && (
         <>

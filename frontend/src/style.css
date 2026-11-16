@@ -485,11 +485,20 @@ td small {
 }
 .tabs {
   display: flex;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 0 5px;
   padding: 0 16px;
   border-bottom: 1px solid #dde8e3;
   flex-shrink: 0;
-  overflow: auto;
+}
+.workspace-actions,
+.workspace-views {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 5px;
+  min-width: 0;
+  max-width: 100%;
 }
 .tabs button {
   border: 0;
@@ -887,6 +896,7 @@ td small {
   margin: 0;
 }
 .api-settings-modal {
+  max-width: calc(100% - 32px);
   max-height: calc(100dvh - 48px);
   overflow-y: auto;
 }
@@ -1225,6 +1235,10 @@ td small {
   }
 }
 @media (max-width: 850px) {
+  .workspace-views {
+    order: -1;
+    width: 100%;
+  }
   .experiment-view .workspace-body {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(280px, 1fr) minmax(140px, 35vh);

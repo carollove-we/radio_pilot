@@ -51,6 +51,55 @@ async function ready() {
     ).toBe(false),
   );
 }
+it.each(["Close", "Escape"])("dismisses unsaved changes through %s and returns focus", async (method) => {
+  vi.mocked(api).mockResolvedValue(configured);
+  show();
+  await ready();
+  const opener = screen.getByRole("button", { name: "API settings" });
+  const dialog = screen.getByRole("dialog", { name: "API settings" });
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Close API settings" }),
+  );
+  fireEvent.change(screen.getByLabelText("Base URL"), {
+    target: { value: "https://draft.example/v1" },
+  });
+  fireEvent.change(screen.getByLabelText("API key"), {
+    target: { value: "unsaved-key" },
+  });
+  if (method === "Escape") fireEvent.keyDown(dialog, { key: "Escape" });
+  else fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(opener);
+  expect(vi.mocked(api).mock.calls.every(([, verb]) => verb === undefined)).toBe(true);
+
+  fireEvent.click(opener);
+  await ready();
+  expect(screen.getByLabelText<HTMLInputElement>("Base URL").value).toBe(
+    configured.providers[0].base_url,
+  );
+  expect(screen.getByLabelText<HTMLInputElement>("API key").value).toBe("");
+});
+
+it("keeps the dialog open while the connection is being saved", async () => {
+  let finishSave!: (result: unknown) => void;
+  vi.mocked(api).mockImplementation(async (_path, method) => {
+    if (method !== "PUT") return configured;
+    return new Promise((resolve) => { finishSave = resolve; });
+  });
+  show();
+  await ready();
+  const dialog = screen.getByRole("dialog", { name: "API settings" });
+  fireEvent.click(screen.getByRole("button", { name: "Save connection" }));
+  await screen.findByRole("button", { name: "Saving…" });
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Close" }).disabled,
+  ).toBe(true);
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  finishSave({ saved: true });
+  await screen.findByText(/Connection saved/);
+});
+
 it("loads editable URL and model, saves them and clears the password", async () => {
   vi.mocked(api).mockImplementation(async (_path, method) =>
     method === "PUT" ? { saved: true } : configured,

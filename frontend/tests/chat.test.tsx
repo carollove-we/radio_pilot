@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -34,6 +35,68 @@ function show(state: ComponentProps<typeof Chat>["state"]) {
   const view = render(withState(state));
   return (next: typeof state) => view.rerender(withState(next));
 }
+
+it("opens Agent at the latest message and preserves the scroll position while reading history", async () => {
+  const scrollHeight = vi
+    .spyOn(Element.prototype, "scrollHeight", "get")
+    .mockReturnValue(900);
+  const clientHeight = vi
+    .spyOn(Element.prototype, "clientHeight", "get")
+    .mockReturnValue(200);
+  const first = {
+    info: { id: "first", role: "assistant" },
+    parts: [{ id: "first-text", type: "text", text: "First reply" }],
+  };
+  const next = {
+    info: { id: "next", role: "assistant" },
+    parts: [{ id: "next-text", type: "text", text: "Latest reply" }],
+  };
+  vi.mocked(api).mockImplementation(async (path) =>
+    path.endsWith("/messages") ? [first] : [],
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const view = (visible: boolean, open = true) => (
+    <QueryClientProvider client={client}>
+      {open && (
+        <Chat
+          id="task-test"
+          state={{ agent_status: "idle" }}
+          onError={vi.fn()}
+          visible={visible}
+        />
+      )}
+    </QueryClientProvider>
+  );
+
+  try {
+    const { rerender } = render(view(true));
+    const messages = (await screen.findByText("First reply")).closest(
+      ".messages",
+    ) as HTMLDivElement;
+    expect(messages.scrollTop).toBe(900);
+
+    messages.scrollTop = 100;
+    fireEvent.scroll(messages);
+    act(() => client.setQueryData(["messages", "task-test"], [first, next]));
+    await screen.findByText("Latest reply");
+    expect(messages.scrollTop).toBe(100);
+
+    rerender(view(false));
+    rerender(view(true));
+    expect(messages.scrollTop).toBe(900);
+
+    rerender(view(false, false));
+    rerender(view(true));
+    expect(
+      screen.getByText("Latest reply").closest(".messages")?.scrollTop,
+    ).toBe(900);
+  } finally {
+    scrollHeight.mockRestore();
+    clientHeight.mockRestore();
+  }
+});
 
 it("stops a running Agent and disables sending until cancellation finishes", async () => {
   let finish!: (value: unknown) => void;
