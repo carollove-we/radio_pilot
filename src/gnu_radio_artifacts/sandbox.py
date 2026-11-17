@@ -1,14 +1,16 @@
 """Run approved EPB compilation and simulation with task-scoped files."""
 
 import shutil
-import sys
 from pathlib import Path
+
+from gnu_radio_flowgraph_ir.paths import project_python
 
 
 def isolated_command(command, workspace, *, readonly=(), environment=None):
     bubblewrap = shutil.which("bwrap")
     if bubblewrap is None:
         raise RuntimeError("embedded Python requires Bubblewrap (bwrap)")
+    venv_bin = Path(project_python()).parent
     args = [
         bubblewrap, "--unshare-net", "--unshare-pid", "--unshare-ipc",
         "--die-with-parent", "--cap-drop", "ALL", "--clearenv",
@@ -16,14 +18,15 @@ def isolated_command(command, workspace, *, readonly=(), environment=None):
     ]
     system = (
         "/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/alternatives",
-        "/etc/gnuradio",
+        "/etc/gnuradio", "/etc/matplotlibrc",
     )
-    for path in dict.fromkeys(Path(p) for p in (*system, sys.prefix, *readonly)):
+    for path in dict.fromkeys(Path(p) for p in (*system, venv_bin.parent, *readonly)):
         if path.exists():
             args.extend(["--ro-bind", str(path), str(path)])
     args.extend(["--bind", str(workspace), str(workspace), "--chdir", str(workspace)])
     for name, value in {
-        "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(workspace),
+        "PATH": f"{venv_bin}:/usr/bin:/bin", "VIRTUAL_ENV": str(venv_bin.parent),
+        "LANG": "C.UTF-8", "HOME": str(workspace),
         "TMPDIR": "/tmp", "PYTHONDONTWRITEBYTECODE": "1", "OPENBLAS_NUM_THREADS": "1",
         **(environment or {}),
     }.items():

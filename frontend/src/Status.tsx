@@ -1,3 +1,4 @@
+import { useState, type ReactNode } from "react";
 import type { State } from "./types";
 
 export function executionRunning(state: State) {
@@ -44,56 +45,139 @@ export function Workflow({ state }: { state: State }) {
   );
 }
 
-export function GateNotice({ state }: { state: State }) {
+function DismissibleNotice({
+  label,
+  tone,
+  role,
+  children,
+}: {
+  label: string;
+  tone?: "warning" | "error";
+  role?: "alert" | "status";
+  children: ReactNode;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  return (
+    <div className={`notice dismissible-notice ${tone ?? ""}`}>
+      <div className="notice-content" role={role}>
+        {children}
+      </div>
+      <button
+        className="close"
+        type="button"
+        aria-label={`Dismiss ${label} notice`}
+        onClick={() => setDismissed(true)}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
+export function GateNotice({
+  state,
+  onOpenAgent,
+}: {
+  state: State;
+  onOpenAgent?: () => void;
+}) {
+  const revision = state.active_ir
+    ? `${state.active_ir.flowgraph_ir_id}:${state.active_ir.epoch}`
+    : state.ir?.artifact?.ir_id;
+  const agentError = state.agent_error
+    ? JSON.stringify(state.agent_error, null, 2)
+    : null;
+  const hardwareIssues =
+    state.hardware.status === "blocked"
+      ? JSON.stringify(state.hardware.issues)
+      : null;
   return (
     <>
       {state.artifact_diagnostics?.map((d) => (
-        <p className="notice error" key={d.path}>
+        <DismissibleNotice
+          key={JSON.stringify([d.path, d.error])}
+          label="artifact unavailable"
+          tone="error"
+        >
           Artifact unavailable: {d.path}: {d.error}
-        </p>
+        </DismissibleNotice>
       ))}
       {state.snapshot_stale && (
-        <p className="notice">
+        <DismissibleNotice key="busy" label="task busy" role="status">
           Task is busy. Showing the last available state; it will refresh when
           the current operation finishes.
-        </p>
+        </DismissibleNotice>
       )}
       {state.analysis?.document.route === "blocked" && (
-        <div className="notice error">
-          Analyst blocked this workflow:
-          <pre>{JSON.stringify(state.analysis.document, null, 2)}</pre>
-        </div>
+        <DismissibleNotice
+          key={`experiment-blocked:${state.analysis.analysis_id ?? revision}`}
+          label="experiment blocked"
+          tone="warning"
+          role="status"
+        >
+          Experiment blocked. See the Planner’s report in Agent.
+          {onOpenAgent && (
+            <>
+              {" "}
+              <button type="button" onClick={onOpenAgent}>
+                Open Agent
+              </button>
+            </>
+          )}
+        </DismissibleNotice>
       )}
       {state.status === "blocked" && !state.ir && !state.agent_error && (
-        <div className="notice warning">
+        <DismissibleNotice
+          key="design-blocked"
+          label="design blocked"
+          tone="warning"
+        >
           The Agent stopped before recording an original IR. Check Agent
           messages for the missing requirement or hardware evidence.
-        </div>
+        </DismissibleNotice>
       )}
-      {Boolean(state.agent_error) && (
-        <div className="notice error">
+      {agentError && (
+        <DismissibleNotice
+          key={`agent-error:${agentError}`}
+          label="OpenCode blocked"
+          tone="error"
+        >
           OpenCode blocked:{" "}
-          <pre>{JSON.stringify(state.agent_error, null, 2)}</pre>
-        </div>
+          <pre>{agentError}</pre>
+        </DismissibleNotice>
       )}
-      {state.hardware.status === "blocked" && (
-        <div className="notice error" role="alert">
+      {hardwareIssues !== null && (
+        <DismissibleNotice
+          key={`hardware:${revision}:${hardwareIssues}`}
+          label="hardware binding"
+          tone="error"
+          role="alert"
+        >
           <strong>
             BLOCKED · Hardware binding is invalid for the design snapshot.
           </strong>
-          <p>{JSON.stringify(state.hardware.issues)}</p>
-        </div>
+          <p>{hardwareIssues}</p>
+        </DismissibleNotice>
       )}
       {state.integrity_error && (
-        <div className="notice error">
+        <DismissibleNotice
+          key={`integrity:${revision}:${state.integrity_error}`}
+          label="artifact verification"
+          tone="error"
+        >
           Artifact verification blocked: {state.integrity_error}
-        </div>
+        </DismissibleNotice>
       )}
       {Object.values(state.stages).some((s) => s.status === "invalidated") && (
-        <div className="notice warning">
+        <DismissibleNotice
+          key={`design-changed:${revision}`}
+          label="design changed"
+          tone="warning"
+        >
           Design changed. Previous review is stale. Simulation clearance
           invalidated.
-        </div>
+        </DismissibleNotice>
       )}
     </>
   );

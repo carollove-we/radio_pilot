@@ -7,7 +7,6 @@ import json
 import math
 import os
 import re
-import sys
 import tempfile
 from functools import lru_cache
 from pathlib import Path
@@ -20,7 +19,7 @@ from gnu_radio_flowgraph_ir.embedded import (
     embedded_ports,
     resolve_embedded_parameters,
 )
-from gnu_radio_flowgraph_ir.paths import absolute_path, project_root, relative_path
+from gnu_radio_flowgraph_ir.paths import absolute_path, project_python, project_root, relative_path
 from gnu_radio_validation import file_digest
 
 
@@ -361,8 +360,9 @@ class GrcEmitter:
             "ir": flowgraph_ir, "capture_outputs": self.capture_outputs,
         }), encoding="utf-8")
         backend = Path(__file__).resolve().parents[1]
+        python = project_python()
         command = isolated_command(
-            [sys.executable, "-m", "gnu_radio_grc.embedded_worker", str(staged)],
+            [python, "-m", "gnu_radio_grc.embedded_worker", str(staged)],
             staged.parent, readonly=(backend,),
             environment={"PYTHONPATH": str(backend), "GRA_ROOT": str(project_root())},
         )
@@ -370,7 +370,7 @@ class GrcEmitter:
         if result["exit_code"] != 0 or not staged.is_file() or staged.is_symlink():
             detail = result["stderr"].strip()
             message = detail[-3000:] if detail else "worker timed out or produced no GRC"
-            raise ValueError(f"embedded Python GRC generation failed: {message}")
+            raise ValueError(f"embedded Python GRC generation failed ({python}): {message}")
 
     def emit(
         self, flowgraph_ir: dict[str, Any], task_id: str, output: Path

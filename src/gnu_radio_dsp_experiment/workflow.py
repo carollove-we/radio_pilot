@@ -9,7 +9,6 @@ import json
 import math
 import os
 import struct
-import sys
 import shutil
 import tempfile
 from pathlib import Path
@@ -42,7 +41,7 @@ from gnu_radio_flowgraph_ir.current import (
     write_immutable,
     write_pointer,
 )
-from gnu_radio_flowgraph_ir.paths import absolute_path, capture_path, relative_path
+from gnu_radio_flowgraph_ir.paths import absolute_path, capture_path, project_python, relative_path
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_grc.templates import semantic_grc as _semantic_grc
@@ -186,7 +185,8 @@ class DspExperimentWorkflow:
 
 
     def execution_dependencies(self):
-        paths = {"python": Path(sys.executable).resolve()}
+        python = Path(project_python())
+        paths = {"python": python, "pyvenv_config": python.parents[1] / "pyvenv.cfg"}
         compiler = shutil.which("grcc")
         if compiler:
             paths["grcc"] = Path(compiler).resolve()
@@ -219,7 +219,7 @@ class DspExperimentWorkflow:
                 "prediction": "asset_id, metric, value_type, derivation, optional units; either minimum/maximum or expected plus abs_tolerance/rel_tolerance. Derive before execution; independently review code and output contract.",
                 "delivery": "Cite simulation_report_id in the terminal report; omit prediction_results. The host attaches exact verified prediction_checks, preserving all frozen types, predictions and observations without retranscription.",
                 "provenance": "Measured quantities must come from actual captured output. Raw files do not encode sample rate; if a method uses declared timing metadata, explain its provenance instead of claiming it was measured from the file.",
-                "execution": "Reviewed source runs in a separate bounded uv Python host process. Source, captures, output JSON and logs are hashed. A source/type/expected-value change needs a new experiment and review.",
+                "execution": "Reviewed source runs in a separate bounded project-venv Python process. Source, captures, output JSON and logs are hashed. A source/type/expected-value change needs a new experiment and review.",
             },
         }
         return {**evidence, "task_id": self.task_id, "original_ir": original,
@@ -594,6 +594,7 @@ class DspExperimentWorkflow:
                 (staging / output["path"]).parent.mkdir(parents=True, exist_ok=True)
             entry = absolute_path(compilation["python_path"])
             command = ExperimentRunner.host_command(entry)
+            python = command[0]
             if compilation.get("python_modules"):
                 command = isolated_command(command, staging, readonly=(
                     entry, *(module_path(entry, name) for name in compilation["python_modules"]),
@@ -643,6 +644,7 @@ class DspExperimentWorkflow:
                 "inputs": inputs, "outputs": observed, "prediction_checks": checks,
                 "runtime": {"exit_code": result["exit_code"], "timed_out": result["timed_out"],
                             "log_sha256": _sha256(log), "execution_mode": "host_direct",
+                            "python_executable": python,
                             **({"failure_kind": result["failure_kind"]} if result.get("failure_kind") else {})},
                 "outcome": outcome, "recorded_at": _now(),
             }

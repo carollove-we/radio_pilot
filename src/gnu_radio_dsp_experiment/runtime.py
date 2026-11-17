@@ -3,12 +3,11 @@
 import codecs
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any
 from gnu_radio_artifacts.process import launch, finish
-from gnu_radio_flowgraph_ir.paths import project_root
+from gnu_radio_flowgraph_ir.paths import project_python, project_root
 
 
 class ExperimentRunner:
@@ -109,4 +108,4 @@ class ExperimentRunner:
             or compiled.is_symlink()
         ):
             raise ValueError("compiled flowgraph must be an absolute regular file")
-        return [sys.executable, str(compiled)]
+        return [project_python(), str(compiled)]

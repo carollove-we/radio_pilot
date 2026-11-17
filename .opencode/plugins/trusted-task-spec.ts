@@ -14,6 +14,7 @@ import {
   claimedArtifactTask,
   checkResume,
   goalSentence,
+  incompleteAnalystDiagnostic,
   interruptedDelegate,
   type Assignment,
 } from "../lib/delegation";
@@ -773,7 +774,7 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         });
         return;
       }
-      const result: any = await plannerStage(
+      let result: any = await plannerStage(
         delegated.state,
         undefined,
         undefined,
@@ -797,9 +798,13 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         result.artifact_refs[primary] &&
         delegated.before[primary] === result.artifact_refs[primary]
       ) {
-        result.status = "incomplete";
-        result.route = "blocked";
-        result.error = "No new persisted stage result";
+        result = {
+          stage: delegated.assignment.stage,
+          status: "incomplete",
+          artifact_refs: {},
+          route: "blocked",
+          error: "No new persisted stage result",
+        };
       }
       if (result.status === "recorded") delegated.attempt.success();
       else if (delegated.attempt.noteFailure()) {
@@ -819,6 +824,14 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
           result.error =
             "Model output limit reached before persisting stage result";
           Object.assign(result, JSON.parse(interruption));
+        } else if (
+          delegated.role === "simulation-analyst" &&
+          latest?.info.role === "assistant"
+        ) {
+          result.child_diagnostic = incompleteAnalystDiagnostic({
+            info: latest.info,
+            parts: latest.parts,
+          });
         }
       }
       output.output = JSON.stringify(result);

@@ -63,7 +63,7 @@ Ubuntu 软件包信息见 [GNU Radio 包说明](https://packages.ubuntu.com/nobl
 
 ```bash
 sudo apt update
-sudo apt install git make curl ca-certificates python3 python3-venv gnuradio
+sudo apt install git make curl ca-certificates python3 python3-venv gnuradio python3-numpy python3-scipy python3-matplotlib
 
 /usr/bin/python3 --version
 /usr/bin/python3 -c 'from gnuradio import gr; print(gr.version())'
@@ -119,15 +119,19 @@ make block-index
 make environment-scan
 ```
 
-`make sync` 使用 `/usr/bin/python3` 创建带 `--system-site-packages` 的 `.venv`，
-使项目能读取发行版 GNU Radio / NumPy / Qt，再按 `uv.lock` 安装项目依赖。
+`make sync` 使用 `/usr/bin/python3` 创建带 `--system-site-packages` 的 `.venv`。
+GNU Radio、NumPy、SciPy、Matplotlib 和 Qt 使用发行版软件包，
+`uv.lock` 管理应用依赖。`numpy<2` 约束对应当前 GNU Radio 的 NumPy ABI。
 项目以可编辑模式安装，`.pth` 源码路径记录和 `gra-*` 命令自动生成，无需手动配置。
 运行 Makefile 中的命令无需先 `source .venv/bin/activate`。
+原图和实验的编译、流图运行与测量显式使用项目的 `.venv/bin/python`。
+系统提供的 `grcc` 脚本也通过这个解释器启动。检查实际环境时可查看
+`sys.executable` 和 `sys.prefix`，虚拟环境的 Python 链接仍指向系统提供的基础二进制。
 
-检查虚拟环境能同时找到 GNU Radio 和当前项目：
+检查 GNU Radio 和科学计算包来自同一发行版目录，并实际运行一个最小流图。
 
 ```bash
-.venv/bin/python -c 'import sys, gnu_radio_web; from gnuradio import gr; print(sys.executable); print(gr.version()); print(gnu_radio_web.__file__)'
+make check-dsp-runtime
 ```
 
 完成后应有 `frontend/dist/index.html`、`.cache/gnu-radio-blocks/index.json` 和

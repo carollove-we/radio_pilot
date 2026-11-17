@@ -21,7 +21,7 @@ from gnu_radio_artifacts import read_object as _json
 from gnu_radio_artifacts import report_id
 from gnu_radio_artifacts.attempts import attempt_directory, new_attempt, publish_attempt
 from gnu_radio_flowgraph_ir.current import require_current_ir
-from gnu_radio_flowgraph_ir.paths import absolute_path, relative_path
+from gnu_radio_flowgraph_ir.paths import absolute_path, project_python, relative_path
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_grc.templates import semantic_grc as _semantic_grc
 from gnu_radio_grc.templates import template_fingerprint as _template_fingerprint
@@ -155,9 +155,10 @@ class GrcCompiler:
             raise ValueError("GRC input must be an existing absolute regular file")
         if not compiled_dir.is_absolute() or not compiled_dir.is_dir() or compiled_dir.is_symlink():
             raise ValueError("compiled output must be an existing absolute directory")
-        command = [grcc, "-o", str(compiled_dir), str(grc)]
+        launcher = Path(grcc).resolve()
+        command = [project_python(), str(launcher), "-o", str(compiled_dir), str(grc)]
         if embedded_blocks(grc):
-            return isolated_command(command, compiled_dir.parent, readonly=(grc,))
+            return isolated_command(command, compiled_dir.parent, readonly=(grc, launcher))
         return command
 
     def run(self, *, retry: bool = False) -> dict[str, Any]:

@@ -116,7 +116,10 @@ export type State = {
     review?: { review_id: string };
     [key: string]: unknown;
   } | null;
-  analysis?: { document: { route: string; [key: string]: unknown } } | null;
+  analysis?: {
+    analysis_id?: string;
+    document: { route: string; [key: string]: unknown };
+  } | null;
   layout: Layout | null;
   task_spec: unknown;
 };

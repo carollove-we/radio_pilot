@@ -17,7 +17,7 @@ from gnu_radio_artifacts import read_object
 from gnu_radio_artifacts.attempts import attempt_status
 from gnu_radio_flowgraph_ir.current import CURRENT_POINTERS, task_binding, write_pointer
 from gnu_radio_review.task_spec import TaskSpecStore
-from gnu_radio_review.planner_stage import stage_context
+from gnu_radio_review.planner_stage import persisted_result, stage_context
 from gnu_radio_review.workflow_control import resume
 from gnu_radio_web.activity import ActivityEvidence
 from gnu_radio_web.artifacts import Artifacts
@@ -227,6 +227,25 @@ class TwoReviewTests(unittest.TestCase):
         self.approve()
         dependency = Path(self.tmp.name) / "dependency"
         blocked = self.blockage(dependency)
+        handoff = persisted_result(
+            self.state,
+            "experiment_execution",
+            index=self.workflow.block_index,
+            environment=self.workflow.environment,
+        )
+        self.assertEqual("recorded", handoff["status"])
+        self.assertEqual("blocked", handoff["route"])
+        self.assertEqual(blocked["analysis_id"], handoff["artifact_refs"]["analysis_id"])
+        self.assertEqual(
+            {
+                "stage": "dsp_compile",
+                "reason_code": "execution_environment",
+                "reason": "Missing dependency",
+            },
+            handoff["blockage"],
+        )
+        self.assertIn("gnu-radio-dsp-experiment_analysis_get", handoff["instruction"])
+        self.assertNotIn("evidence", handoff)
         options = dict(
             index=self.workflow.block_index, environment=self.workflow.environment,
             expected_epoch=task_binding(self.state)["epoch"],

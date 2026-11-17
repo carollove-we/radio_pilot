@@ -11,6 +11,9 @@ dependencies = [
   "httpx>=0.28,<1",
 ]
 
+[tool.uv]
+constraint-dependencies = ["numpy<2"]
+
 [project.scripts]
 gra-blocks = "gnu_radio_block_search.cli:main"
 gra-environment = "gnu_radio_environment.cli:main"

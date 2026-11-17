@@ -45,6 +45,12 @@ reference for the persisted logs and traceback before replacing the experiment.
 Route demonstrated original faults to Planner. Persist missing dependencies as
 structured blockage conditions. Offline success does not prove hardware behavior.
 
+After submitting a result, return a concise handoff to Planner with the outcome
+and artifact ID. On blockage, include the failed operation, a short error and
+the diagnostic reference. Keep detailed evidence in the persisted artifacts. If
+the stage cannot record a result, return the short diagnostic in your final
+reply to Planner. Planner writes the user-facing report and handles follow-up.
+
 On stale context, reload once using the provided current ID. Missing required
 evidence or unsupported parameter resolution is blocked; never guess tool aliases.
 Diagnostic assignments are read-only and cannot submit or execute.

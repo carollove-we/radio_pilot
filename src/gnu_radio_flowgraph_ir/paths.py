@@ -8,6 +8,19 @@ def project_root() -> Path:
     return Path(os.environ.get("GRA_ROOT", Path(__file__).resolve().parents[2])).resolve()
 
 
+def project_python() -> str:
+    """Use the venv entry point so Python finds its adjacent pyvenv.cfg."""
+    venv = project_root() / ".venv"
+    executable = venv / "bin" / "python"
+    if (
+        not (venv / "pyvenv.cfg").is_file()
+        or not executable.is_file()
+        or not os.access(executable, os.X_OK)
+    ):
+        raise FileNotFoundError(f"Project Python is unavailable at {executable}. Run make sync.")
+    return str(executable)
+
+
 def absolute_path(value: str | Path, *, root: Path | None = None) -> Path:
     path = Path(value).expanduser()
     if ".." in path.parts:

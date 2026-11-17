@@ -366,6 +366,19 @@ def persisted_result(
             if stage == "experiment_design":
                 route = "awaiting_experiment_review"
             result.update(status="recorded", artifact_refs=refs, route=route)
+            if stage == "experiment_execution" and route == "blocked":
+                blockage = document.get("blockage", {})
+                reason = blockage.get("reason") or document["summary"]
+                result["blockage"] = {
+                    "stage": document["stage"],
+                    "reason_code": blockage.get("reason_code"),
+                    "reason": " ".join(reason.split())[:600],
+                }
+                result["instruction"] = (
+                    "Read gnu-radio-dsp-experiment_analysis_get and any referenced "
+                    "failure evidence. Explain the failed stage, cause, impact and "
+                    "recovery options in your final chat reply, then end the turn."
+                )
             if stage == "experiment_execution" and route == "release":
                 # analysis_get already verified these reports, IDs and delivery.
                 simulation = workflow.run_get()

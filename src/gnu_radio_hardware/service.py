@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import sys
 import threading
 import time
 import uuid
@@ -26,7 +25,7 @@ from gnu_radio_flowgraph_ir.current import (
     task_state_lock,
     write_pointer,
 )
-from gnu_radio_flowgraph_ir.paths import absolute_path
+from gnu_radio_flowgraph_ir.paths import absolute_path, project_python
 from gnu_radio_flowgraph_ir.embedded import EPB_ID
 from gnu_radio_compile.bundle import module_path
 from gnu_radio_validation import validated
@@ -140,7 +139,7 @@ class HardwareExecution:
                            sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest(),
             "implementation": implementation_id(),
-            "python_executable": sys.executable,
+            "python_executable": project_python(),
             "effective_uid": os.geteuid(),
             "termination": (
                 "completion_or_user_stop" if self.executor.duration_seconds is None
@@ -190,7 +189,7 @@ class HardwareExecution:
             write_pointer(part / "request.json", request)
             runtime = host_process(
                 [
-                    sys.executable,
+                    project_python(),
                     "-m",
                     "gnu_radio_hardware.probe_worker",
                     "--request",
@@ -424,7 +423,7 @@ class HardwareExecution:
                 )
                 runtime = host_process(
                     [
-                        sys.executable,
+                        project_python(),
                         "-m",
                         "gnu_radio_execution.worker",
                         "--request",

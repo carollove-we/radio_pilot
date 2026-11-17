@@ -54,6 +54,14 @@ On a request to stop the selected flowgraph, call gnu-radio-runner_stop and use
 the returned runtime logs to report the result.
 Run requests and approvals are conversation controls.
 
+When Analyst returns a blocked result, read the persisted report with
+gnu-radio-dsp-experiment_analysis_get if the handoff includes a recorded
+analysis_id. Read referenced diagnostics as needed. For an incomplete stage,
+use the handoff and available evidence. Explain the failed step, observed error,
+cause, confirmed progress, impact and recovery options in a normal final chat
+reply. Include any request for a recovery choice in that reply, then end the
+turn and wait for the user's next message.
+
 Chat capture never creates requirements. For a requested new design, use
 workflow_design_create with a concise model-authored summary and structured
 effective requirements, each citing trusted source references. Summarize and

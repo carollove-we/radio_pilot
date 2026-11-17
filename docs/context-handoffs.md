@@ -11,6 +11,8 @@
 
 子 Agent 的长返回文本不会再复制给 Planner。宿主校验持久化原始审查／完整实验／分析产物及相应阅读凭据，返回 `stage/status/artifact_refs/route/error?`。子 Agent 没有提交、提交已过期、Reviewer 会话不符，或 Analyst 仅返回旧产物，均不能作为完成依据。
 
+Analyst 阻断后，宿主将失败环节、原因摘要和分析产物 ID 交回 Planner。若阶段未能提交，可附上子会话的简短诊断。Planner 读取已记录的分析和相关故障证据，在普通聊天回复中说明错误、原因、影响和恢复办法，再结束当轮。页面顶部只显示阻断状态和 Agent 入口，完整证据保留在产物中。
+
 所有 Agent context/status 别名复用 `gnu-radio-context_read`。原图审查读取 IR 所引用的冻结环境，并核对块目录的快照 ID 与当前 epoch。全局环境通过显式 `environment_scan` 更新。
 
 ## 证据包

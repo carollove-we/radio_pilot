@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   claimedArtifactTask,
+  incompleteAnalystDiagnostic,
   interruptedDelegate,
   checkResume,
   goalSentence,
@@ -24,6 +25,23 @@ it("reports model length exhaustion instead of an empty successful handoff", () 
   expect(result.agent_interruption.reason).toBe("model_output_limit");
   expect(result.agent_interruption.report_persisted).toBe(false);
   expect(interruptedDelegate({ info: { finish: "stop" } })).toBeUndefined();
+});
+
+it("relays a bounded diagnostic if Analyst cannot record a result", () => {
+  const message = {
+    info: { finish: "stop" },
+    parts: [
+      { type: "reasoning", text: "internal reasoning" },
+      { type: "text", text: "Missing fixture. " + "x".repeat(1000) },
+      { type: "text", synthetic: true, text: "internal note" },
+    ],
+  };
+  const diagnostic = incompleteAnalystDiagnostic(message);
+  expect(diagnostic).toHaveLength(600);
+  expect(diagnostic).toMatch(/^Missing fixture\./);
+  expect(
+    incompleteAnalystDiagnostic({ ...message, info: { finish: "length" } }),
+  ).toBeUndefined();
 });
 
 it("reuses Analyst context only within role/task and isolates independent Reviewer evidence", () => {

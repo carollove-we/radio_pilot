@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from gnu_radio_flowgraph_ir.paths import project_python
 from gnu_radio_validation import file_digest, read_text
 
 VALUE_TYPES = frozenset(
@@ -389,11 +390,12 @@ def measure_program(
         if name in os.environ
     }
     env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"})
+    python = project_python()
     started, timed_out, exit_code, error = time.monotonic(), False, None, None
     with out_path.open("wb") as out, err_path.open("wb") as err:
         try:
             process = launch(
-                [sys.executable, str(wrapper_path), str(source_path)],
+                [python, str(wrapper_path), str(source_path)],
                 cwd=workspace,
                 env=env,
                 stdin=subprocess.PIPE,
@@ -447,7 +449,7 @@ def measure_program(
         "stderr_path": str(err_path.relative_to(workspace)),
         "stdout_sha256": _file_digest(out_path),
         "stderr_sha256": _file_digest(err_path),
-        "python_executable": sys.executable,
+        "python_executable": python,
         "execution_mode": "host_direct",
         "exit_code": exit_code,
         "timed_out": timed_out,
@@ -498,8 +500,9 @@ def verify_measurement_evidence(
     )
     if frozen != evidence:
         raise ValueError("measurement runtime evidence was modified")
+    # Older measurements used the interpreter of the calling host.
     if (
-        evidence.get("python_executable") != sys.executable
+        evidence.get("python_executable") not in (project_python(), sys.executable)
         or evidence.get("execution_mode") != "host_direct"
     ):
         raise ValueError(

@@ -132,6 +132,67 @@ it("opens empty conversations in chat without claiming the Planner is designing"
   expect(screen.getByLabelText("Agent message")).toBeTruthy();
 });
 
+it("keeps a blocked experiment navigable and accepts a follow-up after the Planner report", async () => {
+  location.hash = "task-blocked";
+  const task = "/tasks/task-blocked";
+  const diagnostic = "Full diagnostic outside the workspace banner. ".repeat(
+    1000,
+  );
+  vi.mocked(api).mockImplementation(async (path, method) => {
+    if (path === task)
+      return {
+        project: { title: "Blocked experiment" },
+        status: "blocked",
+        ir: { artifact: { ir_id: "ir" }, nodes: [], variables: [], assets: [] },
+        active_ir: null,
+        stages: {},
+        validation: { errors: [] },
+        hardware: { status: "passed" },
+        analysis: { document: { route: "blocked", self_check: [diagnostic] } },
+        layout: null,
+      };
+    if (path === "/registry") return { blocks: [] };
+    if (path === task + "/messages" && method !== "POST")
+      return [
+        {
+          info: {
+            id: "report",
+            role: "assistant",
+            agent: "gnu-radio-block-planner",
+          },
+          parts: [
+            {
+              id: "reply",
+              type: "text",
+              text: "Generation failed because the dependency is missing.",
+            },
+          ],
+        },
+      ];
+    return method === "POST" ? { accepted: true } : [];
+  });
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <App />
+    </QueryClientProvider>,
+  );
+  const openAgent = await screen.findByRole("button", { name: "Open Agent" });
+  expect(screen.queryByText(/Full diagnostic outside/)).toBeNull();
+  fireEvent.click(openAgent);
+  expect(await screen.findByText(/Generation failed because/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Agent message"), {
+    target: { value: "How can I recover this design?" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send to Planner" }));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(task + "/messages", "POST", {
+      text: "How can I recover this design?",
+    }),
+  );
+});
+
 it("refreshes cached Recent status and includes the finished conversation under Completed", async () => {
   location.hash = "";
   const project = {

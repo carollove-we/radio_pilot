@@ -428,7 +428,10 @@ function Workspace({ id }: { id: string }) {
       }
     >
       <Workflow state={data} />
-      <GateNotice state={data} />
+      <GateNotice
+        state={data}
+        onOpenAgent={tab === "Agent" ? undefined : () => setTab("Agent")}
+      />
       <ErrorBox error={error ?? state.error} onClose={() => setError(null)} />
       <nav className="tabs" aria-label="Workspace views">
         <div className="workspace-actions">

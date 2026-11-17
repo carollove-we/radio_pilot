@@ -3,11 +3,14 @@ export UV_CACHE_DIR := $(CURDIR)/.cache/uv
 PYTHON ?= $(UV) run --locked python
 PYTHONPATH := src
 
-.PHONY: sync test check block-index environment-scan web frontend-check
+.PHONY: sync check-dsp-runtime test check block-index environment-scan web frontend-check
 
 sync:
 	$(UV) venv --python /usr/bin/python3 --system-site-packages --allow-existing .venv
 	$(UV) sync --locked
+
+check-dsp-runtime:
+	.venv/bin/python -B scripts/check_dsp_runtime.py
 
 web:
 	$(UV) run --locked gra-web

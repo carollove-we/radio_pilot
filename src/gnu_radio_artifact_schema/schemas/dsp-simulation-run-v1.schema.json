@@ -83,6 +83,10 @@
         "execution_mode": {
           "const": "host_direct"
         },
+        "python_executable": {
+          "type": "string",
+          "minLength": 1
+        },
         "failure_kind": {
           "enum": [
             "startup_failed",

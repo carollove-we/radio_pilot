@@ -23,6 +23,20 @@ export function interruptedDelegate(message: any): string | undefined {
   });
 }
 
+export function incompleteAnalystDiagnostic(
+  message: {
+    info: { finish?: string };
+    parts: { type: string; text?: string; synthetic?: boolean }[];
+  } | undefined,
+): string | undefined {
+  if (message?.info.finish !== "stop") return undefined;
+  const lastText = message.parts
+    .slice()
+    .reverse()
+    .find((part) => part.type === "text" && !part.synthetic && part.text?.trim());
+  return lastText?.text?.trim().slice(0, 600);
+}
+
 export type Assignment = {
   artifact_task_id: string;
   stage: string;

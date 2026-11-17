@@ -380,6 +380,20 @@ td small {
   font-size: 22px;
   line-height: 1;
 }
+.dismissible-notice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.dismissible-notice .notice-content {
+  overflow-wrap: anywhere;
+}
+.dismissible-notice .close {
+  align-self: start;
+  width: 28px;
+  height: 28px;
+}
 .modal-backdrop {
   position: fixed;
   inset: 0;

@@ -23,7 +23,7 @@ from gnu_radio_flowgraph_ir.current import (
     task_state_lock,
     write_pointer,
 )
-from gnu_radio_flowgraph_ir.paths import absolute_path, project_root, relative_path
+from gnu_radio_flowgraph_ir.paths import absolute_path, project_python, project_root, relative_path
 from gnu_radio_review.stages import release_ready
 from gnu_radio_dsp_experiment.observations import measure as _measure
 from gnu_radio_validation import file_digest as _sha256
@@ -68,7 +68,7 @@ def host_process(command, cwd, timeout, stop, callback=None, *, duration_seconds
             return {"exit_code": None, "timed_out": False, "stopped": False,
                     "duration_reached": False,
                     "failure_kind": "startup_failed", "elapsed_seconds": time.monotonic() - started,
-                    "execution_mode": "host_direct", "python_executable": sys.executable,
+                    "execution_mode": "host_direct", "python_executable": command[0],
                     "stdout_log": str(cwd / "stdout.log"), "stderr_log": str(cwd / "stderr.log")}
 
 
@@ -114,7 +114,7 @@ def host_process(command, cwd, timeout, stop, callback=None, *, duration_seconds
         "duration_reached": reason == "duration_reached",
         "elapsed_seconds": time.monotonic() - started,
         "execution_mode": "host_direct",
-        "python_executable": sys.executable,
+        "python_executable": command[0],
         "stdout_log": str(cwd / "stdout.log"),
         "stderr_log": str(cwd / "stderr.log"),
     }
@@ -302,7 +302,7 @@ class FinalFlowgraphExecutor:
         )
         runtime = host_process(
             [
-                sys.executable,
+                project_python(),
                 "-m",
                 "gnu_radio_execution.worker",
                 "--request",

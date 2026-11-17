@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, it, expect } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { GateNotice, Workflow, executionRunning } from "../src/Status";
 import type { State } from "../src/types";
 
@@ -41,6 +41,48 @@ describe("trust status presentation", () => {
       "Hardware binding is invalid for the design snapshot",
     );
     expect(screen.getByText(/Previous review is stale/)).toBeTruthy();
+  });
+  it("dismisses a design notice until the design epoch changes", () => {
+    const workspace = (epoch: number) => {
+      const current = {
+        ...state,
+        active_ir: { flowgraph_ir_id: "flowgraph-ir-current", epoch },
+        ir: null,
+      };
+      return (
+        <>
+          <Workflow state={current} />
+          <GateNotice state={current} />
+        </>
+      );
+    };
+    const { rerender } = render(workspace(1));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss design changed notice" }),
+    );
+    expect(screen.queryByText(/Previous review is stale/)).toBeNull();
+    expect(screen.getByText("invalidated")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("Hardware binding");
+
+    rerender(workspace(1));
+    expect(screen.queryByText(/Previous review is stale/)).toBeNull();
+    rerender(workspace(2));
+    expect(screen.getByText(/Previous review is stale/)).toBeTruthy();
+  });
+  it("shows a dismissed busy notice again for a later operation", () => {
+    const { rerender } = render(
+      <GateNotice state={{ ...state, snapshot_stale: true }} />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss task busy notice" }),
+    );
+    expect(screen.queryByText(/Task is busy/)).toBeNull();
+
+    rerender(<GateNotice state={{ ...state, snapshot_stale: false }} />);
+    rerender(<GateNotice state={{ ...state, snapshot_stale: true }} />);
+    expect(screen.getByText(/Task is busy/)).toBeTruthy();
   });
   it("renders running status and artifact identity without claiming a pass", () => {
     render(<Workflow state={state} />);

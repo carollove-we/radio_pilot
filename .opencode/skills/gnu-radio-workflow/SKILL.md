@@ -111,6 +111,12 @@ An exception persists the failed attempt's workspace before returning the error.
 Read its diagnostic_excerpt and use the returned read_with artifact reference for
 logs and traceback; never treat a lifecycle marker as a successful report.
 
+For a blocked Analyst result, return the failed step, short error and evidence
+reference to Planner. Planner reads the recorded analysis and relevant
+diagnostics, then reports the cause, impact and recovery options in a normal
+final chat reply. Any recovery choice goes in that reply for the user's next
+message.
+
 Each design keeps only its current requirements, original graph and experiment.
 Replacing them prunes superseded artifacts, reviews and dependent run directories.
 Attempts survive retries of the same experiment, not its replacement. Chat records

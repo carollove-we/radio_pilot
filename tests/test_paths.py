@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
-from gnu_radio_flowgraph_ir.paths import absolute_path, capture_path, relative_path
+from gnu_radio_flowgraph_ir.paths import absolute_path, capture_path, project_python, relative_path
 from gnu_radio_grc.emitter import GrcEmitter
 
 from .test_dynamic_ports import edge, graph, node, symbol
@@ -17,6 +17,17 @@ from .test_grc import _installed_grc_matches_fixture
 
 
 class ProjectPathTests(unittest.TestCase):
+    def test_python_requires_the_project_venv_and_preserves_its_entry_point(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"GRA_ROOT": directory}):
+            venv = Path(directory) / ".venv"
+            with self.assertRaisesRegex(FileNotFoundError, "Run make sync"):
+                project_python()
+            python = venv / "bin/python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys._base_executable)
+            (venv / "pyvenv.cfg").write_text(f"home = {python.resolve().parent}\n")
+            self.assertEqual(str(python), project_python())
+
     def test_one_project_base_independent_of_working_directory(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"GRA_ROOT": directory}):
             root = Path(directory)

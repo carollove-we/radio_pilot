@@ -85,5 +85,7 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 实验图以 `original_epb` 引用原图节点，提交同一块类型和空参数，由后端继承冻结的
 有效参数。结构校验和审查
 可直接读取声明和源码。已审批 EPB 的 GRC 生成、编译和离线仿真使用 Linux
-Bubblewrap（`bwrap` 和可用的用户命名空间）。生成时核对端口，编译时校验随主程序
-生成的 Python 模块。原图 GRC 在实验预测通过后生成。
+Bubblewrap（`bwrap` 和可用的用户命名空间）。这些阶段显式使用项目的
+`.venv/bin/python`，沙箱只读挂载该环境和已安装的系统配置文件，包括
+发行版 Matplotlib 使用的 `/etc/matplotlibrc`。生成时核对端口，编译时校验
+随主程序生成的 Python 模块。原图 GRC 在实验预测通过后生成。

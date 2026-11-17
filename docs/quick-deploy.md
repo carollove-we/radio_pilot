@@ -15,11 +15,11 @@ GNU Radio 保留发行版位置，不复制进项目。本机实测版本为 3.1
 在目标机安装 GNU Radio、uv、make，并在项目根目录执行：
 
 ```bash
-sudo apt install gnuradio make
+sudo apt install gnuradio make python3-numpy python3-scipy python3-matplotlib
 make sync
+make check-dsp-runtime
 make block-index
 make environment-scan
-uv run --locked python -c 'import sys, gnuradio; print(sys.executable); print(gnuradio.__file__)'
 ```
 
 如果没有交付前端构建产物，额外安装 Node/pnpm 后，在 `frontend/` 执行 `pnpm install --frozen-lockfile` 和 `pnpm build`。

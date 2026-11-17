@@ -63,7 +63,13 @@ def terminate(grace=2.0):
 
 def launch(command, *, limits=None, **kwargs):
     """Each launch gets its own subreaper; never install one in the Web process."""
-    env = kwargs.get("env", os.environ)
+    from gnu_radio_flowgraph_ir.paths import project_python
+
+    python = project_python()
+    venv_bin = Path(python).parent
+    env = dict(kwargs.pop("env", os.environ))
+    env["PATH"] = os.pathsep.join((str(venv_bin), env.get("PATH", os.defpath)))
+    env["VIRTUAL_ENV"] = str(venv_bin.parent)
     executable = command[0]
     candidate = Path(executable)
     if "/" in executable:
@@ -75,10 +81,10 @@ def launch(command, *, limits=None, **kwargs):
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), executable)
     elif shutil.which(executable, path=env.get("PATH")) is None:
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), executable)
-    args = [sys.executable, "-m", "gnu_radio_artifacts.process"]
+    args = [python, "-m", "gnu_radio_artifacts.process"]
     for name, value in (limits or {}).items():
         args.extend(["--" + name.replace("_", "-"), str(value)])
-    return subprocess.Popen([*args, "--", *command], start_new_session=True, **kwargs)
+    return subprocess.Popen([*args, "--", *command], env=env, start_new_session=True, **kwargs)
 
 
 def finish(process, grace=6):

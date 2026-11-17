@@ -2,14 +2,18 @@ import copy
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
+from unittest.mock import patch
 
+from gnu_radio_artifacts.attempts import attempt_directory
 from gnu_radio_compile import GrcCompiler
 from gnu_radio_execution import FinalFlowgraphExecutor
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
-from gnu_radio_flowgraph_ir.paths import absolute_path
+from gnu_radio_flowgraph_ir.paths import absolute_path, project_root
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 
 from .review_evidence import evidence_args
@@ -90,8 +94,26 @@ class EmbeddedPythonTests(unittest.TestCase):
             capture_output=True, timeout=5,
         ).returncode:
             self.skipTest("requires usable Bubblewrap namespaces")
+        python = str(project_root() / ".venv/bin/python")
+        check_python = (
+            f"import sys\nassert sys.executable == {python!r}, sys.executable\n"
+            "assert sys.prefix != sys.base_prefix\n"
+        )
+        matplotlib = "import matplotlib\n" if find_spec("matplotlib") else ""
+
+        def with_runtime_check(document):
+            configured_magnitude(document)
+            epb = document["nodes"][1]["embedded_python"]
+            epb["source"] = (
+                check_python + matplotlib
+                + "print('EPB interpreter:', sys.executable)\n"
+                + epb["source"]
+            )
+
         with tempfile.TemporaryDirectory() as folder:
-            workflow, document = complete_fixture(Path(folder), edit_ir=configured_magnitude)
+            workflow, document = complete_fixture(Path(folder), edit_ir=with_runtime_check)
+            measurement = document["simulation_plan"]["measurement_program"]
+            measurement["source"] = check_python + measurement["source"]
             node = document["simulation_flowgraph"]["nodes"][1]
             node.pop("embedded_python")
             node["parameters"] = {}
@@ -116,10 +138,16 @@ class EmbeddedPythonTests(unittest.TestCase):
             self.assertNotIn("embedded_python", json.loads(
                 (workflow.state_dir / "dsp-experiment.json").read_text()
             )["document"]["simulation_flowgraph"]["nodes"][1])
-            result = workflow.execute()
+            with patch.object(sys, "executable", sys._base_executable):
+                result = workflow.execute()
             self.assertEqual(result["simulation"]["outcome"], "passed", result)
             self.assertEqual(result["delivery"]["compile_outcome"], "compiled", result)
+            base = workflow.experiment_directory(workflow.experiment())
+            compile_directory = attempt_directory(base / "compilation", workflow.compile_get())
+            self.assertIn(f"EPB interpreter: {python}", (compile_directory / "compile.log").read_text())
             simulation = workflow.run_get()
+            self.assertEqual(python, simulation["runtime"]["python_executable"])
+            self.assertEqual(python, simulation["measurement"]["python_executable"])
             workflow.report({
                 "schema_version": "dsp-analysis/v1", "route": "release", "stage": "delivery",
                 "summary": "Magnitude from the approved embedded block passed fixture predictions",
@@ -132,8 +160,10 @@ class EmbeddedPythonTests(unittest.TestCase):
                 expected_experiment_id=receipt["experiment_id"],
                 expected_review_id=workflow.experiment_review_artifact()["review_id"],
             )
-            report = executor.run()
+            with patch.object(sys, "executable", sys._base_executable):
+                report = executor.run()
             self.assertEqual(report["outcome"], "executed", report)
+            self.assertEqual(python, report["runtime"]["python_executable"])
             compiler = GrcCompiler(workflow.state_dir, workflow.task_id, workflow.block_index, workflow.environment)
             compiled = compiler.get()
             name, = compiled["python_modules"]
