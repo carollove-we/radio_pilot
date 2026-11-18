@@ -114,7 +114,7 @@ class DynamicPortTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 FlowgraphReferenceValidator().validate(bad, index, ENVIRONMENT)
 
-    def test_bool_options_accept_boolean_data_but_enum_still_requires_symbol(self):
+    def test_boolean_enums_accept_boolean_data_and_other_enums_require_symbols(self):
         document, index = graph([
             node("source", "blocks_vector_source_x", type=symbol("float"), repeat=symbol("False"),
                  vector={"kind": "literal", "value_type": "number_array", "value": [1, 2, 3]}),
@@ -125,6 +125,8 @@ class DynamicPortTests(unittest.TestCase):
         document["assets"] = [{"id": "result", "kind": "file", "direction": "output", "path": "outputs/result.f32"}]
         FlowgraphReferenceValidator().validate(document, index, ENVIRONMENT)
         document["nodes"][0]["parameters"]["repeat"] = {"kind": "literal", "value_type": "boolean", "value": False}
+        FlowgraphReferenceValidator().validate(document, index, ENVIRONMENT)
+        document["nodes"][0]["parameters"]["type"] = {"kind": "literal", "value_type": "string", "value": "float"}
         with self.assertRaisesRegex(ValueError, "catalog_symbol"):
             FlowgraphReferenceValidator().validate(document, index, ENVIRONMENT)
 

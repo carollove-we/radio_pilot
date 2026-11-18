@@ -103,17 +103,62 @@ class EmbeddedPythonTests(unittest.TestCase):
 
         def with_runtime_check(document):
             configured_magnitude(document)
-            epb = document["nodes"][1]["embedded_python"]
+            node = document["nodes"][1]
+            trace = Path(document["assets"][-1]["path"]).with_suffix(".csv")
+            document["assets"].append({
+                "id": "trace", "kind": "file", "direction": "output",
+                "path": str(trace), "format": "csv",
+            })
+            node["parameters"].update(
+                trace_path={"kind": "asset_ref", "asset_id": "trace"},
+                input_path={"kind": "asset_ref", "asset_id": "iq_input"},
+            )
+            epb = node["embedded_python"]
+            source = epb["source"].replace(
+                "width=4, gain=2.0", "width=4, gain=2.0, trace_path='', input_path=''"
+            ).replace(
+                "self.gain = gain",
+                "self.gain = gain\n        self.trace = Path(trace_path)\n"
+                "        self.input_path = Path(input_path)\n        self.entries = 0",
+            ).replace(
+                "return len(output_items[0])",
+                "self.entries += len(output_items[0])\n        return len(output_items[0])",
+            )
             epb["source"] = (
                 check_python + matplotlib
+                + "from pathlib import Path\n"
                 + "print('EPB interpreter:', sys.executable)\n"
-                + epb["source"]
+                + source
+                + """
+    def start(self):
+        assert self.input_path.is_file(), self.input_path
+        return True
+
+    def stop(self):
+        if self.entries >= 128:
+            self.trace.write_text(str(self.entries), encoding='utf-8')
+        return True
+"""
             )
 
         with tempfile.TemporaryDirectory() as folder:
             workflow, document = complete_fixture(Path(folder), edit_ir=with_runtime_check)
-            measurement = document["simulation_plan"]["measurement_program"]
-            measurement["source"] = check_python + measurement["source"]
+            plan = document["simulation_plan"]
+            measurement = plan["measurement_program"]
+            measurement["source"] = check_python + measurement["source"].replace(
+                " return {'wav_output':",
+                " with open(captures['trace']['path']) as trace: entries=int(trace.read())\n"
+                " assert captures['trace']['format'] == 'csv'\n"
+                " return {'trace':{'entries':entries}, 'wav_output':",
+            )
+            measurement["outputs"].append({
+                "asset_id": "trace", "metrics": [{"name": "entries", "value_type": "integer"}],
+            })
+            plan["predictions"].append({
+                "asset_id": "trace", "metric": "entries", "value_type": "integer", "expected": 128,
+                "derivation": "The EPB counts the input items and exports the final count at EOF.",
+            })
+            document["simulation_flowgraph"]["assets"][-1]["path"] = "captures/trace.csv"
             node = document["simulation_flowgraph"]["nodes"][1]
             node.pop("embedded_python")
             node["parameters"] = {}
@@ -126,15 +171,31 @@ class EmbeddedPythonTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "inherits parameters"):
                 workflow.submit(document, expected_epoch=2)
             node["parameters"] = {}
+            unbound = copy.deepcopy(document)
+            unbound["simulation_flowgraph"]["assets"].append({
+                "id": "orphan", "kind": "file", "direction": "output", "path": "captures/orphan.csv",
+            })
+            with self.assertRaisesRegex(ValueError, "writer bound with asset_ref: orphan"):
+                workflow.submit(unbound, expected_epoch=2)
+            missing = copy.deepcopy(document)
+            missing["simulation_flowgraph"]["assets"].pop()
+            with self.assertRaisesRegex(ValueError, "requires original output asset trace"):
+                workflow.submit(missing, expected_epoch=2)
+
+            def approve(receipt):
+                return workflow.review({
+                    "schema_version": "dsp-experiment-review/v1", "verdict": "approved",
+                    "flowgraph_ir_id": document["flowgraph_ir_id"], "experiment_id": receipt["experiment_id"],
+                    "summary": "Verified EPB magnitude port contract and captures", "findings": [],
+                }, **evidence_args(workflow, "experiment"))
+
             receipt = workflow.submit(document, expected_epoch=2)
             experiment_graph = workflow.experiment()["simulation_flowgraph"]
             self.assertEqual(experiment_graph["nodes"][1]["parameters"]["width"]["value"], 1)
+            self.assertEqual({"kind": "asset_ref", "asset_id": "trace"},
+                             experiment_graph["nodes"][1]["parameters"]["trace_path"])
             self.assertFalse((workflow.state_dir / "generated").exists())
-            workflow.review({
-                "schema_version": "dsp-experiment-review/v1", "verdict": "approved",
-                "flowgraph_ir_id": document["flowgraph_ir_id"], "experiment_id": receipt["experiment_id"],
-                "summary": "Verified EPB magnitude port contract and WAV measurements", "findings": [],
-            }, **evidence_args(workflow, "experiment"))
+            approve(receipt)
             self.assertNotIn("embedded_python", json.loads(
                 (workflow.state_dir / "dsp-experiment.json").read_text()
             )["document"]["simulation_flowgraph"]["nodes"][1])
@@ -147,6 +208,7 @@ class EmbeddedPythonTests(unittest.TestCase):
             self.assertIn(f"EPB interpreter: {python}", (compile_directory / "compile.log").read_text())
             simulation = workflow.run_get()
             self.assertEqual(python, simulation["runtime"]["python_executable"])
+            self.assertEqual("bubblewrap", simulation["runtime"]["execution_mode"])
             self.assertEqual(python, simulation["measurement"]["python_executable"])
             workflow.report({
                 "schema_version": "dsp-analysis/v1", "route": "release", "stage": "delivery",
@@ -164,11 +226,43 @@ class EmbeddedPythonTests(unittest.TestCase):
                 report = executor.run()
             self.assertEqual(report["outcome"], "executed", report)
             self.assertEqual(python, report["runtime"]["python_executable"])
+            self.assertEqual("published", report["output_status"])
+            trace = next(item for item in report["outputs"] if item["asset_id"] == "trace")
+            self.assertEqual("9600", absolute_path(trace["capture_path"]).read_text())
+            self.assertEqual("9600", absolute_path(trace["path"]).read_text())
+            self.assertEqual(report, FinalFlowgraphExecutor.read(workflow.state_dir, report["run_id"]))
+
+            # The same approved program exits cleanly on a shorter input but omits
+            # its trace. Neither of the original delivery files should be replaced.
+            input_file = absolute_path(report["inputs"][0]["path"])
+            input_file.write_bytes(input_file.read_bytes()[:32 * 8])
+            failed = executor.run()
+            self.assertEqual("executed", failed["process_outcome"])
+            self.assertEqual("output_missing", failed["outcome"])
+            self.assertEqual(["trace"], failed["missing_outputs"])
+            self.assertEqual("9600", absolute_path(trace["path"]).read_text())
+            self.assertTrue(all(not item["published"] for item in failed["outputs"]))
+            self.assertNotEqual(failed["run_id"], report["run_id"])
+            self.assertEqual(report, FinalFlowgraphExecutor.read(workflow.state_dir, report["run_id"]))
+
+            plan["fixtures"][0]["sample_count"] = 32
+            failed_receipt = workflow.submit(
+                document, expected_epoch=2, expected_experiment_id=receipt["experiment_id"],
+            )
+            approve(failed_receipt)
+            failed_simulation = workflow.execute()["simulation"]
+            self.assertEqual("output_missing", failed_simulation["outcome"])
+            self.assertEqual(["trace"], failed_simulation["missing_outputs"])
+            self.assertEqual(0, failed_simulation["exit_code"])
+            for path_key in ("report_path", "log_path"):
+                self.assertTrue((workflow.state_dir / failed_simulation[path_key]).is_file())
+            self.assertEqual("not_run", workflow.run_get()["measurement"]["status"])
+
             compiler = GrcCompiler(workflow.state_dir, workflow.task_id, workflow.block_index, workflow.environment)
             compiled = compiler.get()
             name, = compiled["python_modules"]
             path = absolute_path(compiled["python_path"]).with_name(name)
-            self.assertIn("def __init__(self, width=1, gain=1.0)", path.read_text(encoding="utf-8"))
+            self.assertIn("def __init__(self, width=1, gain=1.0,", path.read_text(encoding="utf-8"))
             path.write_text("# changed after approval\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "differs from the GRC source"):
                 compiler.get()

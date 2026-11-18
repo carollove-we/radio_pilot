@@ -95,6 +95,10 @@
             "blocked"
           ]
         },
+        "failure_id": {
+          "type": "string",
+          "pattern": "^evidence-[a-f0-9]{64}$"
+        },
         "stage": {
           "enum": [
             "experiment_review",

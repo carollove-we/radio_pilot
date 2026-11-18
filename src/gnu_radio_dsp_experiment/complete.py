@@ -6,6 +6,7 @@ import shutil
 from gnu_radio_artifact_schema import validate_dsp_experiment
 from gnu_radio_artifacts import content_id, read_object, utc_now
 from gnu_radio_artifacts.storage import write_pointer
+from gnu_radio_flowgraph_ir.assets import bound_asset_ids
 from gnu_radio_flowgraph_ir.current import (
     invalidate_after,
     require_task_epoch,
@@ -23,7 +24,13 @@ def assets(document):
     return document["simulation_flowgraph"]["assets"]
 
 
-def validate(workflow, document):
+def require_output_bindings(graph):
+    outputs = {asset["id"] for asset in graph["assets"] if asset["direction"] == "output"}
+    if missing := outputs - bound_asset_ids(graph):
+        raise ValueError(f"experiment output assets need a writer bound with asset_ref: {', '.join(sorted(missing))}")
+
+
+def validate(workflow, document, *, check_writers=False):
     validate_dsp_experiment(document)
     original, clearance, index, environment = workflow.original()
     if document["flowgraph_ir_id"] != original["artifact"]["ir_id"]:
@@ -35,6 +42,8 @@ def validate(workflow, document):
     blocks = {b["id"]: b for b in index["blocks"]}
     original_epbs = {n["id"]: n for n in original["nodes"] if n["block_id"] == EPB_ID}
     original_variables = {v["id"]: v for v in original["variables"]}
+    original_assets = {a["id"]: a for a in original["assets"]}
+    captures = {a["id"]: a for a in graph["assets"]}
     exercised = set()
     for node in graph["nodes"]:
         reference = node.pop("original_epb", None)
@@ -45,7 +54,16 @@ def validate(workflow, document):
                 raise ValueError(f"EPB {node['id']} inherits parameters from its approved original EPB")
             original_node = original_epbs[reference]
             node["embedded_python"] = copy.deepcopy(original_node["embedded_python"])
-            node["parameters"] = resolve_embedded_parameters(original_node, original_variables)
+            node["parameters"] = resolve_embedded_parameters(original_node, original_variables, original_assets)
+            for binding in node["parameters"].values():
+                if binding["kind"] != "asset_ref":
+                    continue
+                asset_id = binding["asset_id"]
+                source, capture = original_assets[asset_id], captures.get(asset_id)
+                if capture is None or capture["direction"] != source["direction"]:
+                    raise ValueError(f"EPB {node['id']} requires original {source['direction']} asset {asset_id}")
+                if "format" in source and capture.setdefault("format", source["format"]) != source["format"]:
+                    raise ValueError(f"EPB {node['id']} asset {asset_id} must preserve the original format")
             exercised.add(reference)
             continue
         if reference is not None:
@@ -56,6 +74,8 @@ def validate(workflow, document):
     if missing := sorted(set(original_epbs) - exercised):
         raise ValueError(f"experiment must include original EPBs: {', '.join(missing)}")
     FlowgraphReferenceValidator().validate(graph, index, environment)
+    if check_writers:
+        require_output_bindings(graph)
     plan = document["simulation_plan"]
     fixtures = {f["asset_id"] for f in plan["fixtures"]}
     inputs = {a["id"] for a in graph["assets"] if a["direction"] == "input"}
@@ -104,8 +124,11 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
     if (current or {}).get("artifact", {}).get(
         "experiment_id"
     ) != expected_experiment_id:
-        raise ValueError("stale expected_experiment_id; reload the current experiment")
-    graph, clearance = validate(workflow, document)
+        error = ValueError("stale expected_experiment_id; reload the current experiment")
+        error.details = {"code": "EXPERIMENT_CHANGED", "read_with": {
+            "task_id": workflow.task_id, "scope": "experiment"}}
+        raise error
+    graph, clearance = validate(workflow, document, check_writers=True)
     binding = task_binding(workflow.state_dir)
     if (
         current

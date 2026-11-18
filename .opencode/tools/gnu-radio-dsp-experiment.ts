@@ -2,7 +2,6 @@ import { jsonTool } from "../lib/json-schema";
 import path from "node:path";
 import type { ToolContext } from "@opencode-ai/plugin";
 import { spawnPython } from "../lib/agent-process";
-import { readContext } from "../lib/context-reader";
 
 import { stateForSession, stateForTaskID } from "../lib/task-state";
 
@@ -110,16 +109,6 @@ export const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
   },
 });
 
-export const context = jsonTool("gnu-radio-dsp-experiment_context", {
-  description:
-    "Read compact experiment-stage evidence with the full method and predictions, or required immutable references when oversized.",
-
-  async execute(args, context) {
-    const state = stateForTaskID(context.worktree, args.task_id);
-    return readContext(state.taskID, "experiment", context);
-  },
-});
-
 export const review = jsonTool("gnu-radio-dsp-experiment_review", {
   description:
     "Reviewer records the separate simulation-plan review of input provenance, fixture relevance, adapters, and pre-run predictions against the current design requirements and approved original graph. Only approved verdict opens simulation.",
@@ -135,16 +124,6 @@ export const review = jsonTool("gnu-radio-dsp-experiment_review", {
       undefined,
       args.evidence_receipt,
     );
-  },
-});
-
-export const status = jsonTool("gnu-radio-dsp-experiment_status", {
-  description:
-    "Planner reads the current DSP experiment and independent review from its own task state.",
-
-  async execute(_args, context) {
-    const state = stateForSession(context.worktree, context.sessionID);
-    return readContext(state.taskID, "experiment", context);
   },
 });
 

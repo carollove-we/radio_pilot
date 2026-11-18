@@ -48,7 +48,9 @@ def _verify_grc_semantics(ir_json: str, task_id: str, semantic_json: str, templa
     # approvals and hashes GRC, compiled Python, logs, and installed templates.
     with temporary_evidence(), tempfile.TemporaryDirectory(prefix="gra-grc-check-") as directory:
         expected = Path(directory) / f"{task_id}.grc"
-        GrcEmitter().emit(json.loads(ir_json), task_id, expected)
+        ir = json.loads(ir_json)
+        outputs = GrcEmitter.recorded_output_parameters(ir, json.loads(semantic_json))
+        GrcEmitter(runtime_outputs=bool(outputs)).emit(ir, task_id, expected)
         semantic = json.dumps(_semantic_grc(expected), sort_keys=True, separators=(",", ":"))
         if semantic != semantic_json:
             raise ValueError("GRC executable content does not match the reviewer-cleared IR")

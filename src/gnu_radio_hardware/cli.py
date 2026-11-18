@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--expected-experiment-id", required=True)
     parser.add_argument("--expected-review-id", required=True)
     parser.add_argument("--expected-epoch", type=int)
+    parser.add_argument("--completion-policy", choices=("auto", "eof", "window_close"), default="auto")
     parser.add_argument("--duration-seconds", type=float, help="Use the same run duration for preflight, approval and execution")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("preflight")

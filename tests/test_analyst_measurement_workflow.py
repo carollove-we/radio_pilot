@@ -65,6 +65,8 @@ def measure(captures):
             self.assertEqual(2, code)
             feedback = json.loads(err.getvalue())
             self.assertIn("changed captured output", feedback["message"])
+            self.assertEqual(["revise_analyst"], feedback["allowed_routes"])
+            self.assertEqual("MEASUREMENT_CAPTURE_CHANGED", feedback["failure_code"])
             attempt = Path(feedback["diagnostic_directory"])
             self.assertTrue((attempt / "runtime.log").is_file())
             self.assertFalse((attempt.parent.parent / "report.json").exists())

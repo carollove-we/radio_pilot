@@ -137,7 +137,6 @@ Dashboard 的 Last modified 读取 SQLite `projects.updated_at`，服务端以 U
 | POST | `/tasks/{task_id}/execute` | 仅 `simulate` / `finalize`；必须带当前 IR / experiment / review ID |
 | GET | `/tasks/{task_id}/runs` | Web 发起的执行索引；结论仍以正式产物为准 |
 | GET / PUT / DELETE | `/settings/connection` | 查看、保存自定义提供商 / Base URL / 模型 / 密钥，或清除项目连接；响应不回传密钥 |
-| GET / PUT | `/settings/api-key` | 兼容旧版密钥接口；仅对已配置服务商保存密钥 |
 | GET / POST | `/tasks/{task_id}/execution` | 最近完整流图报告 / 启动当前精确交付；需 IR、experiment、review ID |
 | POST | `/tasks/{task_id}/execution/stop` | 请求终止本任务的完整流图进程组 |
 | WS | `/tasks/{task_id}/events` | 有界事件推送、断线重连、heartbeat |
@@ -303,7 +302,7 @@ GRC / Python 和所有 trust-critical JSON 默认只读。
 独立审批、冻结预测全部通过、Analyst `release`、delivery 与编译哈希相符；旧 ID
 或输入缺失会拒绝。当前执行器支持本机离线文件和 QtGUI 场景，拒绝硬件流图。
 Execute 不接受执行时长／超时覆盖；离线与硬件执行共用 worker，GUI 只增加 Qt 事件循环。
-文件流图自然运行到 EOF；连续流运行到用户点击 Stop，Qt 窗口运行到用户关闭或 Stop。
+文件流图自然运行到 EOF；连续流运行到用户点击 Stop。Completion 的 Auto 对有限图在 EOF 后关闭 Qt 窗口，亦可选择保留窗口到用户关闭或 Stop。
 不设置默认执行期限，不自动截图。硬件仍要求预检和一次性显式批准，审批仅限定启动有效期，
 不限定已经启动后的运行时间。预检探针、编译和可重复的 DSP 验证测试仍有超时。
 使用 uv 的 Python 直接在主机运行；Stop 先发 SIGTERM 等待清理，3 秒后仍未退出才强制终止。
@@ -346,3 +345,6 @@ Validator 与 Compiler 支持范围约束；没有声称兼容全部 GNU Radio �
 主要依赖协议参考：[OpenCode Server](https://opencode.ai/docs/server/)、
 [React Flow Handles](https://reactflow.dev/learn/customization/handles)、
 [FastAPI WebSockets](https://fastapi.tiangolo.com/advanced/websockets/)。
+
+后台最终流图运行时，Agent 空闲即可继续发送消息，请求查询或停止；设计编辑仍受运行锁保护。
+Agent 忙碌、DSP 仿真和过期快照继续阻止发送。Execution 显示当前运行 ID 对应的启动／运行状态，停止按钮只停止该次运行。

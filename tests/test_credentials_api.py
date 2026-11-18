@@ -146,29 +146,17 @@ class CredentialApiTests(unittest.TestCase):
                     )
                 self.assertIsNone(app.state.tasks.bridge.stored)
 
-    def test_save_validation_origin_and_responses_do_not_expose_secrets(self):
+    def test_retired_api_key_routes_are_absent_from_api_and_openapi(self):
         with tempfile.TemporaryDirectory() as directory:
             app = create_app(Settings(Path(directory)), CredentialBridge)
             with TestClient(app) as client:
-                status = client.get("/api/settings/api-key")
-                self.assertEqual("no-store", status.headers["cache-control"])
-                self.assertNotIn("secret", status.text)
-                saved = client.put(
+                self.assertEqual(404, client.get("/api/settings/api-key").status_code)
+                response = client.put(
                     "/api/settings/api-key",
                     json={"provider_id": "custom", "api_key": "new-secret"},
                 )
-                self.assertEqual(200, saved.status_code)
-                self.assertNotIn("new-secret", saved.text)
-                self.assertEqual("new-secret", app.state.tasks.bridge.stored)
-                denied = client.put(
-                    "/api/settings/api-key",
-                    headers={"Origin": "https://untrusted.example"},
-                    json={"provider_id": "custom", "api_key": "attacker-secret"},
-                )
-                self.assertEqual(403, denied.status_code)
-                invalid = client.put(
-                    "/api/settings/api-key",
-                    json={"provider_id": "custom", "api_key": "bad-secret\n"},
-                )
-                self.assertEqual(422, invalid.status_code)
-                self.assertNotIn("bad-secret", invalid.text)
+                self.assertEqual(404, response.status_code)
+                self.assertIsNone(app.state.tasks.bridge.stored)
+                schema = client.get("/openapi.json").json()
+                self.assertNotIn("/api/settings/api-key", schema["paths"])
+                self.assertNotIn("ApiKey", schema["components"]["schemas"])

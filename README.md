@@ -265,7 +265,8 @@ enum 使用目录符号。业务资产相对项目根目录解析；部署与 GN
 
 测试包括任务 epoch 与 ABA 拒绝、多设计隔离、原 IR 与 Review 身份、完整实验审批门禁、
 运行前预测匹配、原流图后置编译、产物防篡改、后代进程清理及异常诊断持久化。
-当前实验在主机运行；已删除旧 Bubblewrap SimulationRunner 与独立 simulation 入口。
+普通实验在主机运行，含 EPB 的实验在 Bubblewrap 中运行。两者均使用项目
+`.venv/bin/python` 和同一份完整实验交接。
 
 ## 任务产物
 
@@ -338,8 +339,8 @@ marker，再返回错误。Agent 会收到诊断摘要、`failure_artifact_id` �
 
 Planner、Reviewer 和 Analyst 的权限定义分别位于 `.opencode/agents/`。三者仅通过
 项目内工具交接正式产物；任务返回的自然语言文本不能替代持久化报告。
-`gnu-radio-grc_generate` 和 `gnu-radio-compile_run` 是原图交付所用的底层工具；
-独立 simulation 工具已删除，Agent 权限不允许跳过实验审批和预测门禁。
+原图生成和编译通过完整实验的 execute／finalize 入口推进，阶段证据通过
+`gnu-radio-context_read` 读取。需求修改使用 `gnu-radio-workflow_design_requirements`。
 
 Planner 和 Reviewer 可按需使用 OpenCode 的 `websearch` 定位外部资料，并用
 项目的 `webfetch` 读取并保存已知精确版本 URL 的完整响应。后续阶段复用不可变源码，

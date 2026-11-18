@@ -89,6 +89,7 @@ it("explicitly binds approval and execution to the displayed preflight", async (
       "POST",
       {
         base_ir_id: "ir-current",
+      completion_policy: "auto",
         experiment_id: "experiment-current",
         review_id: "review-current",
         preflight_id: "preflight-current",
@@ -101,6 +102,7 @@ it("explicitly binds approval and execution to the displayed preflight", async (
     "POST",
     {
       base_ir_id: "ir-current",
+      completion_policy: "auto",
       experiment_id: "experiment-current",
       review_id: "review-current",
       preflight_id: "preflight-current",
@@ -168,6 +170,7 @@ it("omits a deadline when the duration is blank", async () => {
       "POST",
       {
         base_ir_id: "ir-current",
+      completion_policy: "auto",
         experiment_id: "experiment-current",
         review_id: "review-current",
       },
@@ -219,7 +222,7 @@ it("requires a fresh preflight and confirmation when the hardware duration chang
   );
 });
 it("stops a running hardware process", async () => {
-  vi.mocked(api).mockResolvedValue({ ...status, running: true });
+  vi.mocked(api).mockResolvedValue({ ...status, running: true, active_run_id: "hardware-run-1234567890abcdef" });
   show();
   await waitFor(() =>
     expect(
@@ -231,6 +234,20 @@ it("stops a running hardware process", async () => {
     expect(api).toHaveBeenCalledWith(
       "/tasks/task-test/hardware/execution/stop",
       "POST",
+      { run_id: "hardware-run-1234567890abcdef" },
     ),
   );
+});
+
+it("revokes the approval checkbox when the GUI completion policy changes", async () => {
+  vi.mocked(api).mockResolvedValue({ ...status,
+    preflight: { ...preflight, binding: { ...preflight.binding, completion_policy: "eof" } },
+  });
+  show();
+  const approval = await screen.findByLabelText("I approve this hardware configuration until completion or Stop.");
+  fireEvent.click(approval);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Approve and run hardware" }).disabled).toBe(false);
+  fireEvent.change(screen.getByRole("combobox", { name: "Completion" }), { target: { value: "window_close" } });
+  expect((approval as HTMLInputElement).checked).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Approve and run hardware" }).disabled).toBe(true);
 });

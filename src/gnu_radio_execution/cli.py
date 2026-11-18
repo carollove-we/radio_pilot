@@ -22,6 +22,7 @@ def main():
         default=Path(".cache/gnu-radio-environment/snapshot.json"),
     )
     parser.add_argument("--expected-epoch", type=int)
+    parser.add_argument("--completion-policy", choices=("auto", "eof", "window_close"), default="auto")
     parser.add_argument("--duration-seconds", type=float, help="Stop after this many seconds of flowgraph execution")
     parser.add_argument("--expected-ir-id", required=True)
     parser.add_argument("--expected-experiment-id", required=True)

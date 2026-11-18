@@ -52,6 +52,7 @@ it.each(["", "12.5"])("executes the current delivered identities with optional d
   await waitFor(() =>
     expect(api).toHaveBeenCalledWith("/tasks/task-test/execution", "POST", {
       base_ir_id: "ir-current",
+      completion_policy: "auto",
       experiment_id: "experiment-current",
       review_id: "review-current",
       ...(duration ? { duration_seconds: Number(duration) } : {}),
@@ -95,4 +96,16 @@ it("does not offer final Stop while only a DSP simulation is running", async () 
   expect(
     (screen.getByText("Stop execution") as HTMLButtonElement).disabled,
   ).toBe(true);
+});
+
+it("passes the chosen EOF/window policy to the delivered execution", async () => {
+  vi.mocked(api).mockResolvedValue({ running: false, report: null });
+  show(state);
+  fireEvent.change(screen.getByRole("combobox", { name: "Completion" }), {
+    target: { value: "window_close" },
+  });
+  fireEvent.click(screen.getByText("Run final flowgraph"));
+  await waitFor(() => expect(api).toHaveBeenCalledWith(
+    "/tasks/task-test/execution", "POST", expect.objectContaining({ completion_policy: "window_close" }),
+  ));
 });

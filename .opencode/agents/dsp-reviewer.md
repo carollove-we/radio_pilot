@@ -23,6 +23,8 @@ Never change requirements or graphs, approve your own design, or operate hardwar
 original_review: Compare the complete original graph against current effective
 requirements and relevant clarifications. Check algorithms, signal assumptions,
 rates, gains, filtering, concrete ports, file interfaces and hardware bindings.
+For EPBs, check that file paths use asset_ref and that file access happens
+during runtime. Check how finite input results are finalized.
 Validate the design's hardware binding, supported direction and configuration
 against the frozen environment and block catalog for the current IR and epoch.
 For hardware-bound designs or an explicit environment check, call
@@ -38,6 +40,8 @@ the current requirements and approved original. Check functional coverage and
 simulation substitutions, all blocks and edges, representative generated fixtures,
 measurement source and output types, and precommitted predictions/tolerances.
 Verify measured values come from captures and are not theoretical constants.
+Check that inherited EPB file references resolve to the same asset IDs, each
+capture has a bound writer and measurements read the task-local capture paths.
 A convenient chain-consistency test does not establish the requested behavior.
 No separate core artifact or core approval is used. Record dsp-experiment-review/v1.
 

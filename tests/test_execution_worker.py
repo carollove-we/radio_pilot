@@ -14,7 +14,7 @@ from gnu_radio_web.models import FinalExecute, HardwarePreflight, PlannerRunRequ
 
 
 class ExecutionWorkerTests(unittest.TestCase):
-    def run_worker(self, gui=False, close=False):
+    def run_worker(self, gui=False, close=False, completion="window_close"):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -42,6 +42,7 @@ class task_1234567890abcdef({"Qt.QWidget" if gui else "object"}):
             "task_id": "task-1234567890abcdef",
             "output": str(root),
             "gui": gui,
+            "completion_policy": completion,
             "inputs": [],
             "devices": [],
         }
@@ -93,6 +94,13 @@ class task_1234567890abcdef({"Qt.QWidget" if gui else "object"}):
         self.assertTrue(lifecycle["window_opened"])
         self.assertTrue(lifecycle["stop_called"] and lifecycle["wait_completed"])
         self.assertFalse(list(root.glob("*.png")))
+
+    def test_qt_finite_eof_closes_window_and_finishes_without_operator_stop(self):
+        root, process = self.run_worker(gui=True, completion="eof")
+        self.assertEqual(0, process.wait(timeout=5))
+        lifecycle = json.loads((root / "lifecycle.json").read_text())
+        self.assertTrue(lifecycle["window_opened"])
+        self.assertTrue(lifecycle["wait_completed"] and lifecycle["stop_called"])
 
     def test_window_close_stops_continuous_graph_without_screenshot(self):
         root, process = self.run_worker(gui=True, close=True)

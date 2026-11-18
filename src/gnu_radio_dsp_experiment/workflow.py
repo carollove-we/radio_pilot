@@ -55,6 +55,7 @@ from gnu_radio_validation import file_digest as _sha256
 
 from .design import validate_predictions
 from .fixture_cache import FixtureCache
+from .failures import current_failure, execution_step, require_execution, verify_failure_report
 from .measurements import (
     measure_program,
     prediction_check,
@@ -65,13 +66,17 @@ _write_new = write_immutable
 _write_pointer = write_pointer
 
 
+def _missing_outputs(outputs):
+    return [item["asset_id"] for item in outputs if not item["exists"] or not item.get("bytes")]
+
+
 def _simulation_outcome(runtime: dict[str, Any], outputs: list[dict[str, Any]],
                         checks: list[dict[str, Any]]) -> str:
     if runtime["timed_out"]:
         return "timed_out"
     if runtime["exit_code"] != 0:
         return "runtime_failed"
-    if any(not item["exists"] or item.get("bytes", 0) == 0 for item in outputs):
+    if _missing_outputs(outputs):
         return "output_missing"
     if any("measurement_error" in item for item in outputs):
         return "measurement_failed"
@@ -287,6 +292,8 @@ class DspExperimentWorkflow:
 
     @validated
     def submit(self, document: dict[str, Any], *, expected_epoch=None, expected_experiment_id=None) -> dict[str, Any]:
+        from .failures import require_experiment_change
+        require_experiment_change(self.state_dir)
         validate_dsp_experiment(document)
         from .complete import submit
         return submit(self, document, expected_epoch=expected_epoch, expected_experiment_id=expected_experiment_id)
@@ -344,6 +351,9 @@ class DspExperimentWorkflow:
                evidence_receipt: str | None = None) -> dict[str, Any]:
         validate_dsp_experiment_review(document)
         experiment = self.experiment()
+        if document["verdict"] == "approved":
+            from .complete import require_output_bindings
+            require_output_bindings(experiment["simulation_flowgraph"])
         if (document["flowgraph_ir_id"] != experiment["document"]["flowgraph_ir_id"] or
             document["experiment_id"] != experiment["artifact"]["experiment_id"]):
             raise ValueError("review does not match the current DSP experiment")
@@ -388,6 +398,7 @@ class DspExperimentWorkflow:
     @verified
     def approved(self, *, for_execution: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
         if for_execution and not getattr(self, "_resuming", False):
+            require_execution(self.state_dir)
             from gnu_radio_review.workflow_control import block, recovery_phase
             try:
                 block(self.state_dir)
@@ -403,6 +414,8 @@ class DspExperimentWorkflow:
         if review["document"]["verdict"] != "approved":
             raise ValueError("DSP experiment has not been approved by Reviewer")
         if for_execution:
+            from .complete import require_output_bindings
+            require_output_bindings(experiment["simulation_flowgraph"])
             ids = {"original": self.original()[1]["review_id"],
                    "experiment": review["review_id"]}
             for scope, review_id in ids.items():
@@ -429,34 +442,64 @@ class DspExperimentWorkflow:
     @validated
     def execute(self, *, retry: bool = False) -> dict[str, Any]:
         """Execute deterministic steps; the Analyst still owns attribution/release."""
-        def summary(report):
+        def summary(report, stage, log_name):
             # Full reports remain in the execution context and report readers.
             value = {key: report[key] for key in (
                 "report_id", "attempt_id", "outcome", "diagnostic_excerpt"
             ) if key in report}
+            base = self.state_dir / "dsp-experiments" / report["experiment_id"] / stage
+            directory = attempt_directory(base, report).relative_to(self.state_dir)
+            value.update(report_path=str(directory / "report.json"), log_path=str(directory / log_name))
             checks = report.get("prediction_checks")
             if checks is not None:
                 value["predictions"] = {"passed": sum(c["passed"] for c in checks), "total": len(checks)}
+                value["missing_outputs"] = _missing_outputs(report["outputs"])
+                value["exit_code"] = report["runtime"]["exit_code"]
+            failure = current_failure(self.state_dir)
+            if failure:
+                from .failures import feedback
+                value.update(feedback(self.state_dir, failure))
             return value
 
         self.generate()
         compilation = self.compile(retry=retry)
-        result = {"task_id": self.task_id, "dsp_compile": summary(compilation)}
+        result = {"task_id": self.task_id, "dsp_compile": summary(compilation, "compilation", "compile.log"),
+                  "read_with": {"task_id": self.task_id, "scope": "experiment"}}
         if compilation["outcome"] != "compiled":
             return {**result, "stage": "dsp_compile", "route": "needs_attribution"}
         simulation = self.run(retry=retry)
-        result["simulation"] = summary(simulation)
+        result["simulation"] = summary(simulation, "simulation", "runtime.log")
         if simulation["outcome"] != "passed":
             return {**result, "stage": "prediction" if simulation["outcome"] == "prediction_mismatch" else "dsp_runtime", "route": "needs_attribution"}
         delivery = self.finalize(retry=retry)
+        failure = current_failure(self.state_dir)
+        if failure:
+            from .failures import feedback
+            result["failure"] = feedback(self.state_dir, failure)
         return {**result, "delivery": delivery, "stage": "delivery" if delivery["route"] == "release" else "original_compile",
                 "route": "awaiting_analysis" if delivery["route"] == "release" else "needs_attribution"}
 
     @validated
+    @execution_step("generate", "dsp_compile")
     def generate(self) -> dict[str, Any]:
         experiment, review = self.approved(for_execution=True)
         output = self.experiment_directory(experiment) / "generated" / f"{self.task_id}.grc"
-        result = GrcEmitter(capture_outputs=True).emit(experiment["simulation_flowgraph"], self.task_id, output)
+        stage = self.experiment_directory(experiment) / "generation"
+        attempt_id, destination = new_attempt(stage)
+        with attempt_workspace(destination, prefix=".dsp-generate-", state=self.state_dir) as directory:
+            staging = Path(directory)
+            result = GrcEmitter(capture_outputs=True).emit(
+                experiment["simulation_flowgraph"], self.task_id, output, workspace=staging,
+            )
+            report = {
+                **result, "attempt_id": attempt_id, "outcome": "generated",
+                "experiment_id": experiment["artifact"]["experiment_id"],
+                "experiment_review_id": review["review_id"], "recorded_at": _now(),
+            }
+            report["report_id"] = _id("dsp-generation-report", report)
+            _write_new(staging / "report.json", report)
+            os.replace(staging, destination)
+        publish_attempt(stage, report)
         result.update({"experiment_id": experiment["artifact"]["experiment_id"],
                        "experiment_review_id": review["review_id"], "stage": "dsp_simulation"})
         return result
@@ -475,6 +518,7 @@ class DspExperimentWorkflow:
         return grc
 
     @validated
+    @execution_step("compile", "dsp_compile")
     def compile(self, *, retry: bool = False) -> dict[str, Any]:
         experiment, review = self.approved(for_execution=True)
         grc = self._grc(experiment)
@@ -574,6 +618,7 @@ class DspExperimentWorkflow:
         return inputs, outputs
 
     @validated
+    @execution_step("run", "dsp_runtime")
     def run(self, *, retry: bool = False) -> dict[str, Any]:
         experiment, review = self.approved(for_execution=True)
         compilation = self.compile_get()
@@ -595,7 +640,9 @@ class DspExperimentWorkflow:
             entry = absolute_path(compilation["python_path"])
             command = ExperimentRunner.host_command(entry)
             python = command[0]
+            execution_mode = "host_direct"
             if compilation.get("python_modules"):
+                execution_mode = "bubblewrap"
                 command = isolated_command(command, staging, readonly=(
                     entry, *(module_path(entry, name) for name in compilation["python_modules"]),
                     *(absolute_path(item["path"]) for item in inputs),
@@ -614,22 +661,24 @@ class DspExperimentWorkflow:
                                        "artifact": relative_path(destination / output["path"]),
                                        "exists": file.is_file()}
                 if file.is_file():
-                    metrics, measurement_error = {}, None
                     item.update({"bytes": file.stat().st_size, "sha256": _sha256(file),
-                                 "metrics": metrics})
-                    if measurement_error is not None:
-                        item["measurement_error"] = measurement_error
+                                 "metrics": {}})
                 observed.append(item)
             measurement = None
             if plan.get("measurement_program"):
-                if all(item["exists"] for item in observed):
+                if not _missing_outputs(observed):
                     measured, measurement = measure_program(plan, _capture_contract(outputs), staging)
                     for item in observed:
                         item["metrics"] = measured.get(item["asset_id"], {})
                         if measurement["status"] != "passed":
                             item["measurement_error"] = measurement["error"]
                         if _sha256(staging / item["runtime_path"]) != item["sha256"]:
-                            raise ValueError("measurement program changed captured output")
+                            error = ValueError("measurement program changed captured output")
+                            error.details = {
+                                "failure_code": "MEASUREMENT_CAPTURE_CHANGED",
+                                "failure_owner": "analyst", "operation": "measurement",
+                            }
+                            raise error
                 else:
                     measurement = {"status": "not_run", "reason": "output_missing"}
             checks = _prediction_checks(plan, observed)
@@ -643,7 +692,7 @@ class DspExperimentWorkflow:
                 "compile_report_id": compilation["report_id"],
                 "inputs": inputs, "outputs": observed, "prediction_checks": checks,
                 "runtime": {"exit_code": result["exit_code"], "timed_out": result["timed_out"],
-                            "log_sha256": _sha256(log), "execution_mode": "host_direct",
+                            "log_sha256": _sha256(log), "execution_mode": execution_mode,
                             "python_executable": python,
                             **({"failure_kind": result["failure_kind"]} if result.get("failure_kind") else {})},
                 "outcome": outcome, "recorded_at": _now(),
@@ -689,17 +738,18 @@ class DspExperimentWorkflow:
                                    item["sha256"] != _sha256(file)):
                 raise ValueError("DSP simulation output was modified")
         if plan.get("measurement_program"):
-            if not isinstance(report.get("measurement"), dict):
+            measurement = report.get("measurement")
+            if not isinstance(measurement, dict):
                 raise ValueError("Analyst-defined measurement evidence is missing")
-            if all(item["exists"] for item in report["outputs"]):
-                measured = verify_measurement_evidence(plan, _capture_contract(outputs), destination, report.get("measurement"))
+            if all(item["exists"] for item in report["outputs"]) and measurement.get("status") != "not_run":
+                measured = verify_measurement_evidence(plan, _capture_contract(outputs), destination, measurement)
                 for item, output in zip(report["outputs"], outputs):
                     error = report["measurement"].get("error") if report["measurement"]["status"] != "passed" else None
                     if (item.get("metrics") != measured.get(item["asset_id"], {}) or
                         item.get("bytes") != (destination / output["path"]).stat().st_size or
                         item.get("measurement_error") != error):
                         raise ValueError("Analyst-defined measurement was modified")
-            elif report.get("measurement") != {"status": "not_run", "reason": "output_missing"}:
+            elif not _missing_outputs(report["outputs"]) or measurement != {"status": "not_run", "reason": "output_missing"}:
                 raise ValueError("missing captures cannot have measurement results")
         expected_checks = _prediction_checks(plan, report["outputs"])
         if report["prediction_checks"] != expected_checks:
@@ -709,6 +759,7 @@ class DspExperimentWorkflow:
         return report
 
     @validated
+    @execution_step("finalize", "original_compile")
     def finalize(self, *, retry: bool = False) -> dict[str, Any]:
         experiment, review = self.approved(for_execution=True)
         simulation = self.run_get()
@@ -717,7 +768,7 @@ class DspExperimentWorkflow:
         original, clearance, _, _ = self.original()
         ir_id = original["artifact"]["ir_id"]
         output = self.state_dir / "generated" / ir_id / f"{self.task_id}.grc"
-        grc = GrcEmitter().emit(original, self.task_id, output)
+        grc = GrcEmitter.for_delivery(original, output).emit(original, self.task_id, output)
         compiler = GrcCompiler(self.state_dir, self.task_id, self.block_index,
                                self.environment, self.timeout_seconds)
         compilation = compiler.run(retry=retry)
@@ -746,6 +797,7 @@ class DspExperimentWorkflow:
 
     def _check_analysis(self, document: dict[str, Any]) -> None:
         validate_dsp_analysis(document)
+        verify_failure_report(self, document)
         experiment = self.experiment()
         review = self.experiment_review_artifact(optional=True)
         if (document["flowgraph_ir_id"] != experiment["document"]["flowgraph_ir_id"] or
@@ -783,6 +835,7 @@ class DspExperimentWorkflow:
                 raise ValueError("Analyst cannot release without verified DSP pass and full compile")
         elif route == "revise_planner":
             supported = (
+                document.get("failure_id") is not None or
                 (stage == "experiment_review" and review is not None and
                  review["document"]["verdict"] == "revise_planner") or
                 (stage == "dsp_compile" and dsp_compile is not None and
@@ -796,6 +849,7 @@ class DspExperimentWorkflow:
                 raise ValueError("Planner revision needs a matching failed stage and Analyst attribution")
         elif route == "revise_analyst":
             supported = (
+                document.get("failure_id") is not None or
                 (stage == "experiment_review" and review is not None and
                  review["document"]["verdict"] == "revise_analyst") or
                 (stage == "dsp_compile" and dsp_compile is not None and
@@ -809,6 +863,12 @@ class DspExperimentWorkflow:
     @validated
     def report(self, document: dict[str, Any]) -> dict[str, Any]:
         document = copy.deepcopy(document)
+        failure = current_failure(self.state_dir)
+        if failure:
+            document.setdefault("failure_id", failure["failure_id"])
+            if document["failure_id"] != failure["failure_id"]:
+                raise ValueError("Analysis must reference the current execution failure")
+            document["evidence"] = list(dict.fromkeys([*document["evidence"], failure["failure_id"]]))
         experiment = self.experiment()
         review = self.experiment_review_artifact(optional=True)
         document.setdefault("flowgraph_ir_id", experiment["document"]["flowgraph_ir_id"])
@@ -833,7 +893,14 @@ class DspExperimentWorkflow:
             if not document.get("blockage"):
                 raise ValueError("New blocked reports require reason_code, reason and recovery conditions")
             document["blockage"]["observed_message_ids"] = [m["message_id"] for m in TaskSpecStore().conversation(self.state_dir)["messages"]]
+            from .failures import reject_output_conditions
+            reject_output_conditions(self, document["blockage"]["conditions"])
         self._check_analysis(document)
+        pointer = self.state_dir / "dsp-analysis.json"
+        if failure and pointer.is_file():
+            previous = _json(pointer)["document"]
+            if previous.get("failure_id") == failure["failure_id"] and previous != document:
+                raise ValueError("Failure analysis is already recorded; return to Planner")
         experiment_id = document["experiment_id"]
         artifact = {"document": copy.deepcopy(document),
                     "analysis_id": _id("dsp-analysis", document), "recorded_at": _now()}
@@ -851,7 +918,8 @@ class DspExperimentWorkflow:
             invalidate_after(self.state_dir, "analysis")
         return {"task_id": self.task_id, "experiment_id": experiment_id,
                 "analysis_id": artifact["analysis_id"], "route": document["route"],
-                "artifact_path": relative_path(path)}
+                "artifact_path": relative_path(path),
+                "instruction": "Return this analysis_id and a concise diagnostic to Planner, then end this assignment."}
 
     @verified
     def analysis_get(self) -> dict[str, Any]:

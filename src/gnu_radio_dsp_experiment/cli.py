@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
             args.expect_ir_id, args.expect_experiment_id, args.expect_review_id,
         )):
             raise ValueError("execution stages require expected IR, experiment, and review IDs")
-        with execution_lease(args.state_dir) if args.action in {"submit", "execute", "compile", "run", "finalize"} else nullcontext(), task_state_lock(args.state_dir):
+        with execution_lease(args.state_dir) if args.action in {"submit", "execute", "generate", "compile", "run", "finalize"} else nullcontext(), task_state_lock(args.state_dir):
             workflow = DspExperimentWorkflow(
                 args.state_dir, args.task_id, args.index, args.environment, args.timeout,
                 expected_ir_id=args.expect_ir_id,

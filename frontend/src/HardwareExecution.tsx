@@ -4,6 +4,7 @@ import { api, taskPath } from "./api";
 import type { State } from "./types";
 import { Badge } from "./Status";
 import { RunDuration } from "./RunDuration";
+import { RunCompletion, type CompletionPolicy } from "./RunCompletion";
 
 type Preflight = {
   preflight_id: string;
@@ -15,12 +16,15 @@ type Preflight = {
   binding: {
     flowgraph_ir_id: string;
     termination: string;
+    completion_policy?: string;
     devices: unknown[];
     hardware_configuration?: unknown;
   };
 };
 type HardwareStatus = {
   running: boolean;
+  active_run_id?: string;
+  active_run?: { status: string };
   preflight: Preflight | null;
   approval: { approval_id: string } | null;
   runtime: {
@@ -47,6 +51,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
   const path = taskPath(id) + "/hardware";
   const [confirmed, setConfirmed] = useState(false);
   const [transmit, setTransmit] = useState(false);
+  const [completion, setCompletion] = useState<CompletionPolicy>("auto");
   const [duration, setDuration] = useState<number | null | undefined>(null);
   const current = useQuery({
     queryKey: ["task", id, "hardware"],
@@ -59,8 +64,9 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
   useEffect(() => {
     setConfirmed(false);
     setTransmit(false);
-  }, [id, state.active_ir?.flowgraph_ir_id, preflight?.preflight_id, duration]);
+  }, [id, state.active_ir?.flowgraph_ir_id, preflight?.preflight_id, duration, completion]);
   const request = {
+    completion_policy: completion,
     base_ir_id: state.active_ir?.flowgraph_ir_id,
     ...(state.active_ir?.epoch === undefined
       ? {}
@@ -100,7 +106,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
     },
   });
   const stop = useMutation({
-    mutationFn: () => api(path + "/execution/stop", "POST"),
+    mutationFn: () => api(path + "/execution/stop", "POST", { run_id: current.data?.active_run_id }),
     onSuccess: () => {
       void current.refetch();
     },
@@ -114,9 +120,10 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
     state.agent_running ||
     check.isPending ||
     start.isPending;
+  const completionMatches = (preflight?.binding.completion_policy ?? "auto") === completion || completion === "auto";
   const durationMatches = (preflight?.duration_seconds ?? null) === duration;
   const valid =
-    preflight?.passed && durationMatches &&
+    preflight?.passed && durationMatches && completionMatches &&
     preflight.binding.flowgraph_ir_id === state.active_ir?.flowgraph_ir_id &&
     preflight.expires_at * 1000 > Date.now();
   const error = check.error || start.error || stop.error || current.error;
@@ -129,10 +136,15 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
         channel. Preflight opens the device without starting a stream. All seven
         checks must pass before approval.
       </p>
+      <RunCompletion value={completion} disabled={!!busy} onChange={setCompletion} />
       <RunDuration disabled={!!busy} invalid={duration === undefined} onChange={setDuration} />
       <button disabled={!ready || !!busy || duration === undefined} onClick={() => check.mutate()}>
         {check.isPending ? "Checking hardware…" : "Run Hardware Preflight"}
       </button>
+      {current.data?.active_run_id && <p>Active run: <code>{current.data.active_run_id}</code></p>}
+      {report && current.data?.active_run_id && report.run_id !== current.data.active_run_id && (
+        <p className="notice">The report below is from a previous run; the active run has not finished.</p>
+      )}
       {!ready && (
         <p>
           Complete the reviewed experiment and delivery before hardware
@@ -181,9 +193,9 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
           )}
           {!valid && (
             <p className="warning">
-              {durationMatches
+              {durationMatches && completionMatches
                 ? "Preflight is blocked, expired or differs from the current IR. Run preflight again."
-                : "Run preflight again for the selected duration."}
+                : "Run preflight again for the selected run settings."}
             </p>
           )}
           <h3>Explicit Hardware Execution Approval</h3>
@@ -234,7 +246,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
       >
         Stop hardware
       </button>
-      <Badge status={running ? "running" : (report?.outcome ?? "pending")} />
+      <Badge status={running ? (current.data?.active_run?.status ?? "running") : (report?.outcome ?? "pending")} />
       {error && (
         <p role="alert" className="error">
           {error.message}
@@ -243,6 +255,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
       {report && (
         <>
           <h3>Hardware Runtime Report</h3>
+          <p>Report run: <code>{report.run_id}</code></p>
           {report.flowgraph_ir_id !== state.active_ir?.flowgraph_ir_id && (
             <p className="warning">This report belongs to an earlier IR.</p>
           )}

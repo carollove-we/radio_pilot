@@ -61,15 +61,7 @@ it("rejects independent review submissions by the Planner before starting Python
   expect(spawn).not.toHaveBeenCalled();
 });
 
-it("routes context and status aliases through the reader without an environment refresh", async () => {
-  const {
-    context: original,
-    status,
-    get,
-    resolve,
-  } = await import("../../.opencode/tools/gnu-radio-dsp-review");
-  const { context: experiment, status: experiment_status } =
-    await import("../../.opencode/tools/gnu-radio-dsp-experiment");
+it("reads both review scopes through the unified reader without refreshing the environment", async () => {
   const spawn = vi.fn(() => ({
     stdout: new Response(JSON.stringify({ task_id: taskID, complete: true }))
       .body,
@@ -79,28 +71,9 @@ it("routes context and status aliases through the reader without an environment 
   }));
   vi.stubGlobal("Bun", { spawn });
   const ctx = context();
-  const { taskIDForSession } = await import("../../.opencode/lib/task-state");
-  const ownID = taskIDForSession(ctx.sessionID);
-  spawn.mockImplementation(() => ({
-    stdout: new Response(JSON.stringify({ task_id: ownID, complete: true }))
-      .body,
-    stderr: new Response("").body,
-    exited: Promise.resolve(0),
-    kill: vi.fn(),
-  }));
-  for (const definition of [
-    original,
-    status,
-    get,
-    resolve,
-    experiment,
-    experiment_status,
-  ])
-    await definition.execute(
-      [original, experiment].includes(definition) ? { task_id: ownID } : {},
-      ctx,
-    );
-  expect(spawn).toHaveBeenCalledTimes(6);
+  for (const scope of ["original", "experiment"])
+    await read.execute({ task_id: taskID, scope }, ctx);
+  expect(spawn).toHaveBeenCalledTimes(2);
   for (const [command] of spawn.mock.calls) {
     expect(command).toContain("gnu_radio_review.evidence");
     expect(command).not.toContain("gnu_radio_environment");
@@ -124,9 +97,8 @@ it("lets the host infer stage scope from context_id without another lookup", asy
   expect(spawn.mock.calls[0][0]).not.toContain("--scope");
 });
 
-it("executes identical realtime scans and compile actions every time", async () => {
+it("executes identical environment scans every time", async () => {
   const { scan } = await import("../../.opencode/tools/gnu-radio-environment");
-  const { run } = await import("../../.opencode/tools/gnu-radio-compile");
   const spawn = vi.fn(() => ({
     stdout: new Response(
       JSON.stringify({ task_id: taskID, snapshot_id: "live" }),
@@ -138,9 +110,8 @@ it("executes identical realtime scans and compile actions every time", async () 
   vi.stubGlobal("Bun", { spawn });
   for (let n = 0; n < 2; n++) {
     await scan.execute({}, context());
-    await run.execute({ task_id: taskID }, context());
   }
-  expect(spawn).toHaveBeenCalledTimes(4);
+  expect(spawn).toHaveBeenCalledTimes(2);
   for (const [command] of spawn.mock.calls) {
     expect(command).not.toContain("--reader-session");
     expect(command).not.toContain("gnu_radio_review.evidence");

@@ -71,6 +71,31 @@ it("keeps native task schemas separate from shared argument definitions", () => 
   }
 });
 
+it("does not publish retired tools or accept their former contracts", async () => {
+  for (const name of [
+    "gnu-radio-workflow_update_requirements",
+    "gnu-radio-dsp-review_context", "gnu-radio-dsp-review_status",
+    "gnu-radio-dsp-review_get", "gnu-radio-dsp-review_resolve",
+    "gnu-radio-dsp-experiment_context", "gnu-radio-dsp-experiment_status",
+    "gnu-radio-grc_generate", "gnu-radio-compile_run",
+  ]) {
+    expect(() => contractFor(name)).toThrow("Unknown tool contract");
+    const output = { parameters: {} };
+    publishContract(name, output);
+    expect(output).not.toHaveProperty("jsonSchema");
+  }
+  const original = await import("../../.opencode/tools/gnu-radio-dsp-review");
+  const experiment = await import("../../.opencode/tools/gnu-radio-dsp-experiment");
+  const workflow = await import("../../.opencode/tools/gnu-radio-workflow");
+  const compile = await import("../../.opencode/tools/gnu-radio-compile");
+  for (const name of ["context", "status", "get", "resolve"])
+    expect(original).not.toHaveProperty(name);
+  for (const name of ["context", "status"])
+    expect(experiment).not.toHaveProperty(name);
+  expect(workflow).not.toHaveProperty("update_requirements");
+  expect(compile).not.toHaveProperty("run");
+});
+
 it("does not suggest a document wrapper for tools without that argument", async () => {
   const execute = vi.fn();
   const tool = jsonTool("gnu-radio-context_read", {
@@ -86,8 +111,37 @@ it("does not suggest a document wrapper for tools without that argument", async 
     const result = JSON.parse((error as Error).message);
     expect(result.instruction).not.toContain("including document");
     expect(result.tool).toBe("gnu-radio-context_read");
+    expect(result.expected_fields).toContain("task_id");
+    expect(result.expected_fields).not.toContain("document");
+    expect(result.required_fields).toContain("task_id");
   }
   expect(execute).not.toHaveBeenCalled();
+});
+
+it("requires an explicit question index on clarification references for both design write tools", async () => {
+  for (const name of ["gnu-radio-workflow_design_create", "gnu-radio-workflow_design_requirements"]) {
+    const execute = vi.fn(async () => "recorded");
+    const definition = jsonTool(name, { description: "design", execute });
+    const args = {
+      task_id, summary: "An offline converter.",
+      ...(name.endsWith("_create")
+        ? { title: "Converter", expected_active_design_id: null }
+        : { expected_epoch: 1, expected_task_spec_id: "task-spec-" + "a".repeat(16) }),
+    };
+    for (const ref of ["msg_question", "call_q", "msg_question:call_q", "msg_question:call_q:-1", "msg_question:call_q:01"])
+      await expect(definition.execute({ ...args, requirements: [{
+        id: "bandwidth", text: "Use 20 kHz bandwidth.", sources: [
+          { source_kind: "clarification_answer", source_ref: ref },
+        ],
+      }] } as never, { ...ctx, agent: "gnu-radio-block-planner" })).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
+    expect(execute).not.toHaveBeenCalled();
+    await definition.execute({ ...args, requirements: [{
+      id: "bandwidth", text: "Use 20 kHz bandwidth.", sources: [
+        { source_kind: "clarification_answer", source_ref: "msg_question:call_q:0" },
+      ],
+    }] } as never, { ...ctx, agent: "gnu-radio-block-planner" });
+    expect(execute).toHaveBeenCalledTimes(1);
+  }
 });
 
 it("publishes unconverted JSON schemas for every project tool", () => {
@@ -173,6 +227,13 @@ it("matches Python JSON Schema validation on full objects and rejects errors bef
     false,
   );
   add("gnu-radio-flowgraph-ir_emit", fixtures.ir, true);
+  const parentOnly = structuredClone(fixtures.ir);
+  delete parentOnly.validation;
+  parentOnly.lineage = { parent_flowgraph_ir_id: "flowgraph-ir-" + "a".repeat(16) };
+  add("gnu-radio-flowgraph-ir_emit", parentOnly, true);
+  const incompleteReview = structuredClone(parentOnly);
+  incompleteReview.lineage.source_review_id = "dsp-review-" + "b".repeat(16);
+  add("gnu-radio-flowgraph-ir_emit", incompleteReview, false);
   for (const [value_type, value, valid] of [
     ["integer_array", [1, -1, 0], true],
     ["number_array", [0.25, 0.5, 0.25], true],

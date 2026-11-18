@@ -145,57 +145,19 @@ class TaskSpecStore:
             raise ValueError("conversation belongs to another task")
         return value
 
-    def update(self, state_dir: Path, expected_task_spec_id: str,
-               source_message_ids: list[str], source_answer_refs: list[str] | None = None,
-               superseded_sources: list[str] | None = None) -> dict[str, Any]:
-        """Called under the task lock, with references only, never Planner prose."""
-        current = self.load(state_dir)
-        source_answer_refs = source_answer_refs or []
-        superseded_sources = superseded_sources or []
-        for refs in (source_message_ids, source_answer_refs, superseded_sources):
-            if (not isinstance(refs, list) or any(not isinstance(x, str) for x in refs)
-                    or len(set(refs)) != len(refs)):
-                raise ValueError("requirement source references must be unique strings")
-        if not source_message_ids and not source_answer_refs:
-            raise ValueError("requirement update needs trusted sources")
-        # A retried identical transaction is idempotent even with its old expected ID.
-        same = (current.get("parent_task_spec_id") == expected_task_spec_id and
-                current.get("source_message_ids") == source_message_ids and
-                current.get("source_answer_refs") == source_answer_refs and
-                current.get("superseded_sources") == superseded_sources)
-        if same:
-            return current
-        if current["task_spec_id"] != expected_task_spec_id:
-            raise ValueError("stale expected_task_spec_id")
-        conversation = self.conversation(state_dir)
-        messages = {x["message_id"]: x for x in conversation["messages"]}
-        answers = {f"{x['message_id']}:{x['call_id']}": x for x in conversation.get("clarifications", [])}
-        if set(source_message_ids) - messages.keys() or set(source_answer_refs) - answers.keys():
-            raise ValueError("unknown trusted source or source belongs to another task")
-        existing = {x["message_id"] for x in current["messages"]} | {
-            f"{x['message_id']}:{x['call_id']}" for x in current.get("clarifications", [])}
-        if set(superseded_sources) - existing:
-            raise ValueError("superseded source is not an active requirement")
-        if set(superseded_sources) & set(source_message_ids + source_answer_refs):
-            raise ValueError("new sources cannot supersede themselves")
-        selected = (existing - set(superseded_sources)) | set(source_message_ids + source_answer_refs)
-        if selected == existing:
-            return current
-        spec = {
-            "schema_version": TASK_SPEC_VERSION, "task_id": current["task_id"],
-            "source_session_id": current["source_session_id"], "source": TASK_SPEC_SOURCE,
-            "messages": [x for x in conversation["messages"] if x["message_id"] in selected],
-            "clarifications": [x for k, x in answers.items() if k in selected],
-            "event_order": [x for x in conversation["event_order"] if
-                (x["message_id"] if x["kind"] == "user_message" else
-                 f"{x['message_id']}:{x['call_id']}") in selected],
-            "parent_task_spec_id": current["task_spec_id"],
-            "source_message_ids": source_message_ids, "source_answer_refs": source_answer_refs,
-            "superseded_sources": superseded_sources,
-        }
-        if not spec["messages"]:
-            raise ValueError("retain at least one user design request")
-        return self._publish(state_dir, spec)
+    @staticmethod
+    def source_catalog(conversation: dict[str, Any]) -> list[dict[str, str]]:
+        """Exact source objects a Planner can copy into effective requirements."""
+        return [
+            {"source_kind": "user_message", "source_ref": item["message_id"]}
+            for item in conversation["messages"]
+        ] + [
+            {"source_kind": "clarification_answer",
+             "source_ref": f"{item['message_id']}:{item['call_id']}:{index}"}
+            for item in conversation.get("clarifications", [])
+            for index, answers in enumerate(item["answers"])
+            if any(value.strip() for value in answers)
+        ]
 
     def _publish(self, state_dir: Path, spec: dict[str, Any]) -> dict[str, Any]:
         spec["task_spec_id"] = self.content_id(spec)

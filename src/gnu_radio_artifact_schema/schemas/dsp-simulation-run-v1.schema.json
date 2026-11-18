@@ -81,7 +81,7 @@
           "$ref": "#/$defs/hash"
         },
         "execution_mode": {
-          "const": "host_direct"
+          "enum": ["host_direct", "bubblewrap"]
         },
         "python_executable": {
           "type": "string",

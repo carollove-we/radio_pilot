@@ -346,6 +346,10 @@ class EvidenceReader:
             identity = "evidence-" + digest(value)
             self.objects[identity] = encoded(value)
             self.root[key] = {"$artifact": identity, "sha256": digest(value)}
+        from .reads import save_item
+        for identity, data in self.objects.items():
+            if save_item(state_dir, json.loads(data)) != identity:
+                raise EvidenceError("artifact content identity changed")
 
     def _response(self, content, objects) -> dict:
         return {
@@ -353,12 +357,23 @@ class EvidenceReader:
             "scope": self.scope,
             "stage": self.stage,
             "context_id": self.context_id,
+            **({
+                "write_basis": {
+                    "expected_epoch": (self.content.get("task_binding") or {}).get("epoch"),
+                    "expected_experiment_id": (self.content.get("experiment") or {}).get("artifact", {}).get("experiment_id"),
+                },
+                "measurement_contract": {"captures": [
+                    {"asset_id": a["id"], "format": a.get("format")}
+                    for a in self.content.get("simulation_graph", {}).get("assets", []) if a["direction"] == "output"
+                ]},
+            } if self.scope == "experiment" else {}),
             "content": content,
             "required_artifacts": [
                 {
                     "artifact_id": key,
                     "sha256": key.removeprefix("evidence-"),
                     "bytes": len(data),
+                    "read_with": {"task_id": self.spec["task_id"], "context_id": self.context_id, "artifact_id": key},
                 }
                 for key, data in objects.items()
             ],

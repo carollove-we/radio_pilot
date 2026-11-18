@@ -3,6 +3,68 @@ import { TrustedTaskSpec } from "../../.opencode/plugins/trusted-task-spec";
 import { taskIDForSession } from "../../.opencode/lib/task-state";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("publishes per-question source references using the host's assistant message ID", async () => {
+  const root = { id: "ses_question", directory: "/project" };
+  const answers = [["20 kHz"], [], ["S03.json"]];
+  const client = { session: {
+    get: vi.fn(async () => ({ data: root })),
+    messages: vi.fn(async () => ({ data: [
+      { info: { id: "msg_other", role: "assistant" }, parts: [
+        { type: "tool", tool: "question", callID: "other-call" },
+      ] },
+      { info: { id: "msg_actual", role: "assistant" }, parts: [
+        { type: "tool", tool: "question", callID: "call-q", state: { status: "running" } },
+      ] },
+    ] })),
+  } };
+  const hooks = await TrustedTaskSpec({ client, worktree: "/project" } as any);
+  const output = { title: "Question answered", output: "User selected the bandwidth and file.", metadata: { answers } };
+  await hooks["tool.execute.after"]!(
+    { tool: "question", sessionID: root.id, callID: "call-q", args: {} }, output,
+  );
+  const appended = JSON.parse(output.output.split("\n\n").at(-1)!);
+  expect(appended.available_requirement_sources).toEqual([
+    { source_kind: "clarification_answer", source_ref: "msg_actual:call-q:0" },
+    { source_kind: "clarification_answer", source_ref: "msg_actual:call-q:2" },
+  ]);
+  expect(output.metadata.answers).toBe(answers);
+  expect(output.output).toMatch(/^User selected the bandwidth and file\./);
+});
+
+it("keeps child-session questions out of the root conversation's requirement sources", async () => {
+  const root = { id: "ses_question_root", directory: "/project" };
+  const client = { session: {
+    get: vi.fn(async ({ path }: any) => ({ data: path.id === root.id
+      ? root : { id: path.id, parentID: root.id, directory: "/project" } })),
+    messages: vi.fn(),
+  } };
+  const hooks = await TrustedTaskSpec({ client, worktree: "/project" } as any);
+  const output = { title: "", output: "Child answer", metadata: { answers: [["20 kHz"]] } };
+  await hooks["tool.execute.after"]!(
+    { tool: "question", sessionID: "ses_question_child", callID: "q", args: {} }, output,
+  );
+  expect(output.output).toBe("Child answer");
+  expect(client.session.messages).not.toHaveBeenCalled();
+});
+
+it("preserves a successful answer and directs the Planner to the reader if source lookup fails", async () => {
+  const root = { id: "ses_lookup_failure", directory: "/project" };
+  const client = { session: {
+    get: vi.fn(async () => ({ data: root })),
+    messages: vi.fn(async () => { throw new Error("Temporary host lookup failure"); }),
+  } };
+  const hooks = await TrustedTaskSpec({ client, worktree: "/project" } as any);
+  const output = { title: "", output: "User chose 20 kHz.", metadata: { answers: [["20 kHz"]] } };
+  await hooks["tool.execute.after"]!(
+    { tool: "question", sessionID: root.id, callID: "q", args: {} }, output,
+  );
+  const appended = JSON.parse(output.output.split("\n\n").at(-1)!);
+  expect(appended.available_requirement_sources).toEqual([]);
+  expect(appended.instruction).toContain("gnu-radio-context_read");
+  expect(output.metadata.answers).toEqual([["20 kHz"]]);
+});
+
 it("exposes the verified task ID before the Planner has created an IR", async () => {
   const root = { id: "ses_initial", directory: "/project" };
   const client = {

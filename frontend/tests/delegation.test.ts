@@ -5,7 +5,24 @@ import {
   interruptedDelegate,
   checkResume,
   goalSentence,
+  requireAnalystStage,
 } from "../../.opencode/lib/delegation";
+
+it("requires a new design assignment before Analyst can replace a failed experiment", () => {
+  const assignment = {
+    artifact_task_id: "task-a", stage: "experiment_execution", context_id: "current",
+    artifact_refs: {}, goal: "Run the reviewed experiment",
+  };
+  expect(() => requireAnalystStage("simulation-analyst", assignment, "gnu-radio-dsp-experiment_submit"))
+    .toThrow("experiment_design assignment");
+  expect(() => requireAnalystStage("simulation-analyst", assignment, "gnu-radio-dsp-experiment_report"))
+    .not.toThrow();
+  const design = { ...assignment, stage: "experiment_design" };
+  expect(() => requireAnalystStage("simulation-analyst", design, "gnu-radio-dsp-experiment_submit"))
+    .not.toThrow();
+  expect(() => requireAnalystStage("simulation-analyst", design, "gnu-radio-dsp-experiment_generate"))
+    .toThrow("experiment_execution assignment");
+});
 
 it("does not confuse resumable child sessions with artifact task IDs", () => {
   expect(claimedArtifactTask("task", { task_id: "ses_child" })).toBeUndefined();

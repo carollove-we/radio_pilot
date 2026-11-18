@@ -9,7 +9,6 @@ from .errors import WebError
 from .llm_usage import usage_summary
 from .models import (
     ApiConnection,
-    ApiKey,
     CreateProject,
     Execute,
     FinalExecute,
@@ -23,7 +22,8 @@ from .models import (
     ProjectEdit,
     QuestionReply,
 )
-from .planner_run import PlannerRun, TimedRun
+from .planner_run import PlannerRun, WaitingRun
+from .models import RunStop
 from .tasks import TEMPLATES
 from gnu_radio_review.designs import DesignStore, conversation_state
 
@@ -52,15 +52,6 @@ def routes(tasks, runtime, spawn):
     router = APIRouter(prefix="/api")
     credentials = Credentials(tasks.bridge, tasks.settings.root)
     planner_run = PlannerRun(runtime, spawn)
-
-    @router.get("/settings/api-key")
-    async def credential_status(response: Response):
-        response.headers["Cache-Control"] = "no-store"
-        return await credentials.status()
-
-    @router.put("/settings/api-key")
-    async def save_credential(request: ApiKey):
-        return await credentials.save(request)
 
     @router.get("/settings/connection")
     async def connection_status(response: Response):
@@ -299,11 +290,11 @@ def routes(tasks, runtime, spawn):
 
     @router.post("/tasks/{task_id}/agent/run")
     async def run_from_planner(task_id: str, request: PlannerRunRequest):
-        if request.action == "stop":
+        if request.action in {"stop", "get"}:
             return await planner_run.handle(task_id, request)
         async with tasks.locks.setdefault(task_id, asyncio.Lock()):
             result = await planner_run.handle(task_id, request)
-        if isinstance(result, TimedRun):
+        if isinstance(result, WaitingRun):
             logs = await runtime.wait_with_logs(task_id, result.run)
             return {
                 "status": "finished",
@@ -329,10 +320,11 @@ def routes(tasks, runtime, spawn):
         return {"accepted": True}
 
     @router.post("/tasks/{task_id}/hardware/execution/stop")
-    async def hardware_stop(task_id: str):
+    async def hardware_stop(task_id: str, request: RunStop):
         tasks.project(task_id)
-        runtime.stop_graph(task_id, mode="hardware")
-        return {"stopping": True}
+        if not request.run_id.startswith("hardware-run-"):
+            raise ValueError("Hardware Stop requires a hardware run ID")
+        return await runtime.stop_with_logs(task_id, request.run_id)
 
     @router.get("/tasks/{task_id}/execution")
     async def final_execution(task_id: str):
@@ -346,10 +338,11 @@ def routes(tasks, runtime, spawn):
         return {"accepted": True}
 
     @router.post("/tasks/{task_id}/execution/stop")
-    async def stop_final(task_id: str):
+    async def stop_final(task_id: str, request: RunStop):
         tasks.project(task_id)
-        runtime.stop_graph(task_id, mode="software")
-        return {"stopping": True}
+        if not request.run_id.startswith("execution-"):
+            raise ValueError("Execution Stop requires a software run ID")
+        return await runtime.stop_with_logs(task_id, request.run_id)
 
     @router.websocket("/tasks/{task_id}/events")
     async def events(websocket: WebSocket, task_id: str):

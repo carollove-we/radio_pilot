@@ -99,10 +99,12 @@ class FlowgraphReferenceValidator:
         """Resolve instance ports; only cases beyond static catalog checks need GRC."""
         blocks = {b["id"]: b for b in block_index["blocks"]}
         variables = {v["id"]: v for v in document["variables"]}
+        assets = {a["id"]: a for a in document["assets"]}
         result, dynamic = {}, []
         for node in document["nodes"]:
             if node["block_id"] == EPB_ID:
-                result[node["id"]] = embedded_ports(node, resolve_embedded_parameters(node, variables))
+                parameters = resolve_embedded_parameters(node, variables, assets)
+                result[node["id"]] = embedded_ports(node, parameters, assets)
                 continue
             block = blocks[node["block_id"]]
             result[node["id"]] = {"inputs": [], "outputs": []}
@@ -277,6 +279,10 @@ class FlowgraphReferenceValidator:
                     )
 
             options = definition.get("options") or []
+            if (dtype == "enum" and set(options) == {"True", "False"}
+                    and kind == "literal" and binding.get("value_type") == "boolean"
+                    and type(binding["value"]) is bool):
+                continue
             if options and (dtype == "enum" or kind == "catalog_symbol"):
                 if kind != "catalog_symbol":
                     raise ValueError(

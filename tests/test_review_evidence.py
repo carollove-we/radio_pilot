@@ -51,7 +51,12 @@ class EvidenceProtocolTests(unittest.TestCase):
                 }
             ],
         )
-        self.spec = self.store.update(self.state, self.spec["task_spec_id"], ["msg-latest"], ["msg-question:call-question"])
+        # Historical transcript snapshots remain readable through context_read.
+        conversation = self.store.conversation(self.state)
+        self.spec = self.store._publish(self.state, {
+            **self.spec,
+            **{key: conversation[key] for key in ("messages", "clarifications", "event_order")},
+        })
         self.index, self.environment = root / "index.json", root / "environment.json"
 
     def test_task_index_and_cli_pages_work_without_ir(self):

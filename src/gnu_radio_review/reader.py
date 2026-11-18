@@ -19,6 +19,23 @@ from gnu_radio_validation import read_json, validated
 from .evidence import EvidenceError, EvidenceReader, _complete_sources, digest, encoded
 
 
+def conversation_evidence(state_dir: Path) -> dict:
+    from .reads import save_item
+    from .task_spec import TaskSpecStore
+
+    conversation = TaskSpecStore().conversation(state_dir)
+    recent = {**conversation, "messages": conversation["messages"][-20:],
+              "clarifications": conversation.get("clarifications", [])[-10:],
+              "event_order": conversation.get("event_order", [])[-30:]}
+    return {
+        "conversation": recent,
+        "available_requirement_sources": TaskSpecStore.source_catalog(recent),
+        "full_conversation_ref": {"artifact_id": save_item(state_dir, {
+            **conversation, "available_requirement_sources": TaskSpecStore.source_catalog(conversation),
+        })},
+    }
+
+
 def load_reader(
     state_dir: Path,
     scope: str,
@@ -55,20 +72,19 @@ def load_reader(
                         diagnostic[name] = {"unavailable": str(error)}
         context = {
             "diagnostic_artifacts": diagnostic,
-            "conversation": TaskSpecStore().conversation(state_dir),
+            **conversation_evidence(state_dir),
             "workflow": {
                 k: v
                 for k, v in workflow.items()
                 if k not in {"instruction", "active_ir", "recorded", "handoff"}
             }
         }
-        if spec.get("schema_version") == "task-spec/v4":
-            from .reads import save_item
-            conversation = context["conversation"]
-            context["conversation"] = {**conversation, "messages": conversation["messages"][-20:],
-                                       "clarifications": conversation.get("clarifications", [])[-10:],
-                                       "event_order": conversation.get("event_order", [])[-30:]}
-            context["full_conversation_ref"] = {"artifact_id": save_item(state_dir, conversation)}
+        binding = workflow.get("task_binding")
+        if binding:
+            context["write_basis"] = {
+                "expected_epoch": binding["epoch"], "expected_task_spec_id": spec["task_spec_id"],
+                "expected_experiment_id": workflow["artifact_refs"].get("experiment_id"),
+            }
     elif scope == "original":
         from gnu_radio_flowgraph_ir.current import read_active_ir
 
@@ -112,6 +128,10 @@ def load_reader(
                 for name in ("compilation", "simulation")
                 if (base / name / "report.json").exists()
             }
+            from gnu_radio_dsp_experiment.failures import current_failure, feedback
+            failure = current_failure(state_dir)
+            if failure:
+                context["execution_failure"] = feedback(state_dir, failure)
     return EvidenceReader(state_dir, scope, context, spec, stage=stage)
 
 
@@ -166,6 +186,8 @@ def _pins(state_dir: Path, index: Path, environment: Path, dependencies=()) -> s
             "gnu_radio_environment/snapshots.py",
             "gnu_radio_dsp_experiment/workflow.py",
             "gnu_radio_grc/emitter.py",
+            "gnu_radio_grc/inspection.py",
+            "gnu_radio_dsp_experiment/failures.py",
             "gnu_radio_hardware/capabilities.py",
             "gnu_radio_hardware/configuration.py",
             "gnu_radio_dsp_experiment/design.py",
@@ -181,7 +203,8 @@ def _pins(state_dir: Path, index: Path, environment: Path, dependencies=()) -> s
         if re.fullmatch(r"dsp-experiment-[0-9a-f]{16}", identity):
             paths.update(
                 state_dir / "dsp-experiments" / identity / name
-                for name in ("compilation/report.json", "simulation/report.json")
+                for name in ("generation/report.json", "compilation/report.json", "simulation/report.json",
+                             "execution-failure.json")
             )
     return digest([str(environment.absolute()), dependency_stamps(paths)])
 
@@ -383,18 +406,12 @@ def main(argv=None):
                 return 0
             stage = None
             if args.scope == "task" and not (args.state_dir / "task-spec.json").exists():
-                from .task_spec import TaskSpecStore
                 from .designs import DesignStore
-                from .reads import save_item
-                conversation = TaskSpecStore().conversation(args.state_dir)
                 result = {
                     "task_id": args.state_dir.name, "scope": "task", "stage": "chat",
                     "task_spec": None, "designs": DesignStore(args.state_dir).catalog(),
-                    "conversation": {**conversation, "messages": conversation["messages"][-20:],
-                                     "clarifications": conversation.get("clarifications", [])[-10:],
-                                     "event_order": conversation.get("event_order", [])[-30:]},
-                    "full_conversation_ref": {"artifact_id": save_item(args.state_dir, conversation)},
-                    "instruction": "No design requirements exist. Answer ordinary questions directly. For a requested new design, summarize its current requirements from context and publish a structured handoff using workflow_design_create, citing trusted source references.",
+                    **conversation_evidence(args.state_dir),
+                    "instruction": "No design requirements exist. Answer ordinary questions directly. For a requested new design, summarize its current requirements using workflow_design_create. Copy exact source objects from available_requirement_sources; clarification references include the zero-based question index. Read full_conversation_ref for older sources.",
                 }
                 print(encoded(result).decode())
                 return 0

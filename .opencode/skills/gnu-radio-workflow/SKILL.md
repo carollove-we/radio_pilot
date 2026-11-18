@@ -15,6 +15,12 @@ unrelated chat/questions and retired values out. Cite the trusted messages or
 clarification answers supporting each item; do not invent requirements. Backend
 checks structure and source membership; independent Reviewer checks the summary
 against the cited originals as well as the IR.
+Copy exact source objects from `available_requirement_sources` in the question
+result or `context_read(scope=task)`. User sources use the original user message ID.
+Clarification sources use `message_id:call_id:question_index`, with a zero-based
+index (`:0` for the first question). Read `full_conversation_ref` for older sources.
+For UNKNOWN_REQUIREMENT_SOURCE, use the returned reader call and correct the
+identified reference; retain the intended requirements and current epoch checks.
 Keep the handoff focused on engineering goals, signal/file specifications and
 effective constraints. Do not repeat this skill's tool-routing instructions as
 design requirements.
@@ -24,6 +30,9 @@ expected_task_spec_id, expected_epoch and the ENTIRE current handoff. Only the
 latest snapshot is kept. Each task owns a persistent epoch, advanced by effective
 requirement or original-IR edits, including a restore to earlier content. Read
 current task_binding.epoch before editing; emit also requires expected_epoch.
+Task context provides revision_basis and write_basis. IR implementation edits use
+the current parent automatically; citing a review is optional and verified when
+present. A requirements reset starts a new IR without the old lineage.
 A stale request must reload context, never substitute a fresh epoch blindly.
 Clearance binds the root session, design task and epoch. Approvals themselves do
 not advance it. Switching designs does not advance either task's epoch.
@@ -44,18 +53,23 @@ Declare `embedded_python.inputs` and `outputs` with `id`, `domain`, `dtype`, `vl
 and an optional `label`. Stream IDs are `"0"`, `"1"`, etc. Use the GRC dtype names
 (for example `float` for NumPy float32). For PMT ports use the registered name,
 `domain` and `dtype` both `message`, and `vlen: 1`. Bind public constructor
-arguments of `class blk` through node `parameters` with typed literals or variable
-references. Use an integer `vlen` or `{"parameter_ref": "fft_size"}` referencing a
-positive integer binding. Use `parameters: {}` for source with fixed settings.
-Keep external I/O in the graph.
+arguments of `class blk` through node `parameters` with typed literals, variable
+references, or `asset_ref` for file paths. Record a file's direction, format and
+delivery path in `assets`. The constructor only stores the path. Read or write
+files during `start()`, `work()` or `stop()`. Export finite-stream aggregates
+from `stop()`, after the scheduler consumes the available samples. Use an integer
+`vlen` or `{"parameter_ref": "fft_size"}` referencing a positive integer binding.
+Use `parameters: {}` for source with fixed settings.
 For example, a peak selector can take one power-spectrum vector and output a fixed
 vector with a peak count and frequency/power pairs for a regular file sink.
 
 Original review checks the EPB source, constructor and port contract. In the
 experiment graph include each original EPB under `block_id: epy_block`,
 `parameters: {}`, and `original_epb` set to its original node ID. This inherits the
-reviewed source, ports and resolved parameters. Experiment review verifies the EPB is exercised and the
-measurements read its captured output. The host compiles the experiment to run it,
+reviewed source, ports, resolved parameters and asset references. Declare the
+same EPB asset IDs in the experiment with fixture URIs or relative capture names.
+Every output needs a writer bound by `asset_ref`. Measurements read each file
+through `captures[asset_id]["path"]`. The host compiles the experiment to run it,
 then emits the original GRC and Python bundle after the predictions pass.
 
 The experiment document contains the COMPLETE simulation_flowgraph (all sources,
@@ -90,12 +104,19 @@ Omit it for runs until completion, window close or Stop. A changed duration
 requires a new preflight and approval. If awaiting_confirmation, pass question_args
 unchanged to the native question tool. After the operator explicitly approves
 every choice, call runner_run with action=run and the confirmation_id. TX also
-requires separate RF transmission approval. With an approved duration, the call
-waits for cleanup and returns the outcome and logs. Without a duration, it
-returns started and the Runner keeps running. Report blocked preflight or
-declined approval and stop. To stop a running original flowgraph on request, use
-runner_stop with its task_id. It waits for cleanup and returns stdout and stderr
-from that run. Runs and manual stop controls also appear under Execution. Use
+requires separate RF transmission approval. Auto waiting returns the final logs for
+finite graphs and timed runs; other runs return starting/running and run_id.
+Set wait_policy=wait or background during preflight when intent requires it.
+completion_policy controls EOF versus keeping a Qt window open. A time limit is
+independent of waiting. Unknown/custom graph completion uses background by default.
+Use runner_get to discover the active/latest run or query a specific run_id;
+query completed results instead of rerunning. No output files is a valid result.
+Preflight lists inputs, destinations, lifecycle and project Python. Report blocked
+preflight or declined approval and stop. On an explicit stop request use runner_stop
+with task_id and run_id; it waits for cleanup and returns that run's logs. Stopping
+an already finished run returns its stored result and never stops a newer run.
+Check output_status and missing_outputs separately from the
+process outcome. Runs and manual stop controls also appear under Execution. Use
 the Runner report for requested hardware acceptance criteria.
 
 For native task, use the suggested stage or prompt JSON with stage and a short goal.
@@ -110,6 +131,15 @@ Analyst design/review; demonstrated original faults return to Planner.
 An exception persists the failed attempt's workspace before returning the error.
 Read its diagnostic_excerpt and use the returned read_with artifact reference for
 logs and traceback; never treat a lifecycle marker as a successful report.
+Generation also persists its attempt, including EPB inspection errors. A
+failure_id binds the fault to the current task epoch, original IR and approved
+experiment. Analyst reads the diagnostic and submits one analysis using the
+returned allowed_routes, then hands off to Planner. The host restricts further
+execution until verified recovery or newly approved content. Constructor writes
+to declared EPB outputs raise EPB_CONSTRUCTOR_IO and route to revise_planner.
+Use missing executable, input or environment conditions for blocked recovery.
+Capture files are generated during execution. The host creates their parent
+directories before constructing the running graph.
 
 For a blocked Analyst result, return the failed step, short error and evidence
 reference to Planner. Planner reads the recorded analysis and relevant

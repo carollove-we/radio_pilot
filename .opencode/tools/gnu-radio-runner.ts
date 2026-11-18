@@ -3,7 +3,7 @@ import type { ToolContext } from "@opencode-ai/plugin";
 
 async function callRunner(
   taskID: string,
-  request: { action: "preflight" | "run" | "stop" },
+  request: { action: "preflight" | "run" | "stop" | "get"; run_id?: string },
   context: ToolContext,
 ) {
   const url = new URL(process.env.GRA_WEB_URL ?? "http://127.0.0.1:8010");
@@ -34,7 +34,7 @@ async function callRunner(
 
 export const run = jsonTool("gnu-radio-runner_run", {
   description:
-    "Run the selected delivered flowgraph on direct user request. Call action=preflight first, with duration_seconds if requested. Pass question_args verbatim to the native question tool. After approval, call action=run with confirmation_id. With an approved time limit, this waits for cleanup and returns runtime logs and outcome. Without a time limit, it returns started as soon as the Runner accepts the run.",
+    "Run the selected delivered flowgraph on direct user request. Call action=preflight first to verify bound files and show the delivery paths, with duration_seconds if requested. Pass question_args verbatim to the native question tool. After approval, call action=run with confirmation_id. wait_policy=auto waits for finite graphs or a duration, otherwise returns starting/running and run_id. Use wait or background explicitly when needed. completion_policy controls GUI EOF versus window close. Duration is an independent maximum. Finished calls return logs and verified outputs. Query background results with runner_get.",
 
   async execute({ task_id, ...request }, context) {
     return callRunner(task_id, request, context);
@@ -43,9 +43,17 @@ export const run = jsonTool("gnu-radio-runner_run", {
 
 export const stop = jsonTool("gnu-radio-runner_stop", {
   description:
-    "Stop the selected design's running flowgraph on direct request. Waits for Runner cleanup and returns that run's stdout and stderr, outcome and log paths. Long streams are returned as tails.",
+    "Stop a specific run_id on direct request; an already finished run returns its stored result without affecting newer runs. Waits for Runner cleanup and returns that run's outcome, output status, stdout and stderr tail, and log paths.",
 
-  async execute({ task_id }, context) {
-    return callRunner(task_id, { action: "stop" }, context);
+  async execute({ task_id, run_id }, context) {
+    return callRunner(task_id, { action: "stop", run_id }, context);
+  },
+});
+
+export const get = jsonTool("gnu-radio-runner_get", {
+  description:
+    "Read a flowgraph run without restarting it. Supply run_id for a particular run, or omit it to discover the active/latest run. Returns starting/running/awaiting_window_close with current logs, or the persisted outcome, verified outputs and log tails after completion. No output files is a valid result.",
+  async execute({ task_id, ...request }, context) {
+    return callRunner(task_id, { action: "get", ...request }, context);
   },
 });

@@ -94,6 +94,7 @@ export type State = {
   agent_running?: boolean;
   agent_status?: string;
   runtime_running?: boolean;
+  flowgraph_running?: boolean;
   active_ir: { flowgraph_ir_id: string; epoch: number } | null;
   ir: IR | null;
   stages: Record<string, Stage>;

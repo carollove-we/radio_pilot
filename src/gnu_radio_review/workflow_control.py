@@ -295,6 +295,8 @@ def resume(
         "source_message_ids": sources,
         "reason": reason,
     }
+    if phase == "experiment_execution" and doc.get("failure_id"):
+        value["failure_id"] = doc["failure_id"]
     value["recovery_id"] = content_id("recovery", value)
     write_immutable(state / "recoveries" / f"{value['recovery_id']}.json", value)
     write_pointer(state / "workflow-recovery.json", value)
@@ -307,7 +309,7 @@ def resume(
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "update-requirements", "resume"))
+    parser.add_argument("action", choices=("status", "resume"))
     parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument(
         "--index", type=Path, default=Path(".cache/gnu-radio-blocks/index.json")
@@ -329,15 +331,9 @@ def main(argv=None):
             task_state_lock(args.state_dir, blocking=False),
         ):
             document = json.load(sys.stdin)
-            if args.action == "update-requirements":
-                value = TaskSpecStore().update(args.state_dir, **document)
-            else:
-                value = resume(
-                    args.state_dir,
-                    **document,
-                    index=args.index,
-                    environment=args.environment,
-                )
+            value = resume(
+                args.state_dir, **document, index=args.index, environment=args.environment,
+            )
         print(json.dumps(value, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError) as error:

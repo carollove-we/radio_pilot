@@ -16,6 +16,7 @@ import {
   goalSentence,
   incompleteAnalystDiagnostic,
   interruptedDelegate,
+  requireAnalystStage,
   type Assignment,
 } from "../lib/delegation";
 import { publishContract, jsonTool } from "../lib/json-schema";
@@ -30,10 +31,6 @@ const guardedTools = new Set([
   "gnu-radio-runner_run",
   "gnu-radio-runner_stop",
   "gnu-radio-dsp-review_compare_environment",
-  "gnu-radio-dsp-review_context",
-  "gnu-radio-dsp-review_status",
-  "gnu-radio-dsp-review_get",
-  "gnu-radio-dsp-review_resolve",
   "gnu-radio-dsp-review_submit",
 ]);
 
@@ -559,7 +556,6 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         !input.tool.startsWith("gnu-radio-blocks_") &&
         !input.tool.startsWith("gnu-radio-dsp-experiment_") &&
         !input.tool.startsWith("gnu-radio-compile_") &&
-        !input.tool.startsWith("gnu-radio-grc_") &&
         !delegation
       )
         return;
@@ -570,6 +566,14 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
         claimedArtifactTask(input.tool, output.args),
       );
       if (root.id !== input.sessionID) {
+        const assigned = usageAssignments.get(input.sessionID)
+          ?? await binding(state, input.sessionID).catch(() => undefined);
+        if (assigned) {
+          const role = "role" in assigned ? assigned.role
+            : ["original_review", "experiment_review"].includes(assigned.assignment.stage)
+              ? "dsp-reviewer" : "simulation-analyst";
+          requireAnalystStage(role, assigned.assignment, input.tool);
+        }
         let diagnostic =
           diagnosticSessions.has(input.sessionID) ||
           [...pending.values()].some(
@@ -623,13 +627,6 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
             throw new Error("Only Planner manages designs and requirements");
           return;
         }
-        if (
-          input.tool === "gnu-radio-workflow_update_requirements" &&
-          (await Bun.file(path.join(state.stateDir, "design.json")).exists())
-        )
-          throw new Error(
-            "Use design_requirements to replace this design's effective requirements",
-          );
         if (
           input.tool === "gnu-radio-context_read" ||
           input.tool.startsWith("gnu-radio-blocks_")
@@ -729,8 +726,30 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       }
     },
     "tool.execute.after": async (input, output) => {
-      if (input.tool === "question")
-        captured.delete((await rootSession(input.sessionID)).id);
+      if (input.tool === "question") {
+        const root = await rootSession(input.sessionID);
+        captured.delete(root.id);
+        if (root.id !== input.sessionID || !Array.isArray(output.metadata?.answers)) return;
+        const response = await client.session.messages({
+          path: { id: input.sessionID }, query: { limit: 10000 },
+        }).catch(() => ({ data: undefined }));
+        const message = response.data?.find((item) =>
+          item.info.role === "assistant" && item.parts.some((part) =>
+            part.type === "tool" && part.tool === "question" && part.callID === input.callID,
+          ),
+        );
+        const sources = message ? output.metadata.answers.flatMap((answers: string[], index: number) =>
+          Array.isArray(answers) && answers.some((answer) => typeof answer === "string" && answer.trim()) ? [{
+            source_kind: "clarification_answer",
+            source_ref: `${message.info.id}:${input.callID}:${index}`,
+          }] : [],
+        ) : [];
+        output.output += "\n\n" + JSON.stringify({
+          available_requirement_sources: sources,
+          instruction: "For design handoffs copy these exact source objects. The final number is the zero-based question index. Read gnu-radio-context_read with scope=task for other sources or if this list is empty.",
+        });
+        return;
+      }
       const delegated = pending.get(input.callID);
       if (input.tool !== "task" || !delegated) return;
       pending.delete(input.callID);

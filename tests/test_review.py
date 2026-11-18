@@ -426,7 +426,7 @@ class TaskSpecStoreTests(unittest.TestCase):
             "answers": [[answer]],
         }
 
-    def test_question_answers_are_distinct_from_user_messages_and_invalidate_clearance(self):
+    def test_captured_answers_remain_distinct_and_do_not_change_existing_requirements(self):
         source_session_id = "task-spec-questions"
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / TaskSpecStore.task_id_for_session(source_session_id)
@@ -437,20 +437,14 @@ class TaskSpecStoreTests(unittest.TestCase):
                 (state / name).write_text("stale", encoding="utf-8")
 
             clarification = self._clarification()
-            store.record(state, source_session_id, messages, [clarification])
-            second = store.update(state, first["task_spec_id"], [], ["msg-planner-1:call-question-1"])
-            self.assertEqual("task-spec/v3", second["schema_version"])
-            self.assertNotEqual(first["task_spec_id"], second["task_spec_id"])
-            self.assertEqual(messages[0]["text"], second["messages"][0]["text"])
-            self.assertEqual([clarification], second["clarifications"])
-            self.assertIn("[Planner question: Which modulation?]", store.request_text(second))
-            self.assertIn("[User answer: AM]", store.request_text(second))
-            self.assertTrue(all(not (state / name).exists() for name in CURRENT_POINTERS))
-            self.assertTrue((state / "task-specs" / f"{first['task_spec_id']}.json").exists())
-            self.assertEqual(second, store.load(state))
-            self.assertEqual(second["task_spec_id"], store.record(
-                state, source_session_id, messages, [clarification],
-            )["task_spec_id"])
+            captured = store.record(state, source_session_id, messages, [clarification])
+            self.assertEqual(first, captured)
+            self.assertEqual(first, store.load(state))
+            conversation = store.conversation(state)
+            self.assertEqual(messages[0]["text"], conversation["messages"][0]["text"])
+            self.assertEqual([clarification], conversation["clarifications"])
+            self.assertNotIn("AM", store.request_text(first))
+            self.assertTrue(all((state / name).read_text() == "stale" for name in CURRENT_POINTERS))
 
     def test_later_user_correction_follows_earlier_question_answer(self):
         source_session_id = "task-spec-chronology"
@@ -467,15 +461,14 @@ class TaskSpecStoreTests(unittest.TestCase):
             ]
             first = store.record(state, source_session_id, [first_message],
                                  [clarification], first_order)
-            first = store.update(state, first["task_spec_id"], [], ["msg-planner-1:call-question-1"])
             order = [*first_order, {"kind": "user_message", "message_id": "msg-user-2"}]
             second = store.record(state, source_session_id, [first_message, correction],
                                   [clarification], order)
-            second = store.update(state, first["task_spec_id"], ["msg-user-2"])
-            request = store.request_text(second)
+            conversation = store.conversation(state)
+            request = store.request_text(conversation)
             self.assertLess(request.index("User answer: AM"), request.index("Correction: use FM"))
-            self.assertEqual(order, second["event_order"])
-            self.assertNotEqual(first["task_spec_id"], second["task_spec_id"])
+            self.assertEqual(order, conversation["event_order"])
+            self.assertEqual(first, second)
             self.assertEqual(second, store.load(state))
             with self.assertRaisesRegex(ValueError, "interaction order changed or was truncated"):
                 store.record(state, source_session_id, [first_message, correction],
@@ -517,9 +510,10 @@ class TaskSpecStoreTests(unittest.TestCase):
                  "call_id": "call-question-1"},
                 {"kind": "user_message", "message_id": "msg-user-2"},
             ])
-            corrected = store.update(state, spec["task_spec_id"], ["msg-user-2"])
-            self.assertLess(store.request_text(corrected).index("User answer: AM"),
-                            store.request_text(corrected).index("Correction: FM"))
+            self.assertEqual(spec, corrected)
+            self.assertEqual(spec, store.load(state))
+            request = store.request_text(store.conversation(state))
+            self.assertLess(request.index("User answer: AM"), request.index("Correction: FM"))
 
     def test_question_answer_history_cannot_change_or_shrink(self):
         source_session_id = "task-spec-question-history"

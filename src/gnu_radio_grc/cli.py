@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         output = args.output or (
             state_dir / "generated" / flowgraph_ir["artifact"]["ir_id"] / f"{args.task_id}.grc"
         )
-        result = GrcEmitter().emit(flowgraph_ir, args.task_id, output)
+        result = GrcEmitter.for_delivery(flowgraph_ir, output).emit(flowgraph_ir, args.task_id, output)
         result["clearance_id"] = clearance["artifact"]["clearance_id"]
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
         sys.stdout.write("\n")

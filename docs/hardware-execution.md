@@ -16,9 +16,11 @@
 
 在 Agent 中可以直接指定运行时长，例如“运行当前流图 30 秒”。Planner 在 `action=preflight` 时设置 `duration_seconds`，并在原生确认问题中展示时长。Execution 页的 **Run duration (seconds)** 接受相同设置，软件和硬件流图均支持小数秒。留空时根据流图自然结束、窗口关闭或 Stop 停止。
 
-Agent 的 `action=run` 在有已批准时长时等待本次运行写完报告，再返回 `finished`、实际结束状态和日志。流图自然结束或从 Execution 提前停止时也会返回。没有时长时，Runner 接单后立即返回 `started`。Execution 页的启动按钮仍即时返回接单状态。
+预检结果列出项目 Python、设计代次、读取的文件及交付路径。Agent 的 `action=run` 在有已批准时长时等待本次运行写完报告，再返回 `finished`、实际结束状态和日志。流图自然结束或从 Execution 提前停止时也会返回。没有时长时，Runner 接单后立即返回 `started` 和 `run_id`。Execution 页的启动按钮仍即时返回接单状态。
 
 Planner 使用 `gnu-radio-runner_stop` 停止当前设计的运行。工具等待清理和报告写入后，返回该次运行的结果、`stdout`、`stderr` 和日志路径。每个输出流最多返回末尾 8 KiB，完整日志仍存于该次运行的 Artifacts。
+
+新交付流图的文件输出由 GRC 字符串参数绑定。Runner 为每个 `run_id` 分配独立捕获目录，收齐非空文件并计算 SHA-256 后才发布到交付路径。报告分别记录 `process_outcome`、`output_status` 和缺失资产 ID。已交付的固定路径流图继续使用其获批路径，按运行前后的文件状态识别旧产物。
 
 ## 恢复设计与离线验证
 
@@ -63,7 +65,7 @@ UHD 当前支持单主板、默认时钟与默认 subdevice 映射。预检仅�
 
 补充：现在支持 Linux ALSA `audio_sink`；空 `device_name` 按 GNU Radio 的默认输出配置解析，扫描包含 `default` 等逻辑 PCM。音频按 PCM 地址绑定，无需 SDR serial；预检只打开能力句柄并查询联合采样率/声道限制，频率项标为不适用，不播放声音。音频输出共用播放锁以避免默认路由与物理设备别名冲突；仍需显式批准。环境扫描与原始审查上下文向 Agent 提供当前预检能力和配置诊断，详情见 [改进说明](2026-10-15-contracts-handoffs-progress.md)。
 
-每次批准绑定当前 IR/epoch、TaskSpec、审查产物、交付 Python/GRC 哈希、输入哈希、块定义、环境快照、设备及通道配置、Python/用户/显示环境、runner 版本和运行时限。预检和批准有效期为五分钟；修改 IR、任务信息、输入或运行时限后必须重新预检批准。新的预检会撤销旧批准，历史证据保留。
+每次批准绑定当前 IR/epoch、TaskSpec、审查产物、交付 Python/GRC 哈希、输入哈希、块定义、环境快照、设备及通道配置、Python/用户/显示环境、runner 版本、窗口完成策略和运行时限。预检和批准有效期为五分钟；修改 IR、任务信息、输入或运行时限后必须重新预检批准。新的预检会撤销旧批准，历史证据保留。
 
 交付校验复用确定性夹具生成的预期哈希，以及按 IR 内容、GRC 可执行语义、安装模板和 emitter 实现绑定的成功校验结果。缓存仅存在于进程内且有大小上限；真实夹具文件、GRC、编译 Python、日志和模板字节仍重新核对，文件修改不能靠缓存继续执行。审批时既在校验前检查过期，也在校验结束后检查，避免耗时校验产生已经过期的批准。这些优化不延长五分钟有效期，也不省略启动前的设备复检。
 
@@ -84,7 +86,7 @@ UHD 当前支持单主板、默认时钟与默认 subdevice 映射。预检仅�
 
 软件与硬件运行的请求都支持可选 `duration_seconds`，单位为秒，须为有限正数。硬件预检、批准和启动使用相同的 `base_ir_id`、`experiment_id`、`review_id`、当前 epoch 与时长。时长变化后重新预检并批准。批准请求另含 `preflight_id`、`confirmed:true`，TX 另需 `transmit_confirmed:true`。启动请求另含 `preflight_id`、`approval_id`。后台重复验证全部门禁。软件使用 `/execution` 或 `gra-execute`。
 
-CLI 安装在 uv 管理的 `.venv`，运行 `uv run --locked gra-hardware --help` 查看通用参数。`gra-execute` 和 `gra-hardware` 都接受 `--duration-seconds`。对指定时长的实机运行，在以下三个子命令前传入相同的时长和设计参数。
+CLI 安装在 uv 管理的 `.venv`，运行 `uv run --locked gra-hardware --help` 查看通用参数。`gra-execute` 和 `gra-hardware` 都接受 `--duration-seconds` 和 `--completion-policy auto|eof|window_close`。对指定时长的实机运行，在以下三个子命令前传入相同的时长和设计参数。
 
 ```text
 preflight
@@ -120,3 +122,8 @@ hardware-runs/<ID>/                         代码快照、日志、生命周期
 ## 2026-10-12 实际接收验证
 
 后续按用户明确要求，已在真实 RTL2832U + R820T2 上完成 433 MHz / 2.048 MS/s 的 60 秒 QtGUI 瀑布图接收。原图、核心、实验方案审查和 14 项离线预测通过后，七项预检全部 passed；一次性批准被消费，Hardware Runner 回读目标频率/采样率，保存真实截图并正常 stop/wait，退出码 0。详细证据、实施中发现的阻塞及驱动告警见 [真实硬件验收记录](2026-10-12-real-rtl-sdr-waterfall.md)。
+
+Planner 的等待方式与时限分离，默认等待有限／定时图；持续／未知图返回运行 ID。
+后台结果由 `gnu-radio-runner_get` 读取，停止工具必须指定同一 `run_id`。
+Execution 的停止请求 JSON 为 `{ "run_id": "hardware-run-…" }`；等待设备清理并返回日志。
+对已结束运行重复停止返回该次结果，不影响更新的运行。

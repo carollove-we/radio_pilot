@@ -15,7 +15,7 @@ def _finite(value):
     return not isinstance(value, float) or math.isfinite(value)
 
 
-def resolve_embedded_parameters(node, variables):
+def resolve_embedded_parameters(node, variables, assets):
     parameters = {}
     for name, binding in node["parameters"].items():
         kind = binding["kind"]
@@ -24,8 +24,13 @@ def resolve_embedded_parameters(node, variables):
             binding = variables.get(variable_id)
             if binding is None:
                 raise ValueError(f"EPB {node['id']} parameter {name} uses unknown variable {variable_id}")
+        elif kind == "asset_ref":
+            if binding["asset_id"] not in assets:
+                raise ValueError(f"EPB {node['id']} parameter {name} uses unknown asset {binding['asset_id']}")
+            parameters[name] = dict(binding)
+            continue
         elif kind != "literal":
-            raise ValueError(f"EPB {node['id']} parameter {name} requires a literal or variable_ref")
+            raise ValueError(f"EPB {node['id']} parameter {name} requires a literal, variable_ref or asset_ref")
         value = binding["value"]
         value_type = binding["value_type"]
         if not _finite(value):
@@ -36,7 +41,7 @@ def resolve_embedded_parameters(node, variables):
     return parameters
 
 
-def embedded_ports(node, parameters):
+def embedded_ports(node, parameters, assets):
     definition = node.get("embedded_python")
     if definition is None:
         raise ValueError(f"EPB {node['id']} requires embedded_python")
@@ -48,7 +53,7 @@ def embedded_ports(node, parameters):
             if isinstance(vlen, dict):
                 name = vlen["parameter_ref"]
                 binding = parameters.get(name)
-                if not binding or binding["value_type"] != "integer" or binding["value"] < 1:
+                if not binding or binding.get("value_type") != "integer" or binding["value"] < 1:
                     raise ValueError(f"EPB {node['id']} {direction} port {port['id']} vlen requires a positive integer parameter: {name}")
                 vlen = binding["value"]
             result[direction].append({
@@ -58,8 +63,15 @@ def embedded_ports(node, parameters):
                 "optional": port["domain"] == "message",
             })
     if parameters:
-        result["parameter_types"] = {key: binding["value_type"] for key, binding in parameters.items()}
-        result["parameter_values"] = {key: binding["value"] for key, binding in parameters.items()}
+        result["parameter_types"] = {}
+        result["parameter_values"] = {}
+        for name, binding in parameters.items():
+            if binding["kind"] == "asset_ref":
+                asset = assets[binding["asset_id"]]
+                result["parameter_types"][name] = "file_open" if asset["direction"] == "input" else "file_save"
+            else:
+                result["parameter_types"][name] = binding["value_type"]
+                result["parameter_values"][name] = binding["value"]
     return result
 
 

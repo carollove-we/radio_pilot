@@ -18,7 +18,8 @@ const labels: Record<string, string> = {
 export function Badge({ status }: { status: string }) {
   return (
     <span className={"badge " + status}>
-      {status === "duration_reached" ? "Duration reached" : status}
+      {status === "duration_reached" ? "Duration reached"
+        : status === "awaiting_window_close" ? "Waiting for window close" : status}
     </span>
   );
 }

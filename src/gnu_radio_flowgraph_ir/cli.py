@@ -9,7 +9,7 @@ from gnu_radio_environment.snapshots import load_snapshot
 
 from gnu_radio_artifacts.attempts import execution_lease
 
-from .current import advance_active_ir, read_active_ir, require_task_epoch, task_state_lock, write_pointer
+from .current import advance_active_ir, read_active_ir, require_task_epoch, revision_basis, task_state_lock, write_pointer
 from .paths import relative_path
 from .recorder import FlowgraphIrRecorder
 from .validator import FlowgraphReferenceValidator, ParameterResolutionError
@@ -78,26 +78,29 @@ def _record(args: argparse.Namespace) -> int:
         lineage = document.get("lineage")
         current_flowgraph = _read_object(output) if output.exists() else None
         previous_active = read_active_ir(args.state_dir)
-        snapshot_rebase = False
-        if current_flowgraph is not None:
-            snapshot_rebase = (
-                current_flowgraph["provenance"]["environment_snapshot_id"]
-                != environment["snapshot_id"]
-                or current_flowgraph["provenance"]["block_snapshot_id"]
-                != index["snapshot_id"]
-            )
-        if (
-            current_flowgraph is not None
-            and lineage is None
-            and FlowgraphIrRecorder.content_id(document, "flowgraph-ir")
-            != current_flowgraph.get("artifact", {}).get("ir_id")
-            and not snapshot_rebase
-        ):
-            raise ValueError(
-                "replacing the current flowgraph requires lineage to its parent and review"
-            )
+        def semantic_id(value):
+            return FlowgraphIrRecorder.content_id({k: v for k, v in value.items() if k != "lineage"}, "flowgraph-ir")
+        unchanged = current_flowgraph is not None and (
+            FlowgraphIrRecorder.content_id(document, "flowgraph-ir") == current_flowgraph["artifact"]["ir_id"]
+            or (lineage is None and semantic_id(document) == semantic_id(current_flowgraph))
+        )
+        if unchanged:
+            FlowgraphReferenceValidator().validate(document, index, environment)
+            lineage = None
+        basis = revision_basis(args.state_dir)
+        if lineage is not None and (current_flowgraph is None or
+                lineage.get("parent_flowgraph_ir_id") != basis["parent_flowgraph_ir_id"] or
+                ("source_review_id" in lineage and lineage["source_review_id"] != basis["source_review_id"])):
+            error = ValueError("revision basis is no longer current; reload before submitting")
+            error.details = {"code": "REVISION_BASIS_CHANGED", "revision_basis": basis,
+                             "read_with": {"task_id": args.state_dir.name, "scope": "task"}}
+            raise error
+        snapshot_rebase = current_flowgraph is not None and current_flowgraph["provenance"] != document.get("provenance")
+        if (not unchanged and not snapshot_rebase and current_flowgraph is not None and lineage is None and
+                FlowgraphIrRecorder.content_id(document, "flowgraph-ir") != current_flowgraph["artifact"]["ir_id"]):
+            lineage = document["lineage"] = {"parent_flowgraph_ir_id": basis["parent_flowgraph_ir_id"]}
         parent_flowgraph = current_flowgraph if lineage is not None else None
-        source_review = _read_object(review_path) if lineage is not None else None
+        source_review = _read_object(review_path) if lineage and "source_review_id" in lineage else None
         source_failure = None
         if lineage is not None and lineage.get("source_failure") is not None:
             declared = lineage["source_failure"]
@@ -130,6 +133,13 @@ def _record(args: argparse.Namespace) -> int:
                     raise ValueError("successful original compilation cannot trigger Planner revision")
                 verified_id = report["report_id"]
                 verified_ir_id = report["flowgraph_ir_id"]
+            elif kind == "execution_failure":
+                workflow = DspExperimentWorkflow(args.state_dir, task_id, args.index, args.environment)
+                analysis = workflow.analysis_get()["document"]
+                if analysis["route"] != "revise_planner" or not analysis.get("failure_id"):
+                    raise ValueError("execution failure needs a verified Planner revision analysis")
+                verified_id = analysis["failure_id"]
+                verified_ir_id = analysis["flowgraph_ir_id"]
             else:
                 raise ValueError(f"unsupported failure evidence: {kind}")
             if verified_id != artifact_id:
@@ -138,7 +148,7 @@ def _record(args: argparse.Namespace) -> int:
                               "flowgraph_ir_id": verified_ir_id}
             if kind in {"experiment_review"}:
                 source_failure["finding_codes"] = finding_codes
-        artifact = FlowgraphIrRecorder().record(
+        artifact = current_flowgraph if unchanged else FlowgraphIrRecorder().record(
             document,
             index,
             environment,
@@ -193,7 +203,7 @@ def _record(args: argparse.Namespace) -> int:
         sys.stdout.write("\n")
         return 0
     except (OSError, ValueError, json.JSONDecodeError) as error:
-        json.dump({"error": type(error).__name__, "message": str(error)}, sys.stderr, ensure_ascii=False)
+        json.dump({"error": type(error).__name__, "message": str(error), **getattr(error, "details", {})}, sys.stderr, ensure_ascii=False)
         sys.stderr.write("\n")
         return 2
 

@@ -165,7 +165,10 @@ class GrcIntegrationTests(unittest.TestCase):
                 version_parts=(gr.major_version(), gr.api_version(), gr.minor_version()),
             )
             parsed = platform.parse_flow_graph(str(grc_file))
-            self.assertEqual(4, len(parsed["blocks"]))
+            self.assertEqual(5, len(parsed["blocks"]))
+            slot, = [block for block in parsed["blocks"] if block["id"] == "parameter"]
+            self.assertEqual(GrcEmitter.output_parameters(ir)["wav_output"], slot["name"])
+            self.assertEqual("str", slot["parameters"]["type"])
             self.assertEqual(2, len(parsed["connections"]))
             self.assertEqual("no_gui", parsed["options"]["parameters"]["generate_options"])
             self.assertEqual(state.name.replace("-", "_"), parsed["options"]["parameters"]["id"])

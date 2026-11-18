@@ -49,7 +49,7 @@ export const design_list = jsonTool("gnu-radio-workflow_design_list", {
 });
 export const design_create = jsonTool("gnu-radio-workflow_design_create", {
   description:
-    "Create an independent design only for a user-requested new design. Summarize context into a concise summary and complete structured requirements with trusted source references; unrelated questions stay in conversation. Returns the new artifact task ID. No requirements are inherited.",
+    "Create an independent design only for a user-requested new design. Summarize context into a concise summary and complete structured requirements. Copy exact source objects from question results or context_read's available_requirement_sources; clarification refs include the zero-based question index. Unrelated questions stay in conversation. Returns the new artifact task ID. No requirements are inherited.",
   execute: (args, context) => control("design-create", args, context),
 });
 export const design_select = jsonTool("gnu-radio-workflow_design_select", {
@@ -61,16 +61,8 @@ export const design_requirements = jsonTool(
   "gnu-radio-workflow_design_requirements",
   {
     description:
-      "Publish the Planner's summarized current handoff: summary plus the ENTIRE effective requirement set with trusted source references. Use current expected_epoch. Retain still-effective items, remove retired values and unrelated questions. Only the latest snapshot is stored; changing it invalidates approvals.",
+      "Publish the Planner's summarized current handoff: summary plus the ENTIRE effective requirement set. Copy source objects from question results or context_read's available_requirement_sources; clarification refs include the zero-based question index. Use current expected_epoch. Retain still-effective items, remove retired values and unrelated questions. Only the latest snapshot is stored; changing it invalidates approvals.",
     execute: (args, context) => control("design-requirements", args, context),
-  },
-);
-export const update_requirements = jsonTool(
-  "gnu-radio-workflow_update_requirements",
-  {
-    description:
-      "Explicitly revise requirements using trusted user message IDs or question answer refs (message_id:call_id). No authored requirement prose is accepted. Superseded sources remain in history. Use expected current TaskSpec ID.",
-    execute: (args, context) => control("update-requirements", args, context),
   },
 );
 export const resume = jsonTool("gnu-radio-workflow_resume", {

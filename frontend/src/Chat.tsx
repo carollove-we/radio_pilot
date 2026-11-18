@@ -23,7 +23,7 @@ export function Chat({
   id: string;
   state: Pick<
     State,
-    "agent_running" | "agent_status" | "runtime_running" | "snapshot_stale"
+    "agent_running" | "agent_status" | "runtime_running" | "flowgraph_running" | "snapshot_stale"
   >;
   onError: (error: Error) => void;
   title?: string;
@@ -33,6 +33,7 @@ export function Chat({
     agent_running: agentRunning = false,
     agent_status: agentStatus = agentRunning ? "running" : "idle",
     runtime_running: runtimeRunning = false,
+    flowgraph_running: flowgraphRunning = false,
     snapshot_stale: snapshotStale = false,
   } = state;
   const [text, setText] = useState("");
@@ -113,7 +114,7 @@ export function Chat({
   });
   const stopping = agentStatus === "stopping" || stop.isPending;
   const sendBlocked =
-    agentRunning || runtimeRunning || snapshotStale || stopping || send.isPending;
+    agentRunning || (runtimeRunning && !flowgraphRunning) || snapshotStale || stopping || send.isPending;
   return (
     <div className="chat">
       <div className="chat-heading">
@@ -143,7 +144,9 @@ export function Chat({
       )}
       {runtimeRunning && (
         <p className="notice" role="status">
-          流图运行中，停止或运行结束后可发送消息。
+          {flowgraphRunning
+            ? "流图运行中；Agent 空闲时可发送消息查询或请求停止。"
+            : "实验运行中，停止或运行结束后可发送消息。"}
         </p>
       )}
       {agents.error && (

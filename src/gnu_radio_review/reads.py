@@ -44,7 +44,13 @@ def load_item(state: Path, identity: str):
 
     if not re.fullmatch(r"evidence-[a-f0-9]{64}", identity):
         raise ValueError("invalid evidence artifact ID")
-    value = read_json(state / "review-evidence" / "objects" / f"{identity}.json")
+    path = state / "review-evidence" / "objects" / f"{identity}.json"
+    if not path.exists():
+        from .evidence import EvidenceError
+        raise EvidenceError("evidence object is unavailable; reload its current context",
+                            code="EVIDENCE_UNAVAILABLE", artifact_id=identity,
+                            retry_with={"task_id": state.name, "scope": "task"})
+    value = read_json(path)
     if "evidence-" + digest(value) != identity:
         raise ValueError("immutable evidence content changed")
     return value

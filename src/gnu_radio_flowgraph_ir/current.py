@@ -142,6 +142,28 @@ def read_active_ir(state_dir: Path) -> dict[str, Any] | None:
     return active
 
 
+def revision_basis(state_dir: Path) -> dict[str, Any]:
+    """Current edit provenance; reviewing a graph is not a prerequisite to edit it."""
+    path = state_dir / "flowgraph-ir.json"
+    if not path.exists():
+        return {"mode": "initial", "parent_flowgraph_ir_id": None, "source_review_id": None}
+    graph = _read_object(path)
+    from .recorder import FlowgraphIrRecorder
+    identity = graph["artifact"]["ir_id"]
+    if FlowgraphIrRecorder.content_id(graph, "flowgraph-ir") != identity:
+        raise ValueError("revision parent content differs from its ID")
+    basis = {"mode": "edit", "parent_flowgraph_ir_id": identity, "source_review_id": None}
+    review_path = state_dir / "dsp-review.json"
+    if review_path.exists():
+        review = _read_object(review_path)
+        review_id = review.get("artifact", {}).get("review_id")
+        if (review.get("flowgraph_ir_id") == identity
+                and review_id == FlowgraphIrRecorder.content_id(review, "dsp-review")
+                and review.get("task_binding") == task_binding(state_dir)):
+            basis["source_review_id"] = review_id
+    return basis
+
+
 def require_current_ir(state_dir: Path, ir_id: str) -> dict[str, Any] | None:
     """Reject a clearance/experiment whose IR is no longer task-current."""
     active = read_active_ir(state_dir)

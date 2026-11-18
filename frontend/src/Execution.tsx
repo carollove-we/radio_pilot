@@ -5,6 +5,7 @@ import type { State } from "./types";
 import { Badge } from "./Status";
 import { HardwareExecution } from "./HardwareExecution";
 import { RunDuration } from "./RunDuration";
+import { RunCompletion, type CompletionPolicy } from "./RunCompletion";
 
 type ExecutionReport = {
   run_id: string;
@@ -33,15 +34,18 @@ export function Execution({ id, state }: { id: string; state: State }) {
 
 function OfflineExecution({ id, state }: { id: string; state: State }) {
   const path = taskPath(id) + "/execution";
+  const [completion, setCompletion] = useState<CompletionPolicy>("auto");
   const [duration, setDuration] = useState<number | null | undefined>(null);
   const current = useQuery({
     queryKey: ["task", id, "execution"],
     queryFn: () =>
-      api<{ running: boolean; report: ExecutionReport | null }>(path),
+      api<{ running: boolean; active_run_id?: string; active_run?: {status: string}; report: ExecutionReport | null }>(path),
+    refetchInterval: 2000,
   });
   const start = useMutation({
     mutationFn: () =>
       api(path, "POST", {
+        completion_policy: completion,
         base_ir_id: state.active_ir?.flowgraph_ir_id,
         ...(state.active_ir?.epoch === undefined
           ? {}
@@ -55,7 +59,7 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
     },
   });
   const stop = useMutation({
-    mutationFn: () => api(path + "/stop", "POST"),
+    mutationFn: () => api(path + "/stop", "POST", { run_id: current.data?.active_run_id }),
     onSuccess: () => {
       void current.refetch();
     },
@@ -73,9 +77,11 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
       <p>
         Runs the delivered Python with its original input files and outputs on
         this computer. It stops at EOF, window close, Stop or the selected time
-        limit. All reviews, passing DSP predictions and the release report are
+        limit. Finite graphs close their Qt window at EOF in Auto mode; keep
+        the window open with the completion setting. All reviews, passing DSP predictions and the release report are
         required.
       </p>
+      <RunCompletion value={completion} disabled={!!busy} onChange={setCompletion} />
       <RunDuration disabled={busy} invalid={duration === undefined} onChange={setDuration} />
       <div className="execution-actions">
         <button
@@ -91,8 +97,12 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
         >
           Stop execution
         </button>
-        <Badge status={running ? "running" : (report?.outcome ?? "pending")} />
+        <Badge status={running ? (current.data?.active_run?.status ?? "running") : (report?.outcome ?? "pending")} />
       </div>
+      {current.data?.active_run_id && <p>Active run: <code>{current.data.active_run_id}</code></p>}
+      {report && current.data?.active_run_id && report.run_id !== current.data.active_run_id && (
+        <p className="notice">The report below is from a previous run; the active run has not finished.</p>
+      )}
       {!ready && (
         <p>Complete the reviewed experiment and delivery before execution.</p>
       )}
@@ -103,6 +113,7 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
       )}
       {report && (
         <>
+          <p>Report run: <code>{report.run_id}</code></p>
           <p>
             Exit {report.runtime.exit_code} ·{" "}
             {report.runtime.elapsed_seconds.toFixed(2)} s ·{" "}

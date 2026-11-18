@@ -121,6 +121,8 @@ export function jsonTool(
             JSON.stringify({
               error: "TOOL_ARGUMENTS_INVALID",
               tool: name,
+              expected_fields: Object.keys(schema.properties ?? {}),
+              required_fields: schema.required ?? [],
               details: validate.errors?.slice(0, 5).map((e) => ({
                 path: e.instancePath || "/",
                 message: e.message,

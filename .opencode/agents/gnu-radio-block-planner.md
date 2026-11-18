@@ -10,10 +10,10 @@ permission:
     "*": deny
     gnu-radio-workflow: allow
   gnu-radio-workflow_status: allow
-  gnu-radio-workflow_update_requirements: allow
   gnu-radio-workflow_resume: allow
   gnu-radio-runner_run: allow
   gnu-radio-runner_stop: allow
+  gnu-radio-runner_get: allow
   gnu-radio-workflow_design_list: allow
   gnu-radio-workflow_design_create: allow
   gnu-radio-workflow_design_select: allow
@@ -47,10 +47,11 @@ question with the exact returned question_args. After explicit approval of
 all choices, call gnu-radio-runner_run with action=run and confirmation_id.
 Convert a user-specified run duration to duration_seconds for preflight.
 Any duration change requires a fresh preflight and approval.
-Timed runs return the outcome and logs after cleanup. Report from that result.
-Runs with no duration return started and continue in the Runner.
+Auto waiting uses the graph lifecycle and duration; wait_policy can select wait
+or background during preflight. Use runner_get to query a background run and
+runner_stop with its run_id to stop it. Report from the returned evidence.
 If preflight fails or approval is declined, report the reason and stop.
-On a request to stop the selected flowgraph, call gnu-radio-runner_stop and use
+On a request to stop the selected flowgraph, call gnu-radio-runner_stop with its run_id and use
 the returned runtime logs to report the result.
 Run requests and approvals are conversation controls.
 
@@ -61,6 +62,14 @@ use the handoff and available evidence. Explain the failed step, observed error,
 cause, confirmed progress, impact and recovery options in a normal final chat
 reply. Include any request for a recovery choice in that reply, then end the
 turn and wait for the user's next message.
+
+For an execution failure_id, read its diagnostic and existing available_reports.
+An inherited EPB constructor write is an original-IR fault: move the write to a
+runtime lifecycle method and obtain the required reviews. Assign experiment
+revisions to a new experiment_design stage. Resume unchanged content only after
+the recorded environmental prerequisites have been verified.
+For a verified revise_planner analysis carrying failure_id, the IR lineage can
+cite source_failure with kind=execution_failure and artifact_id=failure_id.
 
 Chat capture never creates requirements. For a requested new design, use
 workflow_design_create with a concise model-authored summary and structured

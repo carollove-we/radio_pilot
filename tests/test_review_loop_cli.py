@@ -8,9 +8,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
-from gnu_radio_flowgraph_ir.current import write_pointer
+from gnu_radio_flowgraph_ir.cli import main as emit_main
+from gnu_radio_flowgraph_ir.current import advance_active_ir, write_pointer
 from gnu_radio_review import ReviewContextBuilder
 from gnu_radio_review.cli import main as review_main
+from gnu_radio_review.designs import DesignStore
 from gnu_radio_review.resolver import ReviewerClearanceResolver
 from gnu_radio_review.task_spec import TaskSpecStore
 
@@ -238,7 +240,22 @@ class ReviewLoopCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             session_id = "review-changed-request"
-            state_dir, spec, active = self._trusted_state(root, session_id, flowgraph)
+            store = TaskSpecStore()
+            conversation = root / "runs" / store.task_id_for_session(session_id)
+            store.record(conversation, session_id, [
+                {"message_id": "msg-original", "text": "User's original DSP request"},
+            ], capture_only=True)
+            designs = DesignStore(conversation)
+            design = designs.create("DSP", [{
+                "id": "goal", "text": "Build the requested DSP flowgraph.",
+                "sources": [{"source_kind": "user_message", "source_ref": "msg-original"}],
+            }], summary="Original DSP design.")
+            state_dir = designs.state(design["design_id"])
+            spec = design["task_spec"]
+            write_pointer(state_dir / "flowgraph-ir.json", flowgraph)
+            active = advance_active_ir(
+                state_dir, flowgraph["artifact"]["ir_id"], changed=True, previous=None,
+            )
             flowgraphs = state_dir / "flowgraphs"
             flowgraphs.mkdir()
             (flowgraphs / f"{flowgraph['artifact']['ir_id']}.json").write_text(
@@ -266,11 +283,21 @@ class ReviewLoopCliTests(unittest.TestCase):
                 (state_dir / "reviewer-clearance.json").read_text(encoding="utf-8")
             )
 
-            next_spec = TaskSpecStore().record(state_dir, session_id, [
+            store.record(conversation, session_id, [
                 {"message_id": "msg-original", "text": "User's original DSP request"},
                 {"message_id": "msg-followup", "text": "Also require a different output format"},
-            ])
-            next_spec = TaskSpecStore().update(state_dir, spec["task_spec_id"], ["msg-followup"])
+            ], capture_only=True)
+            next_spec = designs.requirements(state_dir.name, spec["task_spec_id"], [
+                *spec["requirements"],
+                {"id": "output_format", "text": "Use the requested different output format.",
+                 "sources": [{"source_kind": "user_message", "source_ref": "msg-followup"}]},
+            ], summary="DSP design with the corrected output format.", expected_epoch=active["epoch"])
+            self.assertFalse((state_dir / "flowgraph-ir.json").exists())
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(0, emit_main([
+                    *common, "--document", json.dumps(flowgraph_document()),
+                    "--expected-epoch", str(active["epoch"] + 1),
+                ]))
             stdout = io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
                 status_code = review_main(["status", *common])

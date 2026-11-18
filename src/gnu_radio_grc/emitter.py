@@ -9,9 +9,11 @@ import os
 import re
 import tempfile
 from functools import lru_cache
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+from gnu_radio_flowgraph_ir.assets import bound_asset_ids
 from gnu_radio_flowgraph_ir.embedded import (
     EPB_ID,
     PORT_FIELDS,
@@ -21,6 +23,8 @@ from gnu_radio_flowgraph_ir.embedded import (
 )
 from gnu_radio_flowgraph_ir.paths import absolute_path, project_python, project_root, relative_path
 from gnu_radio_validation import file_digest
+
+from .inspection import EmbeddedInspectionError
 
 
 def _python_value(value: Any, value_type: str | None = None) -> str:
@@ -47,8 +51,8 @@ def _embedded_source(node, expressions):
     if not expressions:
         return node["embedded_python"]["source"]
     tree, args = embedded_constructor(node)
-    # GRC probes with a no-argument constructor and uses the same defaults
-    # for the generated node. Both therefore use the frozen IR values.
+    # GRC probes with a no-argument constructor. Use the frozen IR values
+    # as defaults, including for output paths later overridden by the Runner.
     args.defaults = [ast.parse(expressions[arg.arg], mode="eval").body for arg in args.args[1:]]
     return ast.unparse(tree) + "\n"
 
@@ -112,8 +116,51 @@ class GrcEmitter:
 
     TASK_ID = re.compile(r"task-[0-9a-f]{16}\Z")
 
-    def __init__(self, *, capture_outputs: bool = False):
+    def __init__(self, *, capture_outputs: bool = False, runtime_outputs: bool = False):
         self.capture_outputs = capture_outputs
+        self.runtime_outputs = runtime_outputs
+
+    @staticmethod
+    def output_parameters(ir: dict[str, Any]) -> dict[str, str]:
+        bound = bound_asset_ids(ir)
+        used = {entry["id"] for entry in ir["nodes"] + ir["variables"]}
+        result = {}
+        for asset in sorted(ir["assets"], key=lambda asset: asset["id"]):
+            asset_id = asset["id"]
+            if asset["direction"] != "output" or asset_id not in bound:
+                continue
+            name = "gra_output_" + hashlib.sha256(asset_id.encode()).hexdigest()[:16]
+            while name in used:
+                name += "_"
+            used.add(name)
+            result[asset_id] = name
+        return result
+
+    @classmethod
+    def recorded_output_parameters(cls, ir, grc):
+        names = {block["name"] for block in grc["blocks"] if block["id"] == "parameter"}
+        if not names:
+            return {}
+        parameters = cls.output_parameters(ir)
+        # The compiler compares the whole GRC with the selected projection.
+        return parameters if names.intersection(parameters.values()) else {}
+
+    @classmethod
+    def for_delivery(cls, ir, output):
+        from yaml import YAMLError
+
+        from .templates import semantic_grc
+
+        path = absolute_path(output)
+        if path.is_symlink():
+            raise ValueError(f"refusing to overwrite a symlinked GRC file: {path}")
+        if not path.exists():
+            return cls(runtime_outputs=True)
+        try:
+            outputs = cls.recorded_output_parameters(ir, semantic_grc(path))
+        except (ValueError, TypeError, KeyError, YAMLError) as error:
+            raise ValueError(f"refusing to overwrite a different GRC file: {path}") from error
+        return cls(runtime_outputs=bool(outputs))
 
     @classmethod
     def _graph_id(cls, task_id: str) -> str:
@@ -210,6 +257,20 @@ class GrcEmitter:
 
         assets = {asset["id"]: asset for asset in flowgraph_ir["assets"]}
         variables = {variable["id"]: variable for variable in flowgraph_ir["variables"]}
+        outputs = self.output_parameters(flowgraph_ir) if self.runtime_outputs else {}
+        for asset_id, name in outputs.items():
+            block = graph.new_block("parameter")
+            if block is None:
+                raise ValueError("installed GRC has no parameter block")
+            block.params["id"].set_value(name)
+            block.params["type"].set_value("str")
+            block.params["value"].set_value(_python_value(str(absolute_path(assets[asset_id]["path"]))))
+
+        def expression(binding, dtype=None):
+            if binding["kind"] == "asset_ref" and binding["asset_id"] in outputs:
+                return outputs[binding["asset_id"]]
+            return self._binding(binding, assets, variables, dtype, self.capture_outputs)
+
         for variable in flowgraph_ir["variables"]:
             block = graph.new_block("variable")
             if block is None:
@@ -227,16 +288,17 @@ class GrcEmitter:
             block.params["id"].set_value(node["id"])
             nodes[node["id"]] = block
             if node["block_id"] == EPB_ID:
-                parameters = resolve_embedded_parameters(node, variables)
+                parameters = resolve_embedded_parameters(node, variables, assets)
                 reserved = sorted(parameters.keys() & block.params.keys())
                 if reserved:
                     raise ValueError(f"EPB {node['id']} uses reserved GRC parameters: {reserved}")
-                expressions = {
-                    name: _python_value(binding["value"], binding["value_type"])
+                defaults = {
+                    name: self._binding(binding, assets, variables, capture_outputs=self.capture_outputs)
                     for name, binding in parameters.items()
                 }
-                block.params["_source_code"].set_value(_embedded_source(node, expressions))
-                embedded.append((block, embedded_ports(node, parameters), expressions))
+                expressions = {name: expression(binding) for name, binding in parameters.items()}
+                block.params["_source_code"].set_value(_embedded_source(node, defaults))
+                embedded.append((block, embedded_ports(node, parameters, assets), defaults, expressions))
                 continue
             for parameter_id, binding in node["parameters"].items():
                 if parameter_id not in block.params:
@@ -244,33 +306,40 @@ class GrcEmitter:
                         f"installed GRC block {node['block_id']} has no parameter: {parameter_id}"
                     )
                 block.params[parameter_id].set_value(
-                    self._binding(
-                        binding, assets, variables, block.params[parameter_id].dtype,
-                        self.capture_outputs,
-                    )
+                    expression(binding, block.params[parameter_id].dtype)
                 )
 
         # Dynamic port multiplicity and dtype are evaluated from the actual block parameters.
         graph.rewrite()
-        for block, definition, expressions in embedded:
+        for block, definition, defaults, expressions in embedded:
             if block._epy_reload_error:
-                raise ValueError(f"EPB {block.name} cannot be inspected: {block._epy_reload_error}")
+                raise EmbeddedInspectionError(
+                    f"EPB {block.name} cannot be inspected: {block._epy_reload_error}",
+                    {"failure_code": "EPB_INSPECTION_FAILED",
+                     "operation": "epb_inspect", "node_id": block.name},
+                )
             if expressions:
                 # An unsuccessful probe is rejected above, so this is the fresh signature.
                 _, entry, arguments, *_ = ast.literal_eval(block.states["_io_cache"])
                 observed = {name: ast.literal_eval(value) for name, value in arguments}
-                expected = {name: ast.literal_eval(value) for name, value in expressions.items()}
+                expected = {name: ast.literal_eval(value) for name, value in defaults.items()}
                 if entry != "blk" or observed != expected:
-                    raise ValueError(f"EPB {block.name} GRC constructor does not match its IR parameters")
+                    raise EmbeddedInspectionError(
+                        f"EPB {block.name} GRC constructor does not match its IR parameters",
+                        {"failure_code": "EPB_PARAMETER_MISMATCH", "failure_owner": "planner",
+                         "operation": "epb_inspect", "node_id": block.name},
+                    )
                 for name, expression in expressions.items():
                     block.params[name].set_value(expression)
             for direction, entries in (("inputs", block.active_sinks), ("outputs", block.active_sources)):
                 actual = sorted((p.key, p.domain, p.dtype, p.vlen) for p in entries)
                 declared = sorted(tuple(p[k] for k in PORT_FIELDS) for p in definition[direction])
                 if actual != declared:
-                    raise ValueError(
+                    raise EmbeddedInspectionError(
                         f"EPB {block.name} {direction} do not match the IR. "
-                        f"Declared {declared}, GRC constructed {actual}"
+                        f"Declared {declared}, GRC constructed {actual}",
+                        {"failure_code": "EPB_PORT_MISMATCH", "failure_owner": "planner",
+                         "operation": "epb_inspect", "node_id": block.name},
                     )
         return platform, graph, nodes
 
@@ -358,6 +427,7 @@ class GrcEmitter:
 
         staged.with_suffix(".json").write_text(json.dumps({
             "ir": flowgraph_ir, "capture_outputs": self.capture_outputs,
+            "runtime_outputs": self.runtime_outputs,
         }), encoding="utf-8")
         backend = Path(__file__).resolve().parents[1]
         python = project_python()
@@ -370,10 +440,13 @@ class GrcEmitter:
         if result["exit_code"] != 0 or not staged.is_file() or staged.is_symlink():
             detail = result["stderr"].strip()
             message = detail[-3000:] if detail else "worker timed out or produced no GRC"
-            raise ValueError(f"embedded Python GRC generation failed ({python}): {message}")
+            failure = staged.with_suffix(".failure.json")
+            details = json.loads(failure.read_text()) if failure.is_file() else {}
+            details["diagnostic_excerpt"] = message
+            raise EmbeddedInspectionError(f"embedded Python GRC generation failed ({python}): {message}", details)
 
     def emit(
-        self, flowgraph_ir: dict[str, Any], task_id: str, output: Path
+        self, flowgraph_ir: dict[str, Any], task_id: str, output: Path, *, workspace: Path | None = None
     ) -> dict[str, Any]:
         output = absolute_path(output)
         if output.name != f"{task_id}.grc":
@@ -383,9 +456,8 @@ class GrcEmitter:
         output.parent.mkdir(parents=True, exist_ok=True)
 
         # Save to a sibling temporary directory: an invalid export never replaces a result.
-        with tempfile.TemporaryDirectory(
-            prefix=".grc-", dir=output.parent
-        ) as directory:
+        with (nullcontext(workspace) if workspace is not None else
+              tempfile.TemporaryDirectory(prefix=".grc-", dir=output.parent)) as directory:
             staged = Path(directory) / output.name
             if any(node["block_id"] == EPB_ID for node in flowgraph_ir["nodes"]):
                 self._render_embedded(flowgraph_ir, staged)

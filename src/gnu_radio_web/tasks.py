@@ -140,7 +140,7 @@ class Tasks:
         async with self.locks.setdefault(project.get("conversation_id", task_id), asyncio.Lock()):
             if (
                 await self.bridge.busy(task_id, project["session_id"])
-                or task_id in self.runtime_running
+                or (task_id in self.runtime_running and task_id not in self.final_running)
             ):
                 raise WebError(
                     "TASK_BUSY", "Wait for this task's current execution to finish", 409
@@ -239,6 +239,7 @@ class Tasks:
                 agent_status=agent,
                 agent_running=agent in {"running", "stopping"},
                 runtime_running=task_id in self.runtime_running,
+                flowgraph_running=task_id in self.final_running,
             )
             return result
 
@@ -419,6 +420,7 @@ class Tasks:
             "agent_running": agent_status in {"running", "stopping"},
             "agent_status": agent_status,
             "runtime_running": task_id in self.runtime_running,
+            "flowgraph_running": task_id in self.final_running,
             "active_ir": active,
             "ir": ir,
             "artifact_diagnostics": self.activity_evidence.diagnostics.get(task_id, []),
@@ -456,6 +458,7 @@ class Tasks:
                         "agent_running",
                         "agent_status",
                         "runtime_running",
+                        "flowgraph_running",
                         "hardware",
                         "integrity_error",
                     )

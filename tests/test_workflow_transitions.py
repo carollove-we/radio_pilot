@@ -121,7 +121,9 @@ class WorkflowTransitionsTests(unittest.TestCase):
             first = self.workflow.compile()
             path = attempt_directory(self.base / "compilation", first) / "report.json"
             before = path.read_bytes()
-            self.assertEqual(first, self.workflow.compile())
+            self.assertEqual(first, self.workflow.compile_get())
+            with self.assertRaisesRegex(ValueError, "recorded failure"):
+                self.workflow.compile()
             self.assertEqual(1, command.call_count)
         blocked = self.analysis(compiled=first["report_id"])
         from gnu_radio_review.workflow_control import resume
@@ -154,10 +156,12 @@ class WorkflowTransitionsTests(unittest.TestCase):
             self.workflow.compile()
         with patch.object(ExperimentRunner, "command", return_value=FAILED) as command:
             first = self.workflow.run()
-            self.assertEqual(first, self.workflow.run())
+            self.assertEqual(first, self.workflow.run_get())
             self.assertEqual(1, command.call_count)
         old = attempt_directory(self.base / "simulation", first) / "report.json"
         before = old.read_bytes()
+        self.recover(stage="dsp_runtime", compiled=self.workflow.compile_get()["report_id"],
+                     simulation=first["report_id"])
         with patch.object(
             ExperimentRunner, "command", side_effect=fixtures._runtime_command
         ) as command:
@@ -184,6 +188,7 @@ class WorkflowTransitionsTests(unittest.TestCase):
             failed = self.workflow.execute()
             self.assertEqual("dsp_compile", failed["stage"])
             runtime.assert_not_called()
+        self.recover(compiled=self.workflow.compile_get()["report_id"])
         # DSP succeeds, but the original graph's compiler fails transiently.
         with (
             patch.object(
@@ -209,6 +214,8 @@ class WorkflowTransitionsTests(unittest.TestCase):
         )
         first = compiler.get()
         before = Path(first["stage"]["log"]).read_bytes()
+        self.recover(stage="original_compile", compiled=self.workflow.compile_get()["report_id"],
+                     simulation=self.workflow.run_get()["report_id"], original=first["report_id"])
         with (
             patch.object(
                 GrcCompiler, "command", side_effect=fixtures._compiled_command
@@ -224,6 +231,13 @@ class WorkflowTransitionsTests(unittest.TestCase):
         self.assertEqual(
             "experiment_execution", stage_context(self.workflow.state_dir)["phase"]
         )
+
+    def recover(self, **reports):
+        from gnu_radio_review.workflow_control import resume
+        recorded = self.analysis(**reports)
+        return resume(self.workflow.state_dir, recorded["analysis_id"],
+                      expected_epoch=task_binding(self.workflow.state_dir)["epoch"],
+                      index=self.workflow.block_index, environment=self.workflow.environment)
 
     def tasks(self):
         settings = SimpleNamespace(

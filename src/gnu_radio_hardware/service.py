@@ -15,11 +15,14 @@ from gnu_radio_artifacts import read_object as _json
 from gnu_radio_validation import file_digest as _sha256
 from gnu_radio_artifacts import content_id as _id, utc_now as _now
 from gnu_radio_execution.executor import (
-    COMPLETED_OUTCOMES,
     FinalFlowgraphExecutor,
+    can_publish_outputs,
     execution_outcome,
     host_process,
+    with_output_outcome,
 )
+from gnu_radio_execution.outputs import RunOutputs
+from gnu_radio_execution.lifecycle import completion_policy
 from gnu_radio_flowgraph_ir.current import (
     CURRENT_POINTERS,
     task_state_lock,
@@ -59,6 +62,8 @@ def valid(report, prefix):
 
 
 class HardwareExecution:
+    RUN_ID_PREFIX = "hardware-run-"
+
     def __init__(
         self,
         state_dir,
@@ -141,6 +146,7 @@ class HardwareExecution:
             "implementation": implementation_id(),
             "python_executable": project_python(),
             "effective_uid": os.geteuid(),
+            "completion_policy": completion_policy(context, self.executor.completion_policy),
             "termination": (
                 "completion_or_user_stop" if self.executor.duration_seconds is None
                 else "completion_user_stop_or_duration"
@@ -348,8 +354,8 @@ class HardwareExecution:
         return preflight, approval, context
 
     @execution_exclusive
-    def run(self, preflight_id, approval_id):
-        run_id = "hardware-run-" + uuid.uuid4().hex[:16]
+    def run(self, preflight_id, approval_id, *, run_id=None):
+        run_id = run_id or self.RUN_ID_PREFIX + uuid.uuid4().hex[:16]
         directory = self.state / "hardware-runs" / run_id
         # Hold device locks throughout live recheck and execution. Task locks are
         # short during the run so status/stop remain responsive.
@@ -365,6 +371,7 @@ class HardwareExecution:
             None,
             [],
         )
+        capture = None
         try:
             with self.device_locks(context["devices"]):
                 with task_state_lock(self.state):
@@ -407,6 +414,7 @@ class HardwareExecution:
                         target.write_bytes(module_path(entry, name).read_bytes())
                         if _sha256(target) != digest:
                             raise ValueError(f"approved Python module changed: {name}")
+                capture = RunOutputs(directory, context)
                 write_pointer(
                     directory / "request.json",
                     {
@@ -419,11 +427,13 @@ class HardwareExecution:
                         "devices": context["devices"],
                         "inputs": context["inputs"],
                         "duration_seconds": self.executor.duration_seconds,
+                        "completion_policy": completion_policy(context, self.executor.completion_policy),
+                        "parameters": capture.arguments,
                     },
                 )
                 runtime = host_process(
                     [
-                        project_python(),
+                        context.get("python_executable") or project_python(),
                         "-m",
                         "gnu_radio_execution.worker",
                         "--request",
@@ -445,21 +455,16 @@ class HardwareExecution:
             error = str(exception)
             if self.stop_event.is_set():
                 outcome = "stopped"
-        outputs = []
-        for item in context["outputs"]:
-            path = absolute_path(item["path"])
-            observation = {**item, "exists": path.is_file()}
-            if path.is_file():
-                observation.update(bytes=path.stat().st_size, sha256=_sha256(path))
-            elif outcome in COMPLETED_OUTCOMES:
-                outcome = "output_missing"
-            outputs.append(observation)
+        process_outcome = outcome
         with task_state_lock(self.state):
             try:
                 if self.context()["binding"] != context["binding"]:
                     outcome = "stale_evidence"
             except (OSError, ValueError):
                 outcome = "stale_evidence"
+            evidence = capture.collect(publish=can_publish_outputs(outcome, runtime, lifecycle)) if capture else {
+                "outputs": [], "missing_outputs": [], "output_status": "not_run",
+            }
             diagnostics = []
             for name in ("stdout.log", "stderr.log"):
                 path = directory / name
@@ -478,7 +483,7 @@ class HardwareExecution:
             files = {
                 str(p.relative_to(directory)): _sha256(p)
                 for p in directory.rglob("*")
-                if p.is_file()
+                if p.is_file() and p.resolve() == p
             }
             report = seal(
                 {
@@ -491,11 +496,12 @@ class HardwareExecution:
                     "binding": context["binding"],
                     "duration_seconds": preflight.get("duration_seconds"),
                     "live_observations": observations,
-                    "outcome": outcome,
+                    "outcome": with_output_outcome(outcome, evidence),
+                    "process_outcome": process_outcome,
                     "error": error,
                     "runtime": runtime,
                     "lifecycle": lifecycle,
-                    "outputs": outputs,
+                    **evidence,
                     "driver_diagnostics": diagnostics[:100],
                     "files": files,
                     "recorded_at": _now(),
@@ -507,9 +513,15 @@ class HardwareExecution:
         return report
 
     @staticmethod
-    def read(state, kind):
+    def read(state, kind, run_id=None):
         state = Path(state).resolve()
-        report = valid(_json(state / f"hardware-{kind}.json"), f"hardware-{kind}")
+        if run_id is not None:
+            if kind != "runtime" or not re.fullmatch(r"hardware-run-[0-9a-f]{16}", run_id):
+                raise ValueError("invalid hardware run ID")
+            path = state / "hardware-runs" / run_id / "report.json"
+        else:
+            path = state / f"hardware-{kind}.json"
+        report = valid(_json(path), f"hardware-{kind}")
         if report.get("task_id") != state.name:
             raise ValueError("hardware report task identity differs")
         if kind == "approval":

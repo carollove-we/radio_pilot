@@ -16,8 +16,7 @@
     "nodes",
     "connections",
     "unresolved",
-    "assumptions",
-    "validation"
+    "assumptions"
   ],
   "properties": {
     "schema_version": {"const": "flowgraph-ir/v1"},
@@ -129,7 +128,8 @@
     "lineage": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["parent_flowgraph_ir_id", "source_review_id", "addressed_findings"],
+      "required": ["parent_flowgraph_ir_id"],
+      "dependentRequired": {"source_review_id": ["addressed_findings"], "addressed_findings": ["source_review_id"]},
       "properties": {
         "parent_flowgraph_ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
         "source_review_id": {"type": "string", "pattern": "^dsp-review-[0-9a-f]{16}$"},
@@ -144,8 +144,8 @@
           "additionalProperties": false,
           "required": ["kind", "artifact_id"],
           "properties": {
-            "kind": {"enum": ["experiment_review", "dsp_simulation", "original_compile"]},
-            "artifact_id": {"type": "string", "pattern": "^(dsp-experiment-review|dsp-simulation-report|compile-report)-[0-9a-f]{16}$"}
+            "kind": {"enum": ["experiment_review", "dsp_simulation", "original_compile", "execution_failure"]},
+            "artifact_id": {"type": "string", "pattern": "^((dsp-experiment-review|dsp-simulation-report|compile-report)-[0-9a-f]{16}|evidence-[0-9a-f]{64})$"}
           }
         }
       }
@@ -155,7 +155,7 @@
     "embedded_python": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Complete GNU Radio EPB source and its declared ports. Configurable class blk constructor arguments are bound by the node's typed literal or variable_ref parameters.",
+      "description": "Complete GNU Radio EPB source and its declared ports. Configurable class blk constructor arguments use typed literals, variable_ref values or file asset_ref bindings. File output happens during runtime lifecycle methods.",
       "required": ["source", "inputs", "outputs"],
       "properties": {
         "source": {"type": "string", "minLength": 1, "maxLength": 100000},

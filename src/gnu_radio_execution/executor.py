@@ -6,6 +6,7 @@ from gnu_radio_artifacts.process import launch, finish
 import codecs
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -18,16 +19,22 @@ from gnu_radio_artifacts import read_object as _json
 from gnu_radio_artifacts import utc_now as _now
 from gnu_radio_compile.compiler import GrcCompiler
 from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
+from gnu_radio_flowgraph_ir.assets import bound_asset_ids
 from gnu_radio_flowgraph_ir.current import (
     require_current_ir,
+    require_task_epoch,
     task_state_lock,
     write_pointer,
 )
 from gnu_radio_flowgraph_ir.paths import absolute_path, project_python, project_root, relative_path
+from gnu_radio_grc.emitter import GrcEmitter
+from gnu_radio_grc.templates import semantic_grc
 from gnu_radio_review.stages import release_ready
-from gnu_radio_dsp_experiment.observations import measure as _measure
 from gnu_radio_validation import file_digest as _sha256
 from gnu_radio_validation import validated
+
+from .outputs import RunOutputs
+from .lifecycle import completion_policy, graph_lifecycle
 
 
 COMPLETED_OUTCOMES = {"executed", "duration_reached"}
@@ -135,7 +142,25 @@ def execution_outcome(runtime, lifecycle):
     return "executed" if runtime["exit_code"] == 0 else "runtime_failed"
 
 
+def can_publish_outputs(outcome, runtime, lifecycle):
+    return outcome in COMPLETED_OUTCOMES or bool(
+        outcome == "stopped" and runtime and runtime["exit_code"] in (0, 130)
+        and lifecycle and lifecycle["started"] and lifecycle["stop_called"]
+        and lifecycle["wait_completed"] and "error" not in lifecycle
+    )
+
+
+def with_output_outcome(outcome, evidence):
+    if evidence["output_status"] == "publish_failed":
+        return "output_publish_failed"
+    if outcome in COMPLETED_OUTCOMES and evidence["missing_outputs"]:
+        return "output_missing"
+    return outcome
+
+
 class FinalFlowgraphExecutor:
+    RUN_ID_PREFIX = "execution-"
+
     def __init__(
         self,
         state_dir,
@@ -149,6 +174,8 @@ class FinalFlowgraphExecutor:
         expected_epoch=None,
         duration_seconds=None,
         output_callback=None,
+        expected_plan=None,
+        completion_policy="auto",
     ):
         if duration_seconds is not None and (
             type(duration_seconds) not in (float, int)
@@ -164,11 +191,15 @@ class FinalFlowgraphExecutor:
             expected_experiment_id=expected_experiment_id,
             expected_review_id=expected_review_id,
         )
+        if completion_policy not in {"auto", "eof", "window_close"}:
+            raise ValueError("Invalid completion policy")
+        self.completion_policy = completion_policy
         self.expected_epoch = expected_epoch
         self.duration_seconds = None if duration_seconds is None else float(duration_seconds)
         self.state = self.workflow.state_dir
         self.task_id = task_id
         self.callback = output_callback
+        self.expected_plan = expected_plan
         self.stop_event = threading.Event()
 
     def stop(self):
@@ -180,12 +211,24 @@ class FinalFlowgraphExecutor:
             raise ValueError(
                 "hardware requires Hardware Preflight and explicit execution approval"
             )
+        if self.expected_plan is not None and self.run_plan(context) != self.expected_plan:
+            raise ValueError("runtime files or delivery changed after preflight; request a new confirmation")
         return context
+
+    def run_plan(self, context):
+        return {
+            "lifecycle": graph_lifecycle(context.get("ir", {}), context.get("index")),
+            "completion_policy": completion_policy(context, self.completion_policy),
+            "python_executable": context.get("python_executable") or project_python(),
+            "compile_report_id": context.get("compiled", {}).get("report_id"),
+            "inputs": [{**item, "path": str(absolute_path(item["path"]))} for item in context.get("inputs", [])],
+            "outputs": [{**item, "path": str(absolute_path(item["path"]))} for item in context.get("outputs", [])],
+            "run_scoped_outputs": sorted(context.get("output_parameters", {})),
+        }
 
     @validated
     def prepare_delivery(self):
         """Verify shared delivery gates without granting permission to execute hardware."""
-        from gnu_radio_flowgraph_ir.current import require_task_epoch
         require_task_epoch(self.state, self.expected_epoch)
         experiment, review = self.workflow.approved()
         simulation = self.workflow.run_get()
@@ -236,23 +279,18 @@ class FinalFlowgraphExecutor:
             and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
         ):
             raise ValueError("QtGUI execution requires a host display session")
-        used = {
-            b["asset_id"]
-            for n in ir["nodes"]
-            for b in n["parameters"].values()
-            if b["kind"] == "asset_ref"
-        }
+        used = bound_asset_ids(ir)
         inputs, outputs = [], []
         for asset in ir["assets"]:
             if asset["id"] not in used:
                 continue
             path = absolute_path(asset["path"])
-            if path.is_symlink():
+            if path.resolve() != path:
                 raise ValueError("final execution assets may not be symlinks")
             item = {"asset_id": asset["id"], "path": relative_path(path)}
             if asset["direction"] == "input":
-                if not path.is_file():
-                    raise ValueError(f"final execution input is missing: {path}")
+                if not path.is_file() or not os.access(path, os.R_OK):
+                    raise ValueError(f"final execution input is missing or unreadable: {path}")
                 item.update(bytes=path.stat().st_size, sha256=_sha256(path))
                 if asset.get("sha256") and asset["sha256"] != item["sha256"]:
                     raise ValueError(
@@ -260,9 +298,12 @@ class FinalFlowgraphExecutor:
                     )
                 inputs.append(item)
             else:
-                if not path.parent.is_dir() or path.is_dir():
+                if (
+                    not path.parent.is_dir() or not os.access(path.parent, os.W_OK | os.X_OK)
+                    or (path.exists() and not stat.S_ISREG(path.stat().st_mode))
+                ):
                     raise ValueError(
-                        f"final output parent is missing or output is a directory: {path}"
+                        f"final output requires a writable parent and regular file destination: {path}"
                     )
                 outputs.append(item)
         if len({x["path"] for x in inputs + outputs}) != len(inputs + outputs):
@@ -271,19 +312,25 @@ class FinalFlowgraphExecutor:
             "delivery": delivery,
             "compiled": compiled,
             "ir": ir,
+            "index": index,
             "gui": gui,
             "inputs": inputs,
             "outputs": outputs,
             "hardware": hardware,
+            "python_executable": project_python(),
+            "output_parameters": GrcEmitter.recorded_output_parameters(
+                ir, semantic_grc(absolute_path(compiled["grc_path"]))
+            ),
         }
 
     @execution_exclusive
-    def run(self):
+    def run(self, *, run_id=None):
         with task_state_lock(self.state):
             context = self.prepare()
-        run_id = "execution-" + uuid.uuid4().hex[:16]
+        run_id = run_id or self.RUN_ID_PREFIX + uuid.uuid4().hex[:16]
         directory = self.state / "executions" / run_id
         directory.mkdir(parents=True, exist_ok=False)
+        capture = RunOutputs(directory, context)
         compiled = context["compiled"]
         source = absolute_path(compiled["python_path"])
         write_pointer(
@@ -298,11 +345,13 @@ class FinalFlowgraphExecutor:
                 "inputs": context["inputs"],
                 "devices": [],
                 "duration_seconds": self.duration_seconds,
+                "completion_policy": completion_policy(context, self.completion_policy),
+                "parameters": capture.arguments,
             },
         )
         runtime = host_process(
             [
-                project_python(),
+                context.get("python_executable") or project_python(),
                 "-m",
                 "gnu_radio_execution.worker",
                 "--request",
@@ -319,21 +368,7 @@ class FinalFlowgraphExecutor:
             if (directory / "lifecycle.json").is_file()
             else None
         )
-        outcome = execution_outcome(runtime, lifecycle)
-        outputs = []
-        for item in context["outputs"]:
-            path = absolute_path(item["path"])
-            observation = {**item, "exists": path.is_file()}
-            if path.is_file():
-                metrics, error = _measure(path)
-                observation.update(
-                    bytes=path.stat().st_size, sha256=_sha256(path), metrics=metrics
-                )
-                if error:
-                    observation["measurement_error"] = error
-            elif outcome in COMPLETED_OUTCOMES:
-                outcome = "output_missing"
-            outputs.append(observation)
+        outcome = process_outcome = execution_outcome(runtime, lifecycle)
         for item in context["inputs"]:
             path = absolute_path(item["path"])
             if not path.is_file() or _sha256(path) != item["sha256"]:
@@ -343,10 +378,12 @@ class FinalFlowgraphExecutor:
         with task_state_lock(self.state):
             try:
                 require_current_ir(self.state, compiled["flowgraph_ir_id"])
+                require_task_epoch(self.state, self.expected_epoch)
                 # Verify the user request and approvals also stayed current while running.
                 self.workflow.approved()
             except (ValueError, OSError):
                 outcome = "stale_evidence"
+            evidence = capture.collect(publish=can_publish_outputs(outcome, runtime, lifecycle))
             report = {
                 "schema_version": "final-execution/v1",
                 "run_id": run_id,
@@ -357,10 +394,11 @@ class FinalFlowgraphExecutor:
                 "python_sha256": compiled["python_sha256"],
                 "duration_seconds": self.duration_seconds,
                 "inputs": context["inputs"],
-                "outputs": outputs,
+                **evidence,
                 "runtime": runtime,
                 "lifecycle": lifecycle,
-                "outcome": outcome,
+                "process_outcome": process_outcome,
+                "outcome": with_output_outcome(outcome, evidence),
                 "recorded_at": _now(),
             }
             for key in ("stdout_log", "stderr_log"):
@@ -400,6 +438,15 @@ class FinalFlowgraphExecutor:
                 or _sha256(expected) != report["runtime"][key + "_sha256"]
             ):
                 raise ValueError("final execution log was modified")
+        for item in report["outputs"]:
+            if item.get("exists") and item.get("capture_path"):
+                path = absolute_path(item["capture_path"])
+                if (
+                    path.parent != directory / "outputs" or path.resolve() != path
+                    or not path.is_file() or path.stat().st_size != item["bytes"]
+                    or _sha256(path) != item["sha256"]
+                ):
+                    raise ValueError("final execution capture was modified")
         if report.get("screenshot") and (
             report["screenshot"] != str(directory / "screenshot.png")
             or _sha256(directory / "screenshot.png") != report["screenshot_sha256"]

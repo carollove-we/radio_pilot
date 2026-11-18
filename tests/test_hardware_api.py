@@ -79,7 +79,7 @@ class HardwareApiTests(unittest.TestCase):
         )
         self.assertEqual(422, response.status_code)
         self.assertEqual(
-            409, self.client.post(self.url + "/hardware/execution/stop").status_code
+            422, self.client.post(self.url + "/hardware/execution/stop").status_code
         )
 
     def test_planner_run_checks_native_confirmation_and_tx_then_uses_shared_runner(self):
@@ -160,6 +160,7 @@ class HardwareApiTests(unittest.TestCase):
             self.assertEqual("finished", result["status"], finished.text)
             self.assertEqual(duration, result["duration_seconds"])
             self.assertEqual("duration_reached", result["outcome"])
+            self.assertEqual("duration_reached", result["process_outcome"])
             self.assertEqual(
                 f"hardware-runs/{result['run_id']}/stdout.log", result["logs"]["stdout"]["path"]
             )
@@ -271,7 +272,7 @@ class HardwareApiTests(unittest.TestCase):
             )
             self.assertEqual(202, response.status_code, response.text)
             time.sleep(0.6)
-            response = self.client.post(self.url + "/hardware/execution/stop")
+            response = self.client.post(self.url + "/hardware/execution/stop", json={"run_id": self.client.get(self.url + "/hardware").json()["active_run_id"]})
             self.assertEqual(200, response.status_code, response.text)
             until = time.monotonic() + 6
             while time.monotonic() < until:
@@ -304,6 +305,7 @@ class HardwareApiTests(unittest.TestCase):
         for mode, history in (("hardware", "hardware-runs"), ("software", "executions")):
             with self.subTest(mode=mode):
                 bridge.statuses[self.task] = "running"
+                stop_request.pop("run_id", None)
                 messages[1:] = []
                 context = self.context()
                 source = self.root / "surrogate.py"
@@ -366,32 +368,41 @@ class HardwareApiTests(unittest.TestCase):
                         else:
                             self.fail("Flowgraph did not start")
                         if mode == "hardware":
-                            self.assertEqual("started", pending.result(timeout=5).json()["status"])
+                            started = pending.result(timeout=5).json()
+                            self.assertIn(started["status"], {"starting", "running", "finished"})
+                            self.assertRegex(started["run_id"], r"^hardware-run-[0-9a-f]{16}$")
                             denied = self.client.post(
                                 stop_path, json={**stop_request, "session_id": "another-session"}
                             )
                             self.assertEqual(403, denied.status_code, denied.text)
+                            stop_request["run_id"] = started["run_id"]
                             response = self.client.post(stop_path, json=stop_request)
                         else:
                             self.assertFalse(pending.done())
                             self.assertFalse(self.app.state.tasks.locks[self.task].locked())
-                            response = self.client.post(self.url + start_path + "/stop")
+                            response = self.client.post(self.url + start_path + "/stop", json={"run_id": self.client.get(self.url + start_path).json()["active_run_id"]})
                             self.assertEqual(200, response.status_code, response.text)
                             response = pending.result(timeout=6)
                             self.assertEqual("finished", response.json()["status"], response.text)
                     finally:
-                        self.client.post(self.url + start_path + "/stop")
+                        status = self.client.get(self.url + start_path).json()
+                        if status.get("active_run_id"):
+                            self.client.post(self.url + start_path + "/stop", json={"run_id": status["active_run_id"]})
                     self.assertEqual(200, response.status_code, response.text)
                     result = response.json()
                     self.assertEqual("stopped", result["outcome"], result)
                     self.assertEqual(mode, result["mode"])
+                    self.assertEqual("stopped", result["process_outcome"])
+                    self.assertEqual(f"{history}/{result['run_id']}/report.json", result["report_path"])
+                    if mode == "hardware":
+                        self.assertEqual(started["run_id"], result["run_id"])
                     stdout, stderr = (result["logs"][name] for name in ("stdout", "stderr"))
                     self.assertTrue(stdout["truncated"])
                     self.assertIn(f"{mode} cleanup complete", stdout["content"])
                     self.assertEqual(f"{mode} diagnostic\n", stderr["content"])
                     self.assertEqual(f"{history}/{result['run_id']}/stdout.log", stdout["path"])
-                    idle = self.client.post(stop_path, json=stop_request)
-                    self.assertEqual("EXECUTION_IDLE", idle.json()["code"], idle.text)
+                    idle = self.client.post(stop_path, json={**stop_request, "run_id": result["run_id"]})
+                    self.assertEqual(result, idle.json(), idle.text)
 
     def test_ir_edits_remove_hardware_preflight_and_approval(self):
         context = self.context()

@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from gnu_radio_flowgraph_ir.current import POINTERS, read_active_ir, task_binding, task_state_lock
+from gnu_radio_flowgraph_ir.current import POINTERS, read_active_ir, revision_basis, task_binding, task_state_lock
 
 from .stages import STAGES, assignment
 
@@ -59,6 +59,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
             "approval_status": {},
             "blocked_reason": None,
             "active_ir": None,
+            "revision_basis": revision_basis(state_dir),
             "recorded": [],
             "instruction": PLANNING_INSTRUCTION,
         }
@@ -178,6 +179,8 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         if recovered in STAGES:
             phase, agent = recovered, STAGES[recovered][0]
     definition = assignment(phase) if agent else None
+    from gnu_radio_dsp_experiment.failures import current_failure, feedback as failure_feedback
+    failure = current_failure(state_dir) if "experiment_review" in values else None
     handoff = (
         {
             "artifact_task_id": state_dir.name,
@@ -193,10 +196,12 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         "task_binding": task_binding(state_dir),
         "execution_status": execution_status,
         "execution_attempts": attempts,
+        "execution_failure": failure_feedback(state_dir, failure) if failure else None,
         "stage": "original_review" if "clearance" not in values else "downstream",
         "phase": phase,
         "task_spec_id": task_spec_id,
         "active_ir": active,
+        "revision_basis": revision_basis(state_dir),
         "recorded": list(values),
         "artifact_refs": references,
         "assignment": definition,
@@ -216,9 +221,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
 def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None = None):
     review = tool.startswith("gnu-radio-dsp-review_")
     experiment = tool.startswith("gnu-radio-dsp-experiment_")
-    runtime = tool.startswith(
-        ("gnu-radio-compile_", "gnu-radio-grc_")
-    )
+    runtime = tool.startswith("gnu-radio-compile_")
     delegate = False  # Delegation is advice; submitted artifacts retain their own gates.
     if not (review or experiment or runtime or delegate):
         return
@@ -232,12 +235,9 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
         if not (state_dir / filename).is_file():
             raise ValueError(f"{tool} is unavailable: {instruction}")
 
-    if tool == "gnu-radio-dsp-review_get":
-        require(POINTERS["original_review"], "obtain the original review first")
     if (
         experiment
         or runtime
-        or tool == "gnu-radio-dsp-review_resolve"
         or (delegate and subagent == "simulation-analyst")
     ):
         require(
@@ -246,7 +246,12 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
     if not experiment:
         return
     action = tool.removeprefix("gnu-radio-dsp-experiment_")
-    if action not in {"submit", "context", "status", "review", "generate", "execute", "compile", "compile_get",
+    from gnu_radio_dsp_experiment.failures import require_execution, require_experiment_change
+    if action in {"generate", "execute", "compile", "run", "finalize"}:
+        require_execution(state_dir)
+    if action == "submit":
+        require_experiment_change(state_dir)
+    if action not in {"submit", "review", "generate", "execute", "compile", "compile_get",
                        "run", "run_get", "finalize", "report", "analysis_get"}:
         raise ValueError("Unknown or removed experiment tool")
     if action in {

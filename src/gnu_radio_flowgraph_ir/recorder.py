@@ -29,6 +29,8 @@ class FlowgraphIrRecorder:
         source_review: dict[str, Any] | None = None,
         source_failure: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        document = copy.deepcopy(document)
+        document.setdefault("validation", {"status": "not_run"})
         checked = self.validator.validate(document, block_index, environment)
         lineage_checked = self._validate_revision_lineage(
             document, parent_flowgraph, source_review, source_failure
@@ -64,33 +66,33 @@ class FlowgraphIrRecorder:
         lineage = document.get("lineage")
         if lineage is None:
             return False
-        if parent_flowgraph is None or source_review is None:
+        if parent_flowgraph is None:
             raise ValueError(
-                "a revised flowgraph requires the current parent flowgraph and source review"
+                "a revised flowgraph requires the current parent flowgraph"
             )
 
         parent_artifact = parent_flowgraph.get("artifact")
-        review_artifact = source_review.get("artifact")
-        if not isinstance(parent_artifact, dict) or not isinstance(review_artifact, dict):
-            raise ValueError("revision parent and source review must be recorded artifacts")
+        if not isinstance(parent_artifact, dict):
+            raise ValueError("revision parent must be a recorded artifact")
         parent_ir_id = parent_artifact.get("ir_id")
-        source_review_id = review_artifact.get("review_id")
         if parent_ir_id != FlowgraphIrRecorder.content_id(
             parent_flowgraph, "flowgraph-ir"
         ):
             raise ValueError("parent flowgraph content does not match its ir_id")
-        if source_review_id != FlowgraphIrRecorder.content_id(
-            source_review, "dsp-review"
-        ):
-            raise ValueError("source review content does not match its review_id")
         if lineage.get("parent_flowgraph_ir_id") != parent_ir_id:
             raise ValueError(
                 "lineage.parent_flowgraph_ir_id does not match the current flowgraph"
             )
-        if lineage.get("source_review_id") != source_review_id:
-            raise ValueError("lineage.source_review_id does not match the current review")
-        if source_review.get("flowgraph_ir_id") != parent_ir_id:
-            raise ValueError("source review does not belong to the parent flowgraph")
+        if "source_review_id" in lineage:
+            if source_review is None:
+                raise ValueError("lineage source review is missing")
+            source_review_id = source_review.get("artifact", {}).get("review_id")
+            if source_review_id != FlowgraphIrRecorder.content_id(source_review, "dsp-review"):
+                raise ValueError("source review content does not match its review_id")
+            if lineage["source_review_id"] != source_review_id:
+                raise ValueError("lineage.source_review_id does not match the current review")
+            if source_review.get("flowgraph_ir_id") != parent_ir_id:
+                raise ValueError("source review does not belong to the parent flowgraph")
         declared_failure = lineage.get("source_failure")
         if declared_failure is not None:
             if source_failure is None or any(
@@ -101,6 +103,7 @@ class FlowgraphIrRecorder:
             if declared_failure["kind"] in {"experiment_review"}:
                 finding_codes = source_failure.get("finding_codes")
                 if (not isinstance(finding_codes, list) or not finding_codes or
+                    not lineage.get("addressed_findings") or
                     not set(lineage["addressed_findings"]).issubset(finding_codes)):
                     raise ValueError("lineage addressed findings do not match verified review findings")
 
@@ -118,6 +121,8 @@ class FlowgraphIrRecorder:
     def content_id(document: dict[str, Any], prefix: str) -> str:
         content = copy.deepcopy(document)
         content.pop("artifact", None)
+        if prefix == "flowgraph-ir":
+            content.setdefault("validation", {"status": "not_run"})
         fingerprint = json.dumps(
             content,
             ensure_ascii=False,

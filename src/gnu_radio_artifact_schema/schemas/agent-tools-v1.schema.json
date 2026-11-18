@@ -27,13 +27,7 @@
       ],
       "additionalProperties": false
     },
-    "gnu-radio-compile_run": {
-      "$ref": "#/$defs/task"
-    },
     "gnu-radio-compile_get": {
-      "$ref": "#/$defs/empty"
-    },
-    "gnu-radio-grc_generate": {
       "$ref": "#/$defs/empty"
     },
     "gnu-radio-environment_scan": {
@@ -174,18 +168,33 @@
       "type": "object",
       "x-agent": "dsp-reviewer",
       "properties": {
-        "task_id": {"$ref": "#/$defs/task_id"},
-        "context_id": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "context_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
       },
-      "required": ["task_id", "context_id"],
+      "required": [
+        "task_id",
+        "context_id"
+      ],
       "additionalProperties": false
     },
     "gnu-radio-runner_run": {
       "type": "object",
       "x-agent": "gnu-radio-block-planner",
       "properties": {
-        "task_id": {"$ref": "#/$defs/task_id"},
-        "action": {"enum": ["preflight", "run"]},
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "action": {
+          "enum": [
+            "preflight",
+            "run"
+          ]
+        },
         "duration_seconds": {
           "type": "number",
           "exclusiveMinimum": 0,
@@ -195,24 +204,84 @@
           "type": "string",
           "pattern": "^run-[a-f0-9]{32}$",
           "description": "Fresh ID returned by preflight and used after the native question reply"
+        },
+        "wait_policy": {
+          "enum": [
+            "auto",
+            "wait",
+            "background"
+          ],
+          "description": "Set during preflight. Auto waits for finite graphs or a duration; otherwise returns immediately. Independent of duration_seconds."
+        },
+        "completion_policy": {
+          "enum": [
+            "auto",
+            "eof",
+            "window_close"
+          ],
+          "description": "Set during preflight. Auto closes finite GUI graphs at EOF; window_close keeps GUI open after EOF."
         }
       },
-      "required": ["task_id", "action"],
-      "if": {"properties": {"action": {"const": "run"}}},
-      "then": {
-        "required": ["confirmation_id"],
-        "not": {"required": ["duration_seconds"]}
+      "required": [
+        "task_id",
+        "action"
+      ],
+      "if": {
+        "properties": {
+          "action": {
+            "const": "run"
+          }
+        }
       },
-      "else": {"not": {"required": ["confirmation_id"]}},
+      "then": {
+        "required": [
+          "confirmation_id"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "duration_seconds"
+              ]
+            },
+            {
+              "required": [
+                "wait_policy"
+              ]
+            },
+            {
+              "required": [
+                "completion_policy"
+              ]
+            }
+          ]
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "confirmation_id"
+          ]
+        }
+      },
       "additionalProperties": false
     },
     "gnu-radio-runner_stop": {
       "type": "object",
       "x-agent": "gnu-radio-block-planner",
       "properties": {
-        "task_id": {"$ref": "#/$defs/task_id"}
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "run_id": {
+          "type": "string",
+          "pattern": "^(execution|hardware-run)-[a-f0-9]{16}$"
+        }
       },
-      "required": ["task_id"],
+      "required": [
+        "task_id",
+        "run_id"
+      ],
       "additionalProperties": false
     },
     "gnu-radio-dsp-review_submit": {
@@ -299,24 +368,6 @@
         "document"
       ],
       "additionalProperties": false
-    },
-    "gnu-radio-dsp-review_context": {
-      "$ref": "#/$defs/task"
-    },
-    "gnu-radio-dsp-review_status": {
-      "$ref": "#/$defs/empty"
-    },
-    "gnu-radio-dsp-review_get": {
-      "$ref": "#/$defs/empty"
-    },
-    "gnu-radio-dsp-review_resolve": {
-      "$ref": "#/$defs/empty"
-    },
-    "gnu-radio-dsp-experiment_context": {
-      "$ref": "#/$defs/task"
-    },
-    "gnu-radio-dsp-experiment_status": {
-      "$ref": "#/$defs/empty"
     },
     "gnu-radio-dsp-experiment_compile_get": {
       "$ref": "#/$defs/empty"
@@ -508,49 +559,6 @@
       ],
       "additionalProperties": false
     },
-    "gnu-radio-workflow_update_requirements": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "task_id": {
-          "$ref": "#/$defs/task_id"
-        },
-        "expected_task_spec_id": {
-          "type": "string",
-          "pattern": "^task-spec-[0-9a-f]{16}$"
-        },
-        "source_message_ids": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true
-        },
-        "source_answer_refs": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true
-        },
-        "superseded_sources": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true
-        }
-      },
-      "required": [
-        "task_id",
-        "expected_task_spec_id",
-        "source_message_ids"
-      ],
-      "x-agent": "gnu-radio-block-planner"
-    },
     "gnu-radio-workflow_status": {
       "type": "object",
       "additionalProperties": false,
@@ -626,13 +634,28 @@
                 },
                 "source_ref": {
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "description": "Copy the exact source_ref from question results or context_read's available_requirement_sources. user_message: original USER message ID. clarification_answer: assistant message ID:question call ID:zero-based question index, including :0 for the first question. Never use a call ID or assistant message ID alone."
                 }
               },
               "required": [
                 "source_kind",
                 "source_ref"
-              ]
+              ],
+              "if": {
+                "properties": {
+                  "source_kind": {
+                    "const": "clarification_answer"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "source_ref": {
+                    "pattern": "^[^:]+:[^:]+:(0|[1-9][0-9]*)$"
+                  }
+                }
+              }
             }
           }
         },
@@ -750,6 +773,23 @@
         "expected_epoch"
       ],
       "x-agent": "gnu-radio-block-planner"
+    },
+    "gnu-radio-runner_get": {
+      "type": "object",
+      "x-agent": "gnu-radio-block-planner",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/task_id"
+        },
+        "run_id": {
+          "type": "string",
+          "pattern": "^(execution|hardware-run)-[a-f0-9]{16}$"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "additionalProperties": false
     }
   }
 }

@@ -65,7 +65,7 @@ def run(request):
         module = types.ModuleType("approved_flowgraph")
         module.__file__ = str(source)
         exec(compile(data, str(source), "exec"), module.__dict__)  # noqa: S102 - verified generated graph
-        graph = getattr(module, request["task_id"].replace("-", "_"))()
+        graph = getattr(module, request["task_id"].replace("-", "_"))(**request.get("parameters", {}))
         status["constructed"] = True
         if request.get("devices"):
             from gnu_radio_hardware.readback import effective_configuration
@@ -73,18 +73,19 @@ def run(request):
             status["effective_configuration"] = effective_configuration(
                 graph, request["devices"]
             )
-        if request.get("duration_seconds") is not None:
-            status["activation_monotonic"] = time.monotonic()
-            write_pointer(output / "lifecycle.json", status)
+        status["activation_monotonic"] = time.monotonic()
+        write_pointer(output / "lifecycle.json", status)
         if stop.is_set():
             return
         graph.start()
         status["started"] = True
+        write_pointer(output / "lifecycle.json", status)
 
         def wait():
             try:
                 graph.wait()
                 status["wait_completed"] = True
+                write_pointer(output / "lifecycle.json", status)
             except Exception as error:  # noqa: BLE001 - report errors from the scheduler thread
                 status["error"] = str(error)
             finally:
@@ -95,11 +96,14 @@ def run(request):
         if app:
             graph.show()
             status["window_opened"] = graph.isVisible()
+            write_pointer(output / "lifecycle.json", status)
             # Let Python handle process signals while Qt owns the main thread.
-            # EOF leaves the window open for inspection; closing it ends the run.
+            # Explicit window_close keeps the display available after EOF.
             timer = Qt.QTimer()
             timer.timeout.connect(
-                lambda: app.quit() if stop.is_set() or status.get("error") else None
+                lambda: app.quit() if (stop.is_set() or status.get("error") or (
+                    request.get("completion_policy") == "eof" and finished.is_set()
+                )) else None
             )
             timer.start(100)
             app.exec_()

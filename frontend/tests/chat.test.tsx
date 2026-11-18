@@ -137,9 +137,9 @@ it("stops a running Agent and disables sending until cancellation finishes", asy
   finish({ stopped: true });
 });
 
-it("shows flowgraph execution with an idle Agent and sends the draft after it stops", async () => {
+it("allows messages during background flowgraph execution while the Agent is idle", async () => {
   vi.mocked(api).mockResolvedValue([]);
-  const update = show({ agent_status: "idle", runtime_running: true });
+  show({ agent_status: "idle", runtime_running: true, flowgraph_running: true });
   expect(screen.getByRole("status").textContent).toContain("流图运行中");
   expect(screen.queryByText("正在规划下一步")).toBeNull();
   expect(
@@ -152,14 +152,6 @@ it("shows flowgraph execution with an idle Agent and sends the draft after it st
   const send = screen.getByRole("button", {
     name: "Send to Planner",
   }) as HTMLButtonElement;
-  expect(send.disabled).toBe(true);
-  fireEvent.submit(input.closest("form")!);
-  expect(api).not.toHaveBeenCalledWith("/tasks/task-test/messages", "POST", {
-    text: "Explain the result",
-  });
-
-  update({ agent_status: "idle", runtime_running: false });
-  expect(screen.queryByText(/流图运行中/)).toBeNull();
   expect(send.disabled).toBe(false);
   fireEvent.click(send);
   await waitFor(() =>

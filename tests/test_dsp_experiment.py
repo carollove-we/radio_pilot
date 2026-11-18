@@ -536,7 +536,7 @@ class DspExperimentTests(unittest.TestCase):
                     mock.patch.object(ExperimentRunner, "command", side_effect=_runtime_command):
                 result = workflow.run()
             self.assertEqual("prediction_mismatch", result["outcome"])
-            with self.assertRaisesRegex(ValueError, "prediction passes"):
+            with self.assertRaisesRegex(ValueError, "recorded failure"):
                 workflow.finalize()
             analysis = {
                 "schema_version": "dsp-analysis/v1", "flowgraph_ir_id": document["flowgraph_ir_id"],

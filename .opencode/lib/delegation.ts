@@ -45,6 +45,22 @@ export type Assignment = {
   goal: string;
 };
 
+export function requireAnalystStage(role: string, assignment: Assignment, tool: string) {
+  if (role !== "simulation-analyst") return;
+  const actions: Record<string, string> = {
+    "gnu-radio-dsp-experiment_submit": "experiment_design",
+    "gnu-radio-dsp-experiment_execute": "experiment_execution",
+    "gnu-radio-dsp-experiment_generate": "experiment_execution",
+    "gnu-radio-dsp-experiment_compile": "experiment_execution",
+    "gnu-radio-dsp-experiment_run": "experiment_execution",
+    "gnu-radio-dsp-experiment_finalize": "experiment_execution",
+    "gnu-radio-dsp-experiment_report": "experiment_execution",
+  };
+  const stage = actions[tool];
+  if (stage && stage !== assignment.stage)
+    throw new Error(`${tool} requires a ${stage} assignment from Planner. Return the current result before starting another stage.`);
+}
+
 export function goalSentence(prompt: string): string {
   return (
     prompt.trim().split(/[\n。！？]|(?<=[.!?])\s/)[0] ||

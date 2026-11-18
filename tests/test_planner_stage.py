@@ -50,14 +50,12 @@ class PlannerStageTests(unittest.TestCase):
         ):
             require_tool_prerequisites(self.state, tool)
         for tool in (
-            "gnu-radio-dsp-review_status",
-            "gnu-radio-dsp-review_get",
-            "gnu-radio-dsp-review_resolve",
-            "gnu-radio-dsp-experiment_core_status",
-            "gnu-radio-dsp-experiment_status",
+            "gnu-radio-dsp-review_submit",
+            "gnu-radio-dsp-review_compare_environment",
+            "gnu-radio-dsp-experiment_submit",
             "gnu-radio-dsp-experiment_analysis_get",
             "gnu-radio-compile_get",
-            "gnu-radio-grc_generate",
+            "gnu-radio-dsp-experiment_execute",
         ):
             with (
                 self.subTest(tool=tool),
@@ -70,13 +68,10 @@ class PlannerStageTests(unittest.TestCase):
     def test_recorded_ir_enters_original_review_without_querying_absent_reports(self):
         self.emit()
         self.assertEqual("original_review", stage_context(self.state)["stage"])
-        require_tool_prerequisites(self.state, "gnu-radio-dsp-review_status")
+        require_tool_prerequisites(self.state, "gnu-radio-dsp-review_submit")
+        require_tool_prerequisites(self.state, "gnu-radio-dsp-review_compare_environment")
         require_tool_prerequisites(self.state, "task", "dsp-reviewer")
-        with self.assertRaisesRegex(ValueError, "original review first"):
-            require_tool_prerequisites(self.state, "gnu-radio-dsp-review_get")
         require_tool_prerequisites(self.state, "task", "simulation-analyst")
-        self.pointer("original_review")
-        require_tool_prerequisites(self.state, "gnu-radio-dsp-review_get")
 
     def test_clearance_allows_experiment_submission_without_core(self):
         self.emit()
@@ -119,7 +114,7 @@ class PlannerStageTests(unittest.TestCase):
         self.emit()
         self.assertEqual("original_review", stage_context(self.state)["stage"])
         with self.assertRaisesRegex(ValueError, "clearance first"):
-            require_tool_prerequisites(self.state, "gnu-radio-dsp-experiment_context")
+            require_tool_prerequisites(self.state, "gnu-radio-dsp-experiment_submit")
 
     def test_corrupt_active_ir_is_not_treated_as_a_new_planning_task(self):
         artifact = self.emit()

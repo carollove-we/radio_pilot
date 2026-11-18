@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, patch
 from gnu_radio_artifacts import read_object
 from gnu_radio_artifacts.attempts import attempt_status
 from gnu_radio_flowgraph_ir.current import CURRENT_POINTERS, task_binding, write_pointer
+from gnu_radio_review.designs import DesignStore
 from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_review.planner_stage import persisted_result, stage_context
 from gnu_radio_review.workflow_control import resume
@@ -33,18 +34,29 @@ class RequirementTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.store = TaskSpecStore()
         self.session = "ses-requirements"
-        self.state = Path(self.tmp.name) / self.store.task_id_for_session(self.session)
+        self.conversation = Path(self.tmp.name) / self.store.task_id_for_session(self.session)
         self.messages = [{"message_id": "original", "text": "Design at 48 kHz"}]
-        self.spec = self.store.record(self.state, self.session, self.messages)
+        self.store.record(self.conversation, self.session, self.messages, capture_only=True)
+        self.designs = DesignStore(self.conversation)
+        design = self.designs.create(
+            "Receiver", [self.requirement("original", "Design at 48 kHz")],
+            summary="Receiver at 48 kHz.",
+        )
+        self.state = self.designs.state(design["design_id"])
+        self.spec = design["task_spec"]
         for name in CURRENT_POINTERS:
             (self.state / name).write_text("preserved")
+
+    @staticmethod
+    def requirement(source, text):
+        return {"id": "goal", "text": text,
+                "sources": [{"source_kind": "user_message", "source_ref": source}]}
 
     def capture(self, text):
         identity = f"message-{len(self.messages)}"
         self.messages.append({"message_id": identity, "text": text})
-        self.assertEqual(
-            self.spec, self.store.record(self.state, self.session, self.messages)
-        )
+        self.store.record(self.conversation, self.session, self.messages, capture_only=True)
+        self.assertEqual(self.spec, self.store.load(self.state))
         return identity
 
     def test_queries_controls_negation_do_not_change_requirements_or_approvals(self):
@@ -67,31 +79,33 @@ class RequirementTests(unittest.TestCase):
             ],
         )
 
-    def test_explicit_mixed_change_cas_idempotence_and_superseded_history(self):
+    def test_explicit_structured_change_cas_and_idempotence(self):
         source = self.capture("继续，但把采样率改成 96 kHz")
-        updated = self.store.update(
-            self.state,
+        requirements = [self.requirement(source, "Design at 96 kHz")]
+        updated = self.designs.requirements(
+            self.state.name,
             self.spec["task_spec_id"],
-            [source],
-            superseded_sources=["original"],
+            requirements,
+            summary="Receiver at 96 kHz.", expected_epoch=1,
         )
-        self.assertEqual(["message-1"], [m["message_id"] for m in updated["messages"]])
+        self.assertEqual(requirements, updated["requirements"])
+        self.assertEqual(2, task_binding(self.state)["epoch"])
         self.assertNotEqual(self.spec["task_spec_id"], updated["task_spec_id"])
         self.assertFalse(any((self.state / n).exists() for n in CURRENT_POINTERS))
         self.assertEqual(
             updated,
-            self.store.update(
-                self.state,
-                self.spec["task_spec_id"],
-                [source],
-                superseded_sources=["original"],
+            self.designs.requirements(
+                self.state.name, updated["task_spec_id"], requirements,
+                summary=updated["summary"], expected_epoch=2,
             ),
         )
-        self.assertTrue(
-            (self.state / "task-specs" / f"{self.spec['task_spec_id']}.json").exists()
-        )
+        self.assertFalse((self.state / "task-specs").exists())
+        self.assertEqual("original", self.store.conversation(self.state)["messages"][0]["message_id"])
         with self.assertRaisesRegex(ValueError, "stale"):
-            self.store.update(self.state, self.spec["task_spec_id"], ["original"])
+            self.designs.requirements(
+                self.state.name, self.spec["task_spec_id"], requirements,
+                summary=updated["summary"], expected_epoch=1,
+            )
 
     def test_forged_and_cross_task_sources_rejected(self):
         other = Path(self.tmp.name) / self.store.task_id_for_session("other")
@@ -99,8 +113,12 @@ class RequirementTests(unittest.TestCase):
             other, "other", [{"message_id": "other-message", "text": "96 kHz"}]
         )
         for source in ("forged", "other-message"):
-            with self.assertRaisesRegex(ValueError, "trusted source"):
-                self.store.update(self.state, self.spec["task_spec_id"], [source])
+            with self.assertRaisesRegex(ValueError, "unknown trusted requirement source"):
+                self.designs.requirements(
+                    self.state.name, self.spec["task_spec_id"],
+                    [self.requirement(source, "Design at 96 kHz")],
+                    summary="Receiver at 96 kHz.", expected_epoch=1,
+                )
         self.assertEqual(self.spec, self.store.load(self.state))
 
     def test_design_answer_requires_explicit_reference(self):
@@ -110,13 +128,19 @@ class RequirementTests(unittest.TestCase):
             "questions": [{"question": "Center frequency?"}],
             "answers": [["433 MHz"]],
         }
-        self.store.record(self.state, self.session, self.messages, [answer])
+        self.store.record(self.conversation, self.session, self.messages, [answer], capture_only=True)
         self.assertEqual(self.spec, self.store.load(self.state))
-        spec = self.store.update(
-            self.state, self.spec["task_spec_id"], [], ["question:call"]
+        spec = self.designs.requirements(
+            self.state.name, self.spec["task_spec_id"], [
+                *self.spec["requirements"],
+                {"id": "center_frequency", "text": "Center at 433 MHz", "sources": [
+                    {"source_kind": "clarification_answer", "source_ref": "question:call:0"},
+                ]},
+            ], summary="Receiver at the selected center frequency.", expected_epoch=1,
         )
         self.assertIn("433 MHz", self.store.request_text(spec))
-        self.assertNotIn("Planner prose", self.store.request_text(spec))
+        sources = self.store.requirement_sources(self.state, spec)
+        self.assertEqual(["433 MHz"], sources[1]["original"]["answers"])
 
 
 @unittest.skipUnless(_installed_grc(), "requires GNU Radio GRC")
@@ -426,6 +450,8 @@ class TwoReviewTests(unittest.TestCase):
             report = self.workflow.compile()
         self.assertEqual("compile_failed", report["outcome"])
         self.assertEqual("startup_failed", report["failure_kind"])
+        from gnu_radio_dsp_experiment.failures import current_failure
+        self.assertEqual(["blocked"], current_failure(self.workflow.state_dir)["allowed_routes"])
         base = (
             self.workflow.experiment_directory(self.workflow.experiment())
             / "compilation"

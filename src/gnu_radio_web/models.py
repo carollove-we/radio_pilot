@@ -116,6 +116,7 @@ class FinalExecute(Strict):
     experiment_id: str
     review_id: str
     duration_seconds: RunDuration | None = None
+    completion_policy: Literal["auto", "eof", "window_close"] = "auto"
 
 
 class HardwarePreflight(FinalExecute):
@@ -143,27 +144,21 @@ class HardwareRun(HardwarePreflight):
 
 
 class PlannerRunRequest(Strict):
-    action: Literal["preflight", "run", "stop"]
+    action: Literal["preflight", "run", "stop", "get"]
     session_id: str = Field(min_length=1, max_length=160)
+    run_id: str | None = Field(default=None, pattern=r"^(execution|hardware-run)-[0-9a-f]{16}$")
+    wait_policy: Literal["auto", "wait", "background"] = "auto"
+    completion_policy: Literal["auto", "eof", "window_close"] = "auto"
     confirmation_id: str | None = Field(default=None, pattern=r"^run-[0-9a-f]{32}$")
     duration_seconds: RunDuration | None = None
 
 
+class RunStop(Strict):
+    run_id: str = Field(pattern=r"^(execution|hardware-run)-[0-9a-f]{16}$")
+
+
 class QuestionReply(Strict):
     answers: list[list[str]]
-
-
-class ApiKey(Strict):
-    provider_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-    api_key: SecretStr
-
-    @field_validator("api_key")
-    @classmethod
-    def key_is_nonempty(cls, value):
-        key = value.get_secret_value()
-        if not key.strip() or len(key) > 16384 or "\n" in key or "\r" in key:
-            raise ValueError("Enter a nonempty API key without line breaks")
-        return value
 
 
 class ApiConnection(Strict):
@@ -199,4 +194,8 @@ class ApiConnection(Strict):
     @field_validator("api_key")
     @classmethod
     def valid_key(cls, value):
-        return ApiKey.key_is_nonempty(value) if value is not None else None
+        if value is not None:
+            key = value.get_secret_value()
+            if not key.strip() or len(key) > 16384 or "\n" in key or "\r" in key:
+                raise ValueError("Enter a nonempty API key without line breaks")
+        return value

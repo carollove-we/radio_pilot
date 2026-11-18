@@ -31,6 +31,8 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 
 总结无需逐字摘录，允许归纳多条上下文；必须保留有效约束、消除被替代值，不把无关问题变成需求。每项 requirements 引用真实来源；澄清答案 source_ref 为 `message_id:call_id:question_index`。后端检查结构、来源存在性与任务归属，不声称能自动验证总结的语义忠实。原图 Reviewer 同时读取被引用原文、总结和 IR，独立检查遗漏、曲解与矛盾。新设计只保存最新 task-spec/v4，不保存多份 TaskSpec 版本。
 
+提问结果和 `context_read(scope=task)` 返回 `available_requirement_sources`，Planner 直接复制其中的 `source_kind/source_ref`。澄清引用末尾为从 0 开始的问题序号，第一问也必须带 `:0`；只传消息 ID、调用 ID 或两者拼接均不合法。上下文只展示最近来源，较早来源通过 `full_conversation_ref` 读取。未知来源错误返回 `UNKNOWN_REQUIREMENT_SOURCE`、出错的 requirement/source 和恢复读取入口，校验失败不会修改现有交接或审批。
+
 | 工具 | Python 入口 | 参数和用途 |
 | --- | --- | --- |
 | workflow_design_list | gnu_radio_review.designs list | 当前会话的设计目录。 |
@@ -41,9 +43,15 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 | context_read | gnu_radio_review.reader | task/original/experiment 或指定不可变证据；返回 task_binding 与当前交接。 |
 | 原生 task | OpenCode + 插件 | 简短目标或 stage/goal；阶段为 original_review、experiment_design、experiment_review、experiment_execution。诊断委派只读。 |
 
-表内自定义工具均带 `gnu-radio-` 前缀，workflow 工具实际使用 `gnu-radio-workflow_`。需求交接使用 design_requirements；新设计禁止使用旧 update_requirements 入口，core scope 已删除。
+表内自定义工具均带 `gnu-radio-` 前缀，workflow 工具实际使用 `gnu-radio-workflow_`。需求交接统一使用 design_requirements，阶段取证统一使用 context_read。原图生成和编译由完整实验执行与 finalize 调用。
 
 ## DSP 与执行接口
+
+任务上下文返回 `revision_basis` 和 `write_basis`。需求更新清空原图后，修订基准为 initial；不能继续引用旧父图或旧评审。修改当前原图时，宿主自动记录父图；评审引用可选，但显式声明时必须匹配当前原图与 epoch。实现修正无需先改写需求。IR 的 `validation.status=not_run` 由宿主补齐；仅 True/False 的原生枚举也可使用类型明确的布尔 literal，由确定性编译器输出目录符号。
+
+上下文分片发布前写入统一证据对象库，既可按 context_id 分页，也可按 artifact_id 单独读取；独立阅读凭据和审批仍绑定当前上下文。分片清单带完整 `read_with`。缺失对象返回 EVIDENCE_UNAVAILABLE 与重新读取入口。实验执行返回当前上下文读取入口、精确测量异常或失败指标的实际值/阈值，以及可读取的完整报告引用；measurement_contract.captures 列出测量可访问的输出资产，输入 fixture 不属于 captures。
+
+运行确认请求有效期为 24 小时，并返回 confirmation_expires_at；硬件预检保留原有独立期限。用户答复后若硬件预检过期，先验证交付和输入仍与确认时一致，再刷新硬件预检；探测失败或 TX 属性变化则拒绝启动。所有 session、task、epoch、原生 question 明确批准与单次使用校验继续生效。
 
 | 工具 | 作用 |
 | --- | --- |
@@ -79,13 +87,50 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 引用正整数参数。Graph 和 Experiment 使用解析出的端口和有效参数，Python 源码可只读查看。
 
 可配置 EPB 在 `class blk` 的 `__init__` 中使用具名位置参数，同名 IR `parameters`
-接受类型化字面值或变量引用。编译器用冻结值设置生成源码的构造默认值，核对 GRC
+接受类型化字面值、变量引用和文件 `asset_ref`。`assets` 声明文件方向、格式和
+交付路径。构造函数保存路径，文件读写在运行时完成。有限流的汇总结果可在
+`stop()` 导出。编译器用冻结值设置生成源码的构造默认值，核对 GRC
 读出的参数和端口。固定配置可使用 `parameters: {}`。源码和绑定计入 IR 内容 ID。
 
 实验图以 `original_epb` 引用原图节点，提交同一块类型和空参数，由后端继承冻结的
-有效参数。结构校验和审查
+有效参数和资产 ID。实验为同一资产 ID 声明夹具或相对捕获路径，所有输出均需
+`asset_ref` 绑定写入块。测量代码通过 `captures[asset_id]["path"]` 读取本次采集。
+结构校验和审查
 可直接读取声明和源码。已审批 EPB 的 GRC 生成、编译和离线仿真使用 Linux
 Bubblewrap（`bwrap` 和可用的用户命名空间）。这些阶段显式使用项目的
 `.venv/bin/python`，沙箱只读挂载该环境和已安装的系统配置文件，包括
 发行版 Matplotlib 使用的 `/etc/matplotlibrc`。生成时核对端口，编译时校验
 随主程序生成的 Python 模块。原图 GRC 在实验预测通过后生成。
+
+生成阶段在 `generation/attempts/` 保留检查日志与失败现场。执行错误通过
+`failure_id` 引用已有 evidence 对象，内容绑定当前任务 epoch、原图、实验和审查，
+包含实际操作、错误码及可用归因路由。`execution-failure.json` 指向当前故障。
+Analyst 读取证据并提交报告后交回 Planner。执行工具会核对该故障，恢复记录绑定
+故障 ID，通过检查后允许继续。修改原图或实验按其审批流程推进。
+原图修订可在 `lineage.source_failure` 使用 `kind=execution_failure` 和对应
+`failure_id`，宿主核对已保存的 `revise_planner` 分析与任务绑定。
+
+GRC 检查 EPB 时会实例化构造函数。检查进程检测声明输出的写入，返回
+`EPB_CONSTRUCTOR_IO`、节点及资产 ID，归因到 `revise_planner`。元数据和汇总结果
+在 `start()`、`work()` 或 `stop()` 中写出，宿主在实际运行前创建捕获目录。
+阻断恢复条件描述实际缺失的前置依赖，输出捕获由执行生成。
+
+### 最终流图运行生命周期
+
+`duration_seconds` 只控制最长运行时间；Planner 在预检时另选 `wait_policy=auto|wait|background`。
+Auto 对可判断为有限的文件／向量／Head 流图等待 EOF 和清理，不需要估计处理时间；有时间上限也默认等待。
+持续流和无法静态确定的 EPB／消息流默认后台运行，可显式覆盖等待方式。
+判断遍历全部支路和重复读取参数，不能用一个 Head 或一个有限源代表整张图。
+这是流调度生命周期提示，不承诺任意 Python 代码必定终止。
+`completion_policy=auto|eof|window_close` 独立控制 Qt EOF 后退出还是保留窗口；Auto 对有限图选择 EOF。
+预检原生确认包含等待、窗口策略和时限；确认后更改它们须重新预检。硬件批准也绑定窗口策略。
+
+`gnu-radio-runner_get(task_id, run_id?)` 读取后台运行；省略 ID 发现当前或最近一次运行。
+开始返回 `starting`，worker 成功启动后才为 `running`，EOF 后仍保留窗口时为 `awaiting_window_close`，退出、清理和产物持久化后返回 `finished`。
+查询结果包含日志尾部、报告路径、进程结果与独立的输出状态；没有文件产物时 `output_status=none` 正常。
+无需为了取回报告重新执行。失败启动也保存诊断；失去进程所有权且无最终报告时返回 `interrupted`，不推断成功。
+
+`gnu-radio-runner_stop(task_id, run_id)` 和 Execution 停止 API 都绑定具体运行 ID。
+已结束的 ID 返回原报告，即使同一设计有更新的运行也不会停止后者。
+跨任务／会话查询拒绝，旧运行结果可以读取但不会作为当前 epoch 的新执行批准。
+后台最终流图运行期间可发普通消息和提出停止要求；Agent 正忙和 DSP 仿真仍阻止发送，设计修改和重启流图继续受运行锁保护。

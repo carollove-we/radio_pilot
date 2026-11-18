@@ -14,6 +14,27 @@ from gnu_radio_flowgraph_ir.current import (
 )
 
 
+class RequirementSourceError(ValueError):
+    def __init__(self, requirement_id, source, task_id):
+        super().__init__("unknown trusted requirement source")
+        self.details = {
+            "code": "UNKNOWN_REQUIREMENT_SOURCE",
+            "requirement_id": requirement_id,
+            "source": source,
+            "recover_with": {
+                "tool": "gnu-radio-context_read",
+                "args": {"task_id": task_id, "scope": "task"},
+            },
+            "instruction": (
+                "Read available_requirement_sources and copy the exact source object. "
+                "A user_message uses its original user message ID. A clarification_answer "
+                "uses message_id:call_id:question_index (zero-based). A question's assistant "
+                "message ID is not a user_message. Do not guess IDs or change the design "
+                "to bypass source validation."
+            ),
+        }
+
+
 class DesignStore:
     def __init__(self, conversation: Path):
         self.conversation = Path(conversation)
@@ -110,7 +131,9 @@ class DesignStore:
                 if kind == "user_message" and ref in messages:
                     user_goal = True
                 elif kind != "clarification_answer" or ref not in answers:
-                    raise ValueError("unknown trusted requirement source")
+                    raise RequirementSourceError(
+                        key, source, self.catalog()["active_design_id"] or self.conversation.name,
+                    )
             resolved.append({"id": key, "text": text.strip(), "sources": copy.deepcopy(sources)})
         if not user_goal:
             raise ValueError("design needs a user-authored goal source")
@@ -170,7 +193,7 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError) as error:
-        print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)
+        print(json.dumps({"error": str(error), **getattr(error, "details", {})}, ensure_ascii=False), file=sys.stderr)
         return 2
 
 
