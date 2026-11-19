@@ -130,6 +130,36 @@ class DynamicPortTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "catalog_symbol"):
             FlowgraphReferenceValidator().validate(document, index, ENVIRONMENT)
 
+    def test_installed_low_pass_filter_raw_win_requires_catalog_symbol(self):
+        document, index = graph([
+            node("source", "blocks_null_source", type=symbol("float")),
+            node("sink", "blocks_null_sink", type=symbol("float")),
+        ], [])
+        path = Path("/usr/share/gnuradio/grc/blocks/filter_low_pass_filter.block.yml")
+        lpf_record = BlockNormalizer().normalize(yaml.safe_load(path.read_text()), path)
+        index["blocks"].append(lpf_record)
+        document["nodes"].insert(
+            1,
+            node(
+                "lpf",
+                "low_pass_filter",
+                type=symbol("fir_filter_fff"),
+                decim=literal(1),
+                interp=literal(1),
+                gain=literal(1),
+                samp_rate=literal(48000),
+                cutoff_freq=literal(10000),
+                width=literal(2000),
+                win={"kind": "literal", "value_type": "string", "value": "window.WIN_KAISER"},
+                beta=literal(6.76),
+            ),
+        )
+        document["connections"] = [edge("source", "lpf"), edge("lpf", "sink")]
+        with self.assertRaisesRegex(ValueError, "catalog_symbol"):
+            FlowgraphReferenceValidator().validate(document, index, ENVIRONMENT)
+        document["nodes"][1]["parameters"]["win"] = symbol("window.WIN_KAISER")
+        FlowgraphReferenceValidator().validate(document, index, ENVIRONMENT)
+
     def test_parameter_multiplicity_expands_real_ids_and_is_read_only(self):
         document, index = sum_graph()
         before = copy.deepcopy((document, index))

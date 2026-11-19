@@ -74,7 +74,7 @@ class BlockNormalizer:
             parameter["option_attributes"] = {
                 _text(name): _string_list(values) for name, values in attributes.items()
             }
-        if parameter["dtype"] == "enum" and parameter["options"]:
+        if parameter["dtype"] in {"enum", "raw"} and parameter["options"]:
             selected = parameter["default"] if parameter["default"] in parameter["options"] else parameter["options"][0]
             parameter["binding"] = {"kind": "catalog_symbol", "value": selected}
             if set(parameter["options"]) == {"True", "False"}:

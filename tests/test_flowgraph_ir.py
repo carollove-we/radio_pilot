@@ -264,6 +264,53 @@ class FlowgraphIrRecorderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown catalog symbol"):
             self.recorder.record(document, BLOCK_INDEX, ENVIRONMENT)
 
+    def test_raw_parameters_with_options_require_catalog_symbols_except_booleans(self):
+        index = copy.deepcopy(BLOCK_INDEX)
+        index["blocks"][1]["parameters"] = [
+            {
+                "id": "win",
+                "dtype": "raw",
+                "has_default": True,
+                "default": "window.WIN_HAMMING",
+                "options": ["window.WIN_HAMMING", "window.WIN_KAISER"],
+            },
+            {
+                "id": "mute",
+                "dtype": "raw",
+                "has_default": True,
+                "default": "False",
+                "options": ["True", "False"],
+            },
+        ]
+        document = flowgraph_document()
+        document["nodes"][1]["parameters"] = {
+            "win": {"kind": "literal", "value_type": "string", "value": "window.WIN_KAISER"},
+            "mute": {"kind": "literal", "value_type": "boolean", "value": False},
+        }
+        with self.assertRaisesRegex(ValueError, "catalog_symbol"):
+            self.recorder.record(document, index, ENVIRONMENT)
+
+        document["nodes"][1]["parameters"]["win"] = {
+            "kind": "catalog_symbol",
+            "value": "window.WIN_INVALID",
+        }
+        with self.assertRaisesRegex(ValueError, "unknown catalog symbol"):
+            self.recorder.record(document, index, ENVIRONMENT)
+
+        document["nodes"][1]["parameters"]["win"] = {
+            "kind": "catalog_symbol",
+            "value": "window.WIN_KAISER",
+        }
+        self.recorder.record(document, index, ENVIRONMENT)
+
+        document["nodes"][1]["parameters"]["mute"] = {
+            "kind": "literal",
+            "value_type": "string",
+            "value": "False",
+        }
+        with self.assertRaisesRegex(ValueError, "catalog_symbol"):
+            self.recorder.record(document, index, ENVIRONMENT)
+
     def test_rejects_invalid_connections_and_orphans(self):
         document = flowgraph_document()
         document["connections"][0]["from"]["port"] = "missing"

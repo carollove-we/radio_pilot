@@ -287,11 +287,11 @@ class FlowgraphReferenceValidator:
                     )
 
             options = definition.get("options") or []
-            if (dtype == "enum" and set(options) == {"True", "False"}
+            if (dtype in {"enum", "raw"} and set(options) == {"True", "False"}
                     and kind == "literal" and binding.get("value_type") == "boolean"
                     and type(binding["value"]) is bool):
                 continue
-            if options and (dtype == "enum" or kind == "catalog_symbol"):
+            if options and (dtype in {"enum", "raw"} or kind == "catalog_symbol"):
                 allowed = ", ".join(str(o) for o in options[:12])
                 if kind != "catalog_symbol":
                     raise ValueError(

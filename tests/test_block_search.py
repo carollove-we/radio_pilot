@@ -53,6 +53,36 @@ class BlockNormalizerTests(unittest.TestCase):
         self.assertFalse(record["parameters"][0]["has_default"])
         self.assertTrue(record["parameters"][1]["has_default"])
 
+    def test_raw_parameters_with_options_emit_catalog_or_boolean_bindings(self):
+        record = BlockNormalizer().normalize(
+            {
+                "id": "filter_with_raw_options",
+                "parameters": [
+                    {
+                        "id": "win",
+                        "dtype": "raw",
+                        "default": "window.WIN_HAMMING",
+                        "options": ["window.WIN_HAMMING", "window.WIN_KAISER"],
+                    },
+                    {
+                        "id": "mute",
+                        "dtype": "raw",
+                        "default": "False",
+                        "options": ["True", "False"],
+                    },
+                ],
+            },
+            Path("/tmp/filter.block.yml"),
+        )
+        self.assertEqual(
+            {"kind": "catalog_symbol", "value": "window.WIN_HAMMING"},
+            record["parameters"][0]["binding"],
+        )
+        self.assertEqual(
+            {"kind": "literal", "value_type": "boolean", "value": False},
+            record["parameters"][1]["binding"],
+        )
+
 
 class BlockSearchTests(unittest.TestCase):
     def setUp(self):
