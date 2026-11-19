@@ -96,6 +96,7 @@ def snapshot(session, messages, status, state):
     return {
         "session_id": session["id"],
         "title": session.get("title", ""),
+        "model_activity": info.get("model_activity") if running else None,
         "agent": info.get("agent", "subagent"),
         "status": "running"
         if running

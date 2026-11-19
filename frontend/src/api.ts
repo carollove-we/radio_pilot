@@ -60,6 +60,7 @@ export function useEvents(
           [
             "connected",
             "agent_activity",
+            "agent_progress",
             "agent_started",
             "agent_stopped",
             "state_updated",
@@ -103,6 +104,7 @@ export function useEvents(
         if (
           [
             "agent_message",
+            "agent_progress",
             "agent_stopped",
             "review_completed",
             "state_updated",

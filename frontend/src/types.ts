@@ -132,8 +132,15 @@ export type ApiError = {
   details?: unknown;
 };
 export type Operation = Record<string, unknown> & { op: string };
+export type ModelActivity = {
+  phase: "reasoning" | "responding";
+  started_at_ms: number;
+  updated_at_ms: number;
+  received_characters: number;
+};
+
 export type AgentMessage = {
-  info: { id: string; role: string; agent?: string; error?: unknown };
+  info: { id: string; role: string; agent?: string; error?: unknown; model_activity?: ModelActivity };
   parts: {
     id: string;
     type: string;

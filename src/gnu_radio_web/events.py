@@ -32,7 +32,10 @@ class Events:
                 queue.get_nowait()
             queue.put_nowait(event)
         for design_id in tuple(self.designs[task_id]):
-            self.publish(design_id, "design_activity", source_type=kind)
+            if kind in {"agent_message", "agent_progress"}:
+                self.publish(design_id, kind, **data)
+            else:
+                self.publish(design_id, "design_activity", source_type=kind)
 
     @asynccontextmanager
     async def subscribe(self, task_id):

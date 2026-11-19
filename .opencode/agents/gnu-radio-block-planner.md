@@ -94,6 +94,10 @@ declaration. Use websearch for primary references
 when needed; web results cannot prove local installation or device presence.
 Use observed IDs and defaults for installed blocks, and the declared IDs for EPB ports.
 Use observed environment snapshot and device IDs.
+Declare input file encodings in assets.format (f32_le, cf32_le, wav_pcm16),
+and required sample_rate_hz/channels in metadata. EPB file readers must match
+these declarations. Fixture encoding failures identify a host capability gap or
+an input-reader conflict; use the tool's input_contract to distinguish them.
 Use project-relative asset paths (root is the project directory); the backend
 resolves paths for generation and execution. Use webfetch for a known source URL.
 Ask necessary signal clarifications before review. Never invent hardware or

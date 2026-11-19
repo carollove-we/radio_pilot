@@ -40,6 +40,10 @@ Analyst 最后只需引用 simulation_report_id，省略 prediction_results；�
 
 IR、实验和审查文档通过标准输入交给 Python。IR 和原图审查的工具回执只返回已登记的版本、状态和读取入口。实验审查退回 Planner 时，`revision_basis.lineage` 提供当前父 IR 和审查 ID，提交时从 `available_finding_codes` 选择本次修正的编号加入 `addressed_findings`。
 
+输入资产使用 `assets.format` 声明 `f32_le`、`cf32_le` 或 `wav_pcm16`，支持多种编码的读取者可声明这些值的数组，采样率和声道约束放在 `metadata.sample_rate_hz/channels`。旧描述性标签在读取时归一化。宿主返回 `fixture_contract.inputs`，汇总资产声明、同一资产的全部文件读取者和生成器能力，给出允许编码、单一默认编码、适用波形及约束来源。原生读取块按文件接口检查，EPB 的声明由 Reviewer 与源码核对。
+
+Analyst 在提交时选择允许编码并冻结信号、测量和预测。宿主在保存实验之前拒绝格式、采样率或声道冲突，错误含具体资产、读取者和候选。WAV 夹具写入真实 RIFF/PCM16 容器，检查头和完整帧数据，并对完整文件计算哈希。量化为 `round(x*32768)` 后限幅至 `[-32768,32767]`。输入均由夹具提供，编码能力缺失时从实验设计阶段处理。
+
 对突发检测类图，实验夹具支持 `complex_multitone_burst`，可固定正负基带中心、出现时间、带宽和噪声种子。预先冻结正例的数量、起止、中心与带宽和负例的零事件预测。GNU Radio 分别导入每个 EPB 节点。多个节点汇总到同一文件时，需要同一个跨模块锁保护整个读、合并和写回过程。
 
 ## 阅读凭据

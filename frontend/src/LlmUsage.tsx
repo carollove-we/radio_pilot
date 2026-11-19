@@ -4,6 +4,7 @@ import { api, taskPath } from "./api";
 type Tokens = {
   calls: number;
   missing_usage: number;
+  incomplete_reasons?: Record<string, number>;
   missing_output_breakdown: number;
   input_tokens: number;
   output_tokens: number;
@@ -80,9 +81,19 @@ export function LlmUsage({ id, active }: { id: string; active: boolean }) {
             result.missing_output_breakdown > 0) && (
             <p className="notice">
               {result.missing_usage > 0 &&
-                `${format(result.missing_usage)} calls have incomplete usage. `}
+                `${format(result.missing_usage)} calls have incomplete usage because the provider did not return token counts. `}
               {result.missing_output_breakdown > 0 &&
                 `${format(result.missing_output_breakdown)} calls lack an output split.`}
+            </p>
+          )}
+          {result.missing_usage > 0 && result.incomplete_reasons && (
+            <p className="notice">
+              {Object.entries(result.incomplete_reasons).map(([reason, count]) =>
+                `${({ aborted: "Cancelled", transport_error: "Transport error", timeout: "Timed out",
+                  stream_incomplete: "Incomplete stream", http_error: "HTTP error", context_overflow: "Context overflow",
+                  provider_error: "Provider error", unknown: "Unspecified" } as Record<string, string>)[reason] ?? reason}: ${format(count)}`
+              ).join(" · ")}
+              . Totals include only reported usage; missing counts are unknown.
             </p>
           )}
           <ul className="usage-roles" aria-label="Tokens by role">

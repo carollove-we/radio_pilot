@@ -7,6 +7,8 @@ from gnu_radio_artifact_schema import validate_dsp_experiment
 from gnu_radio_artifacts import content_id, read_object, utc_now
 from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_flowgraph_ir.assets import bound_asset_ids
+from gnu_radio_flowgraph_ir.file_formats import encodings, timing
+from .fixtures import contracts, validate as validate_fixtures
 from gnu_radio_flowgraph_ir.current import (
     invalidate_after,
     require_task_epoch,
@@ -73,8 +75,15 @@ def validate(workflow, document, *, check_writers=False):
                 source, capture = original_assets[asset_id], captures.get(asset_id)
                 if capture is None or capture["direction"] != source["direction"]:
                     raise ValueError(f"EPB {node['id']} requires original {source['direction']} asset {asset_id}")
-                if "format" in source and capture.setdefault("format", source["format"]) != source["format"]:
-                    raise ValueError(f"EPB {node['id']} asset {asset_id} must preserve the original format")
+                if "format" in source:
+                    expected = encodings(source["format"])
+                    actual = encodings(capture.setdefault("format", source["format"]))
+                    if not actual.issubset(expected):
+                        raise ValueError(f"EPB {node['id']} asset {asset_id} must preserve the original format")
+                for key, value in timing(source).items():
+                    metadata = capture.setdefault("metadata", {})
+                    if metadata.setdefault(key, value) != value:
+                        raise ValueError(f"EPB {node['id']} asset {asset_id} must preserve {key}")
             exercised.add(reference)
             continue
         if reference is not None:
@@ -84,7 +93,8 @@ def validate(workflow, document, *, check_writers=False):
             raise ValueError("experiment cannot use hardware, GUI or network blocks")
     if missing := sorted(set(original_epbs) - exercised):
         raise ValueError(f"experiment must include original EPBs: {', '.join(missing)}")
-    FlowgraphReferenceValidator().validate(graph, index, environment)
+    ports = {}
+    FlowgraphReferenceValidator().validate(graph, index, environment, resolved_ports=ports)
     if check_writers:
         require_output_bindings(graph)
     plan = document["simulation_plan"]
@@ -106,6 +116,8 @@ def validate(workflow, document, *, check_writers=False):
             and asset["path"] != "fixture://" + asset["id"]
         ):
             raise ValueError("experiment input must use fixture://asset_id")
+    if check_writers:
+        validate_fixtures(plan["fixtures"], graph, ports)
     transient = {**document, "simulation_plan": {**plan, "assets": graph["assets"]}}
     validate_predictions(transient)
     if any(p["asset_id"] not in outputs for p in plan["predictions"]):
@@ -256,4 +268,8 @@ def context(workflow, *, verify_assets=True):
         "review": review,
         "review_required": review is None,
         "simulation_ports": FlowgraphReferenceValidator().resolve_ports(graph, index),
+        "fixture_contract": {
+            **base["fixture_contract"],
+            "inputs": contracts(graph, FlowgraphReferenceValidator().resolve_ports(graph, index)),
+        },
     }

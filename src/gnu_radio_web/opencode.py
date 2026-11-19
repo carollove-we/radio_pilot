@@ -14,6 +14,7 @@ from .activity import message_activity
 from .agent_process import stop_tools, task_tools
 from .agents import invocation_messages, public_events, snapshot
 from .errors import WebError
+from .streaming import LiveMessages
 
 
 class OpenCode:
@@ -43,6 +44,7 @@ class OpenCode:
         self.configuration_lock = asyncio.Lock()
         self._activity_sync = None
         self._agent_cache = {}
+        self.live_messages = LiveMessages()
 
     async def request(self, method, path, **kwargs):
         try:
@@ -247,11 +249,13 @@ class OpenCode:
         self.events.publish(task_id, "agent_started")
 
     async def messages(self, session_id):
-        return await self.request(
+        messages = await self.request(
             "GET",
             f"/session/{session_id}/message",
             params={"directory": str(self.settings.root), "limit": 100},
         )
+
+        return self.live_messages.merge(session_id, messages)
 
     async def agents(self, task_id, session_id):
         children, statuses = await asyncio.gather(
@@ -284,7 +288,7 @@ class OpenCode:
                 f"/session/{sid}/message",
                 params={"directory": str(self.settings.root), "limit": 12},
             )
-            result = snapshot(child, messages, status, self.settings.runs / task_id)
+            result = snapshot(child, self.live_messages.merge(sid, messages), status, self.settings.runs / task_id)
             if result["status"] not in {"running", "idle"}:
                 self._agent_cache[sid] = (stamp, result)
             return result
@@ -458,6 +462,12 @@ class OpenCode:
                         if not task_id:
                             continue
                         kind = event.get("type", "")
+                        if kind == "message.part.updated":
+                            self.live_messages.update(part)
+                        if kind == "message.part.delta":
+                            if self.live_messages.delta(properties):
+                                self.events.publish(task_id, "agent_progress", session_id=session)
+                            continue
                         if kind == "session.updated" and session == self.repository.get(task_id)["session_id"]:
                             self.sync_title(task_id, info)
                             if self.refresh:
@@ -482,6 +492,8 @@ class OpenCode:
                                     delegation=part.get("tool") == "task",
                                 )
                         if kind == "message.updated":
+                            if info.get("time", {}).get("completed"):
+                                self.live_messages.finish(session, info.get("id"))
                             self.repository.reconcile_activity(
                                 task_id, message_activity(info)
                             )

@@ -373,14 +373,12 @@ class EvidenceReader:
                 raise EvidenceError("artifact content identity changed")
 
     def _response(self, content, objects) -> dict:
-        from gnu_radio_dsp_experiment.burst import CONTRACT
         return {
             "task_id": self.spec["task_id"],
             "scope": self.scope,
             "stage": self.stage,
             "context_id": self.context_id,
             **({
-                "burst_fixture_contract": CONTRACT,
                 "write_basis": {
                     "expected_epoch": (self.content.get("task_binding") or {}).get("epoch"),
                     "expected_experiment_id": (self.content.get("experiment") or {}).get("artifact", {}).get("experiment_id"),

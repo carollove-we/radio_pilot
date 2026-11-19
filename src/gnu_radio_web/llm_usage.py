@@ -16,6 +16,7 @@ def _totals():
     return {
         "calls": 0,
         "missing_usage": 0,
+        "incomplete_reasons": {},
         "missing_output_breakdown": 0,
         "known": dict.fromkeys(TOKEN_FIELDS, 0),
         **dict.fromkeys(TOKEN_FIELDS, 0),
@@ -62,6 +63,19 @@ def usage_summary(root, conversation_id, root_session_id):
                         or values["output_tokens"] is None
                     ):
                         bucket["missing_usage"] += 1
+                        reason = row.get("finish_reason") or "unknown"
+                        if reason not in {
+                            "aborted",
+                            "timeout",
+                            "transport_error",
+                            "stream_incomplete",
+                            "http_error",
+                            "context_overflow",
+                            "provider_error",
+                        }:
+                            reason = "unknown"
+                        reasons = bucket["incomplete_reasons"]
+                        reasons[reason] = reasons.get(reason, 0) + 1
                     elif (
                         values["reasoning_tokens"] is None
                         or values["other_output_tokens"] is None

@@ -101,70 +101,33 @@
         "assets": {
           "type": "array",
           "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "id",
-              "kind",
-              "direction",
-              "path"
-            ],
-            "properties": {
-              "id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "kind": {
-                "const": "file"
-              },
-              "direction": {
-                "enum": [
-                  "input",
-                  "output"
-                ]
-              },
-              "path": {
-                "type": "string",
-                "minLength": 1
-              },
-              "format": {
-                "type": "string",
-                "minLength": 1
-              },
-              "sha256": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "metadata": {
-                "type": "object"
-              }
-            },
-            "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "direction": {
-                      "const": "input"
+              "$ref": "#/$defs/asset",
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "direction": {
+                        "const": "input"
+                      }
                     }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "path": {
-                      "pattern": "^fixture://"
+                  },
+                  "then": {
+                    "properties": {
+                      "path": {
+                        "pattern": "^fixture://"
+                      }
                     }
-                  }
-                },
-                "else": {
-                  "properties": {
-                    "path": {
-                      "pattern": "^(?:/tmp/|[^/])"
+                  },
+                  "else": {
+                    "properties": {
+                      "path": {
+                        "pattern": "^(?:/tmp/|[^/])"
+                      }
                     }
                   }
                 }
-              }
-            ]
-          }
+              ]
+            }
         },
         "variables": {
           "type": "array",
@@ -612,6 +575,7 @@
         "offset_imag",
         "phase_rad"
       ],
+      "allOf": [{"if": {"properties": {"sample_format": {"const": "wav_pcm16"}}}, "then": {"properties": {"waveform": {"const": "real_cosine"}, "offset_imag": {"const": 0}, "sample_rate_hz": {"type": "integer"}}}}],
       "if": {"properties": {"waveform": {"const": "complex_multitone_burst"}}},
       "then": {"required": ["burst"], "properties": {"sample_format": {"const": "cf32_le"}}},
       "else": {"not": {"required": ["burst"]}, "properties": {"frequency_hz": {"minimum": 0}}},
@@ -640,12 +604,7 @@
             "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295}
           }
         },
-        "sample_format": {
-          "enum": [
-            "f32_le",
-            "cf32_le"
-          ]
-        },
+        "sample_format": {"enum": ["f32_le", "cf32_le", "wav_pcm16"], "description": "Choose from fixture_contract.inputs[asset_id].allowed_encodings; waveform and file reader constraints are checked by the host."},
         "sample_rate_hz": {
           "type": "number",
           "exclusiveMinimum": 0
@@ -700,10 +659,7 @@
           "type": "string",
           "minLength": 1
         },
-        "format": {
-          "type": "string",
-          "minLength": 1
-        },
+        "format": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["f32_le", "cf32_le", "wav_pcm16"]}}], "description": "File encoding contract. Use f32_le, cf32_le or wav_pcm16 for generated inputs, or an array of these encodings when the reader supports alternatives. Saved descriptive labels remain readable. Declare required sample_rate_hz and channels in metadata."},
         "sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"

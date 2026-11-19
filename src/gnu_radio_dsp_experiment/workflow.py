@@ -57,6 +57,7 @@ from gnu_radio_validation import file_digest as _sha256
 
 from .design import validate_predictions
 from .fixture_cache import FixtureCache
+from .fixtures import CAPABILITIES, contracts as input_contracts, validate as validate_fixtures, verify_file, wav_bytes
 from .failures import current_failure, execution_step, require_execution, verify_failure_report
 from .measurements import (
     measure_program,
@@ -123,7 +124,11 @@ def _fixture_bytes(spec: dict[str, Any]) -> bytes:
         raise ValueError("fixture frequency must lie within [0, Nyquist)")
     if spec["waveform"] == "complex_exponential" and spec["sample_format"] != "cf32_le":
         raise ValueError("complex exponential fixture requires cf32_le")
-    if spec["sample_format"] == "f32_le" and spec["offset_imag"] != 0:
+    if spec["sample_format"] not in CAPABILITIES:
+        raise ValueError("unsupported fixture encoding")
+    if spec["sample_format"] == "wav_pcm16":
+        wav_bytes(b"", rate)
+    if spec["sample_format"] != "cf32_le" and spec["offset_imag"] != 0:
         raise ValueError("real float32 fixture cannot represent an imaginary offset")
     result = bytearray()
     for sample in range(spec["sample_count"]):
@@ -138,14 +143,16 @@ def _fixture_bytes(spec: dict[str, Any]) -> bytes:
         try:
             if spec["sample_format"] == "cf32_le":
                 result.extend(struct.pack("<ff", real, imaginary))
+            elif spec["sample_format"] == "wav_pcm16":
+                result.extend(struct.pack("<h", min(32767, max(-32768, round(real * 32768)))))
             else:
                 result.extend(struct.pack("<f", real))
         except (OverflowError, struct.error) as error:
             raise ValueError("fixture samples exceed float32 range") from error
-    return bytes(result)
+    return wav_bytes(bytes(result), rate) if spec["sample_format"] == "wav_pcm16" else bytes(result)
 
 
-_FIXTURE_IMPLEMENTATION = hashlib.sha256((inspect.getsource(_fixture_bytes) + inspect.getsource(burst_bytes)).encode()).hexdigest()
+_FIXTURE_IMPLEMENTATION = hashlib.sha256((inspect.getsource(_fixture_bytes) + inspect.getsource(burst_bytes) + inspect.getsource(wav_bytes)).encode()).hexdigest()
 
 
 def _fixture_digest(serialized_spec: str, cache_dir: Path) -> str:
@@ -217,11 +224,10 @@ class DspExperimentWorkflow:
             "resolved_ports": FlowgraphReferenceValidator().resolve_ports(original, index),
             "block_descriptions": [block for block in index['blocks'] if block['id'] in selected],
             "fixture_contract": {
-                "generator": self.FIXTURE_GENERATOR,
-                "theta": "2*pi*frequency_hz*n/sample_rate_hz + phase_rad",
-                "real": "offset_real + amplitude*cos(theta)",
-                "imaginary": "offset_imag + amplitude*sin(theta) for complex_exponential; otherwise offset_imag",
-                "encoding": "little-endian float32; cf32_le stores interleaved real and imaginary",
+                "capabilities": CAPABILITIES,
+                "inputs": input_contracts(original, FlowgraphReferenceValidator().resolve_ports(original, index)),
+                "signal": "theta=2*pi*frequency_hz*n/sample_rate_hz+phase_rad; real=offset_real+amplitude*cos(theta); complex_exponential adds amplitude*sin(theta) to offset_imag",
+                "selection": "Choose each fixture sample_format from its input's allowed_encodings. default_encoding is supplied for one choice. Input adapters may differ in a proposed experiment; the host recomputes contracts from its actual readers. Check inherited EPBs and required file semantics.",
             },
             "measurement_contract": {
                 "owner": "Analyst defines metric names, JSON value types, frozen expected values or ranges, units and measurement source; there is no predefined metric-name list.",
@@ -239,6 +245,8 @@ class DspExperimentWorkflow:
 
     def fixture_generator(self, document):
         fixtures = document["simulation_plan"]["fixtures"]
+        if any(f["sample_format"] == "wav_pcm16" for f in fixtures):
+            return "analytical-input/v2"
         return BURST_GENERATOR if any(f["waveform"] == BURST_WAVEFORM for f in fixtures) else self.FIXTURE_GENERATOR
 
     def _experiment_id(self, document: dict[str, Any], clearance_id: str) -> str:
@@ -248,7 +256,7 @@ class DspExperimentWorkflow:
                                       "capture_layout": self.CAPTURE_LAYOUT})
 
     def fixture_path(self, experiment_id, asset_id, sample_format):
-        suffix = ".cf32" if sample_format == "cf32_le" else ".f32"
+        suffix = {"cf32_le": ".cf32", "f32_le": ".f32", "wav_pcm16": ".wav"}[sample_format]
         filename = hashlib.sha256(asset_id.encode()).hexdigest()[:16] + suffix
         return self.state_dir / "dsp-experiments" / experiment_id / "fixtures" / filename
 
@@ -284,6 +292,7 @@ class DspExperimentWorkflow:
                         staged.unlink(missing_ok=True)
             if not path.is_file() or path.is_symlink() or _sha256(path) != digest:
                 raise ValueError(f"generated DSP fixture missing or modified: {path}")
+            verify_file(path, fixture)
             asset["path"] = relative_path(path)
             asset["sha256"] = digest
 
@@ -433,6 +442,10 @@ class DspExperimentWorkflow:
                 if not self.evidence_reader(scope).covered(review_id):
                     from gnu_radio_review.evidence import EvidenceError
                     raise EvidenceError("current approval needs a complete-evidence review", scope=scope, review_id=review_id)
+        if for_execution:
+            graph = experiment["simulation_flowgraph"]
+            validate_fixtures(experiment["document"]["simulation_plan"]["fixtures"], graph,
+                              FlowgraphReferenceValidator().resolve_ports(graph, _json(self.block_index)))
         return experiment, review
 
     def experiment_directory(self, experiment: dict[str, Any]) -> Path:

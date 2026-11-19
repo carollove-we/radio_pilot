@@ -43,6 +43,7 @@ export function Chat({
   const messages = useQuery({
     queryKey: ["messages", id],
     queryFn: () => api<AgentMessage[]>(taskPath(id) + "/messages"),
+    refetchInterval: agentRunning ? 2000 : false,
   });
   useLayoutEffect(() => {
     if (!visible) {
@@ -139,6 +140,7 @@ export function Chat({
             activity={current}
             delegation={delegation}
             plannerTool={plannerTool}
+            modelActivity={latest?.info.model_activity}
           />
         )
       )}

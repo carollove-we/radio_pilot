@@ -45,6 +45,9 @@ measurement source and output types, and precommitted predictions/tolerances.
 Verify measured values come from captures and are not theoretical constants.
 Check that inherited EPB file references resolve to the same asset IDs, each
 capture has a bound writer and measurements read the task-local capture paths.
+Compare EPB file-reading code with the asset's declared encoding, rate and channels.
+Check fixture_contract for every reader of an input. File format and decoded stream
+dtype are separate constraints. Account for PCM16 quantization in WAV predictions.
 A chain-consistency or zero-event test cannot cover requested event values.
 For burst measurements, require a positive fixture with known time and signed
 center frequency and checks of populated capture fields. If required coverage

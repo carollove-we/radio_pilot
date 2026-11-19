@@ -228,3 +228,17 @@ it("follows Planner switching from Reviewer to Analyst", () => {
   expect(screen.getByRole("status").textContent).toContain("当前：Planner");
   expect(screen.getByRole("status").textContent).toContain("编译流图");
 });
+
+it("shows live model phases and gives an active tool priority", () => {
+  const progress = { phase: "reasoning" as const, started_at_ms: Date.now(),
+    updated_at_ms: Date.now(), received_characters: 5 };
+  const { rerender } = render(<CurrentAgent modelActivity={progress} />);
+  expect(screen.getByText("模型正在推理")).toBeTruthy();
+  rerender(<CurrentAgent modelActivity={{ ...progress, phase: "responding" }} />);
+  expect(screen.getByText("模型正在生成回复")).toBeTruthy();
+  rerender(<CurrentAgent activity={{
+    session_id: "child", agent: "simulation-analyst", status: "running",
+    model_activity: progress, tool: { name: "gnu-radio-dsp-experiment_execute", status: "running" },
+  }} />);
+  expect(screen.queryByText("模型正在推理")).toBeNull();
+});

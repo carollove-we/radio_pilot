@@ -62,7 +62,10 @@ and an optional `label`. Stream IDs are `"0"`, `"1"`, etc. Use the GRC dtype nam
 `domain` and `dtype` both `message`, and `vlen: 1`. Bind public constructor
 arguments of `class blk` through node `parameters` with typed literals, variable
 references, or `asset_ref` for file paths. Record a file's direction, format and
-delivery path in `assets`. The constructor only stores the path. Read or write
+delivery path in `assets`. For generated inputs use format `f32_le`, `cf32_le`
+or `wav_pcm16`, or an array of these when the reader accepts alternatives.
+Declare required sample_rate_hz and channels in asset metadata.
+EPB readers must implement the declared file encoding. The constructor only stores the path. Read or write
 files during `start()`, `work()` or `stop()`. Export finite-stream aggregates
 from `stop()`, after the scheduler consumes the available samples. Use an integer
 `vlen` or `{"parameter_ref": "fft_size"}` referencing a positive integer binding.
@@ -87,8 +90,10 @@ IDs rather than user-message IDs. Also cite original_ir when relying on its fact
 Submit with current expected_epoch and expected_experiment_id (null before the
 first experiment). Experiment replacements have their own increasing generation,
 so restoring a method does not revive its old review. Use generated fixture:// inputs and task-private relative output captures.
-For burst tests use the context's burst_fixture_contract for a known positive
-event as well as a negative control. Analyst owns inputs, measurements and analytic predictions. Reviewer
+Choose each fixture's sample_format from fixture_contract.inputs[].allowed_encodings;
+the host combines the asset declaration, every file reader and generator support.
+A float stream port alone does not determine the file container. Use the
+per-input generators for waveform choices and burst_example when relevant. Analyst owns inputs, measurements and analytic predictions. Reviewer
 checks the complete method against the requirements and approved original,
 including functional coverage and simulation substitutions. Keep review records
 short; do not repeat the graph or measurement source in their summaries.

@@ -3,12 +3,13 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import { Badge } from "./Status";
 import { MessageMarkdown } from "./MessageMarkdown";
-import type { AgentMessage } from "./types";
+import type { AgentMessage, ModelActivity } from "./types";
 
 export type Activity = {
   session_id: string;
   agent: string;
   status: string;
+  model_activity?: ModelActivity | null;
   tool?: { name: string; status: string; error?: string };
 };
 type Event = {
@@ -68,15 +69,23 @@ export function CurrentAgent({
   activity,
   delegation,
   plannerTool,
+  modelActivity,
 }: {
   activity?: Activity;
   delegation?: Part;
   plannerTool?: Part;
+  modelActivity?: ModelActivity;
 }) {
   const role =
     delegation?.state?.input?.subagent_type ||
     activity?.agent ||
     "gnu-radio-block-planner";
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const progress = activity?.model_activity ?? (activity || delegation ? undefined : modelActivity);
   const working =
     activity?.tool?.status === "running" ||
     activity?.tool?.status === "pending";
@@ -93,7 +102,9 @@ export function CurrentAgent({
         <span>
           {working
             ? workLabel(activity?.tool?.name)
-            : activity
+            : progress
+              ? progress.phase === "reasoning" ? "模型正在推理" : "模型正在生成回复"
+              : activity
               ? "正在生成回复或整理阶段结果"
               : delegation
                 ? "正在启动子 Agent"
@@ -101,6 +112,12 @@ export function CurrentAgent({
                   ? workLabel(plannerTool.tool)
                   : "正在规划下一步"}
         </span>
+        {progress && !working && (
+          <small>
+            已持续 {Math.max(0, Math.floor((now - progress.started_at_ms) / 1000))} 秒
+            {progress.received_characters === 0 && " · 等待模型内容"}
+          </small>
+        )}
         {delegation?.state?.input?.description && (
           <small>{delegation.state.input.description}</small>
         )}

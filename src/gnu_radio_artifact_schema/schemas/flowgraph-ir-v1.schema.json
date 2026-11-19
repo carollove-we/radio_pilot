@@ -60,7 +60,7 @@
           "kind": {"const": "file"},
           "direction": {"enum": ["input", "output"]},
           "path": {"type": "string", "minLength": 1},
-          "format": {"type": "string", "minLength": 1},
+          "format": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["f32_le", "cf32_le", "wav_pcm16"]}}], "description": "File encoding contract. Use f32_le, cf32_le or wav_pcm16 for generated inputs, or an array of these encodings when the reader supports alternatives. Saved descriptive labels remain readable. Declare required sample_rate_hz and channels in metadata."},
           "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
           "metadata": {"type": "object"}
         }

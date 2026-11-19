@@ -372,3 +372,19 @@ it("supports batch queries in gnu-radio-blocks_search and block_ids in gnu-radio
   ).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
 });
 
+
+it("accepts declared encoding alternatives and PCM16 WAV fixtures while rejecting complex WAVs", async () => {
+  const execute = vi.fn(async () => "recorded");
+  const submit = jsonTool("gnu-radio-dsp-experiment_submit", { description: "submit", execute });
+  const document = structuredClone(fixtures.experiment);
+  document.simulation_flowgraph.assets[0].format = ["f32_le", "wav_pcm16"];
+  const fixture = document.simulation_plan.fixtures[0];
+  fixture.sample_format = "wav_pcm16";
+  fixture.waveform = "real_cosine";
+  await submit.execute({ task_id, expected_epoch: 2, expected_experiment_id: null, document } as never, ctx);
+  fixture.waveform = "complex_exponential";
+  await expect(submit.execute({
+    task_id, expected_epoch: 2, expected_experiment_id: null, document,
+  } as never, ctx)).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
+  expect(execute).toHaveBeenCalledTimes(1);
+});

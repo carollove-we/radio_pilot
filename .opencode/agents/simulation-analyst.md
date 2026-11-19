@@ -23,6 +23,12 @@ Use installed block IDs and catalog enum keys; inspect parameter-bound ports.
 Cite current requirement IDs in input_basis. Derive representative signals from
 the requirements, not from the Planner's selected chain. Mark assumptions.
 Use fixture://asset_id for every input and relative capture names for outputs.
+Choose sample_format from fixture_contract.inputs[].allowed_encodings and a waveform
+from that input's generators. A single choice has default_encoding. Respect the
+declared rate and channels. A raw f32 stream and a PCM16 WAV both decode to float,
+so inspect the file reader contract. For a proposed adapter the host recomputes
+compatibility at submit. Empty choices identify an unsupported encoding or a
+reader conflict; return the supplied input_contract diagnostic to Planner.
 Bind every File Source/Sink file parameter with asset_ref. An original_epb
 inherits its file bindings by asset ID. Declare the same asset IDs with fixture
 URIs or relative capture names. Every declared capture must have a bound writer.

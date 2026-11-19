@@ -77,7 +77,7 @@ class UsageApiTests(unittest.TestCase):
                 "output_tokens": 2,
                 "total_tokens": 15,
             }
-            missing = {**base, "call_id": "3", "role": "gnu-radio-block-planner"}
+            missing = {**base, "call_id": "3", "role": "gnu-radio-block-planner", "finish_reason": "aborted"}
             unrelated = {**sample, "call_id": "4", "root_session_id": "other"}
             log = root / ".cache/gnu-radio-usage" / f"{root_id}.jsonl"
             log.parent.mkdir(parents=True)
@@ -108,6 +108,7 @@ class UsageApiTests(unittest.TestCase):
                             )
                         ),
                     )
+                    self.assertEqual({"aborted": 1}, value["incomplete_reasons"])
                     self.assertEqual(2, len(value["roles"]))
                     self.assertEqual(0, value["roles"][1]["known"]["reasoning_tokens"])
                 self.assertEqual(
