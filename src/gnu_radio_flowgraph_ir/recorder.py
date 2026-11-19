@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from .embedded import expand_embedded_nodes
 from .validator import FlowgraphReferenceValidator
 
 
@@ -29,7 +30,7 @@ class FlowgraphIrRecorder:
         source_review: dict[str, Any] | None = None,
         source_failure: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        document = copy.deepcopy(document)
+        document = expand_embedded_nodes(copy.deepcopy(document))
         document.setdefault("validation", {"status": "not_run"})
         checked = self.validator.validate(document, block_index, environment)
         lineage_checked = self._validate_revision_lineage(
@@ -122,6 +123,7 @@ class FlowgraphIrRecorder:
         content = copy.deepcopy(document)
         content.pop("artifact", None)
         if prefix == "flowgraph-ir":
+            expand_embedded_nodes(content)
             content.setdefault("validation", {"status": "not_run"})
         fingerprint = json.dumps(
             content,

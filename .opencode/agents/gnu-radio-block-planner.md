@@ -81,9 +81,15 @@ Use the returned artifact task ID for all further tools. These rules apply even
 before loading the workflow skill.
 
 During planning, read task scope once and scan the environment. Use
-gnu-radio-blocks_search and gnu-radio-blocks_describe for selected installed
-blocks. For a custom Embedded Python Block, declare epy_block directly in the
-original IR using the workflow skill. EPB source and ports come from that node
+gnu-radio-blocks_search (with `queries` for batch search) and gnu-radio-blocks_describe
+(with `block_ids` for batch describe) for selected installed blocks. For a custom
+Embedded Python Block, declare epy_block directly in the original IR using the
+workflow skill; if multiple EPB nodes share the same class, declare `embedded_python`
+on the first EPB node and reference it with `original_epb` on the others.
+`workflow_design_create`, `flowgraph-ir_emit` and `task` return `task_binding`,
+`write_basis` and `next_stage` (plus verified `delivery` on `release`); proceed
+directly to the next action without redundant `workflow_status`, `context_read(scope=original|experiment)`,
+or report `*_get` calls. EPB source and ports come from that node
 declaration. Use websearch for primary references
 when needed; web results cannot prove local installation or device presence.
 Use observed IDs and defaults for installed blocks, and the declared IDs for EPB ports.

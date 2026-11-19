@@ -122,7 +122,7 @@ class BlockIndex:
                     parameter["id"]
                     for parameter in record.get("parameters", [])
                     if not parameter.get("has_default", False)
-                ],
+                ][:12],
             })
         results.sort(key=lambda item: (-item["score"], item["id"]))
         return {
@@ -183,14 +183,23 @@ class BlockIndex:
             "parameters": 1.3,
             "documentation": 0.7,
         }
+        caps = {"parameters": 1, "ports": 2, "documentation": 2}
         fields = self._documents[record["id"]]
         score = 0.0
         matched: list[str] = []
+        name_hits = 0
         for term in terms:
-            term_score = sum(weights[name] * tokens.count(term) for name, tokens in fields.items())
+            term_score = sum(
+                weights[name] * min(tokens.count(term), caps.get(name, 3))
+                for name, tokens in fields.items()
+            )
             if term_score:
                 score += self._idf.get(term, 1.0) * term_score
                 matched.append(term)
+                if term in fields["id"] or term in fields["label"]:
+                    name_hits += 1
+        if name_hits > 1:
+            score += 10.0 * name_hits
 
         record_concepts = set(record.get("semantics", {}).get("concepts", []))
         concept_matches = sorted(record_concepts.intersection(concepts))

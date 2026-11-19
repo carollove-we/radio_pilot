@@ -97,6 +97,11 @@
             "additionalProperties": {"$ref": "#/$defs/parameter_binding"}
           },
           "embedded_python": {"$ref": "#/$defs/embedded_python"},
+          "original_epb": {
+            "type": "string",
+            "minLength": 1,
+            "description": "For epy_block, optional ID of another epy_block node in this flowgraph to reuse its embedded_python source and ports while supplying this node's own parameters."
+          },
           "notes": {"type": "string"}
         }
       }

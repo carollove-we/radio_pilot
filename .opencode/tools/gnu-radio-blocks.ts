@@ -49,36 +49,58 @@ async function runBlockTool(
 
 export const search = jsonTool("gnu-radio-blocks_search", {
   description:
-    "Search installed GNU Radio GRC blocks by DSP intent and port/module filters. Custom EPBs are declared directly in the original IR.",
+    "Search installed GNU Radio GRC blocks by DSP intent and port/module filters (supports single query or batch queries). Custom EPBs are declared directly in the original IR.",
 
   async execute(args, context) {
-    if (epbQueries.has(args.query.trim().toLowerCase())) return epbGuidance;
-    const command = ["search", args.query, "--limit", String(args.limit ?? 10)];
-    if (args.module) command.push("--module", args.module);
-    if (args.input_type) command.push("--input-type", args.input_type);
-    if (args.output_type) command.push("--output-type", args.output_type);
-    if (args.domain) command.push("--domain", args.domain);
-    if (args.concept) command.push("--concept", args.concept);
-    return runBlockTool(command, context);
+    const runOne = async (q: string) => {
+      if (epbQueries.has(q.trim().toLowerCase())) return epbGuidance;
+      const command = ["search", q, "--limit", String(args.limit ?? 5)];
+      if (args.module) command.push("--module", args.module);
+      if (args.input_type) command.push("--input-type", args.input_type);
+      if (args.output_type) command.push("--output-type", args.output_type);
+      if (args.domain) command.push("--domain", args.domain);
+      if (args.concept) command.push("--concept", args.concept);
+      return runBlockTool(command, context);
+    };
+    if (Array.isArray(args.queries) && !args.query) {
+      if (args.queries.length === 1) return runOne(args.queries[0]);
+      const searches = [];
+      for (const q of args.queries) {
+        searches.push(JSON.parse(await runOne(q)));
+      }
+      return JSON.stringify({ searches });
+    }
+    return runOne(args.query);
   },
 });
 
 export const describe = jsonTool("gnu-radio-blocks_describe", {
   description:
-    "Return the complete normalized parameter, port, documentation, semantic, and provenance record for one installed GNU Radio block ID.",
+    "Return the complete normalized parameter, port, documentation, semantic, and provenance record for one installed GNU Radio block_id (or batch block_ids).",
 
   async execute(args, context) {
-    if (epbQueries.has(args.block_id.trim().toLowerCase())) return epbGuidance;
     const state = stateForToolSession(context.worktree, context.sessionID);
-    return readContext(
-      state.taskID,
-      undefined,
-      context,
-      undefined,
-      undefined,
-      undefined,
-      args.reread,
-      ["--block-id", args.block_id],
-    );
+    const runOne = async (blockId: string) => {
+      if (epbQueries.has(blockId.trim().toLowerCase())) return epbGuidance;
+      return readContext(
+        state.taskID,
+        undefined,
+        context,
+        undefined,
+        undefined,
+        undefined,
+        args.reread,
+        ["--block-id", blockId.trim()],
+      );
+    };
+    if (Array.isArray(args.block_ids) && !args.block_id) {
+      if (args.block_ids.length === 1) return runOne(args.block_ids[0]);
+      const blocks = [];
+      for (const id of args.block_ids) {
+        blocks.push(JSON.parse(await runOne(id)));
+      }
+      return JSON.stringify({ task_id: state.taskID, blocks });
+    }
+    return runOne(args.block_id);
   },
 });

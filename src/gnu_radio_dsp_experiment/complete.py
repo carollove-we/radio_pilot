@@ -30,7 +30,18 @@ def require_output_bindings(graph):
         raise ValueError(f"experiment output assets need a writer bound with asset_ref: {', '.join(sorted(missing))}")
 
 
+def _normalize_simulation_graph(document):
+    if isinstance(document, dict) and isinstance(document.get("simulation_flowgraph"), dict):
+        graph = document["simulation_flowgraph"]
+        graph.setdefault("hardware_binding", {"required": False, "devices": []})
+        graph.setdefault("unresolved", [])
+        graph.setdefault("assumptions", [])
+        graph.setdefault("validation", {"status": "not_run"})
+    return document
+
+
 def validate(workflow, document, *, check_writers=False):
+    _normalize_simulation_graph(document)
     validate_dsp_experiment(document)
     original, clearance, index, environment = workflow.original()
     if document["flowgraph_ir_id"] != original["artifact"]["ir_id"]:

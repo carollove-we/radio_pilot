@@ -7,10 +7,6 @@ permission:
   gnu-radio-context_read: allow
   gnu-radio-dsp-experiment_submit: allow
   gnu-radio-dsp-experiment_execute: allow
-  gnu-radio-dsp-experiment_generate: allow
-  gnu-radio-dsp-experiment_compile: allow
-  gnu-radio-dsp-experiment_run: allow
-  gnu-radio-dsp-experiment_finalize: allow
   gnu-radio-dsp-experiment_report: allow
   gnu-radio-blocks_search: allow
   gnu-radio-blocks_describe: allow

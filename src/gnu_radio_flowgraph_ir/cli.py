@@ -195,6 +195,7 @@ def _record(args: argparse.Namespace) -> int:
                 "artifact": {"ir_id": artifact["artifact"]["ir_id"]},
                 "active_ir": active,
                 "changed": changed,
+                "next_stage": {"stage": "original_review", "subagent_type": "dsp-reviewer"},
                 "read_with": {"task_id": task_id, "scope": "task"},
             }, ensure_ascii=False))
             return 0

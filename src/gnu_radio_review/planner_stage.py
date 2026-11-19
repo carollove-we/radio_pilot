@@ -229,6 +229,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         "blocked_reason": feedback.get("document", feedback) if phase == "blocked" and feedback else None,
         "instruction": (
             f"Recommended stage={phase}; suggested role={agent or 'Planner'}; refs={json.dumps(references, separators=(',', ':'))}. "
+            "Delegate with the native task tool using subagent_type and a short goal; the host injects context_id automatically (do not call context_read with scope=original or experiment from Planner). "
             "Reuse the current IR; do not regenerate without a proven fault or changed request. "
             "Missing downstream artifacts are expected. Persisted results govern routing. "
         ),
@@ -388,6 +389,14 @@ def persisted_result(
             if stage == "experiment_design":
                 route = "awaiting_experiment_review"
             result.update(status="recorded", artifact_refs=refs, route=route)
+            next_stages = {
+                ("original_review", "plausible"): {"stage": "experiment_design", "subagent_type": "simulation-analyst"},
+                ("experiment_design", "awaiting_experiment_review"): {"stage": "experiment_review", "subagent_type": "dsp-reviewer"},
+                ("experiment_review", "approved"): {"stage": "experiment_execution", "subagent_type": "simulation-analyst"},
+                ("experiment_execution", "release"): {"stage": "release", "role": "gnu-radio-block-planner"},
+            }
+            if (stage, route) in next_stages:
+                result["next_stage"] = next_stages[(stage, route)]
             if stage == "experiment_execution" and route == "blocked":
                 blockage = document.get("blockage", {})
                 reason = blockage.get("reason") or document["summary"]

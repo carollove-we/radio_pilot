@@ -349,3 +349,26 @@ it("accepts a single complete experiment and confines effective snapshots to Pla
     }),
   ).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
 });
+
+it("supports batch queries in gnu-radio-blocks_search and block_ids in gnu-radio-blocks_describe", async () => {
+  for (const [name, args] of [
+    ["gnu-radio-blocks_search", { queries: ["file source", "multiply const"], limit: 3 }],
+    ["gnu-radio-blocks_search", { query: "file source" }],
+    ["gnu-radio-blocks_describe", { block_ids: ["blocks_file_source", "blocks_null_sink"] }],
+    ["gnu-radio-blocks_describe", { block_id: "blocks_file_source" }],
+  ] as const) {
+    const execute = vi.fn(async () => "ok");
+    const tool = jsonTool(name, { description: "test", execute });
+    await expect(tool.execute(args as never, ctx)).resolves.toBe("ok");
+    expect(execute).toHaveBeenCalledTimes(1);
+  }
+  const execute = vi.fn(async () => "ok");
+  const badSearch = jsonTool("gnu-radio-blocks_search", { description: "test", execute });
+  await expect(badSearch.execute({ limit: 3 } as never, ctx)).rejects.toThrow(
+    "TOOL_ARGUMENTS_INVALID",
+  );
+  await expect(
+    badSearch.execute({ query: "a", queries: ["b"] } as never, ctx),
+  ).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
+});
+

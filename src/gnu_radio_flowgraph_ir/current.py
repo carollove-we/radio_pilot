@@ -47,6 +47,21 @@ def invalidate_after(state_dir: Path, changed: str) -> None:
         seen.add(key)
         (state_dir / POINTERS[key]).unlink(missing_ok=True)
         pending.extend(DEPENDENTS.get(key, ()))
+    sources_path = state_dir / "review-evidence" / "sources.json"
+    if sources_path.is_file():
+        try:
+            bound = _read_object(sources_path)
+            scopes_to_clear = (
+                ("original", "experiment")
+                if changed == "task"
+                else ("experiment",)
+                if changed in {"original_review", "clearance", "experiment"}
+                else ()
+            )
+            if any(bound.pop(s, None) is not None for s in scopes_to_clear):
+                write_pointer(sources_path, bound)
+        except (OSError, ValueError):
+            pass
 
 
 

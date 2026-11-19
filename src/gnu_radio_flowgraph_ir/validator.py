@@ -7,7 +7,13 @@ from typing import Any
 
 from gnu_radio_artifact_schema import validate_flowgraph_draft
 
-from .embedded import EPB_ID, embedded_ports, resolve_embedded_parameters, validate_embedded
+from .embedded import (
+    EPB_ID,
+    embedded_ports,
+    expand_embedded_nodes,
+    resolve_embedded_parameters,
+    validate_embedded,
+)
 
 SIMPLE_DYNAMIC_TYPE = re.compile(
     r"^\$\{\s*([A-Za-z_][\w]*)(?:\.([A-Za-z_][\w]*))?\s*\}$"
@@ -29,6 +35,7 @@ class FlowgraphReferenceValidator:
         *, resolved_ports: dict | None = None,
     ) -> list[str]:
         validate_flowgraph_draft(document)
+        expand_embedded_nodes(document)
         self._check_snapshot_identity(document, block_index, environment)
 
         assets = self._unique_by_id(document["assets"], "asset")
@@ -97,6 +104,7 @@ class FlowgraphReferenceValidator:
 
     def resolve_ports(self, document: dict[str, Any], block_index: dict[str, Any]):
         """Resolve instance ports; only cases beyond static catalog checks need GRC."""
+        expand_embedded_nodes(document)
         blocks = {b["id"]: b for b in block_index["blocks"]}
         variables = {v["id"]: v for v in document["variables"]}
         assets = {a["id"]: a for a in document["assets"]}
@@ -284,15 +292,16 @@ class FlowgraphReferenceValidator:
                     and type(binding["value"]) is bool):
                 continue
             if options and (dtype == "enum" or kind == "catalog_symbol"):
+                allowed = ", ".join(str(o) for o in options[:12])
                 if kind != "catalog_symbol":
                     raise ValueError(
                         f"node {node['id']} parameter {parameter_id} must use "
-                        "a catalog_symbol binding"
+                        f"a catalog_symbol binding (allowed options: {allowed})"
                     )
                 if binding["value"] not in options:
                     raise ValueError(
                         f"node {node['id']} parameter {parameter_id} has unknown "
-                        f"catalog symbol: {binding['value']}"
+                        f"catalog symbol: {binding['value']} (allowed options: {allowed})"
                     )
             elif kind == "catalog_symbol" and binding["value"] != str(
                 definition.get("default")

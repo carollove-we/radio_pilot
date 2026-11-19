@@ -1,10 +1,40 @@
 """Embedded Python is part of the original IR, with a declared port contract."""
 
 import ast
+import copy
 import math
 
 EPB_ID = "epy_block"
 PORT_FIELDS = ("id", "domain", "dtype", "vlen")
+
+
+def expand_embedded_nodes(document: dict) -> dict:
+    nodes = document.get("nodes")
+    if not isinstance(nodes, list):
+        return document
+    defined = {
+        node.get("id"): node["embedded_python"]
+        for node in nodes
+        if isinstance(node, dict)
+        and node.get("block_id") == EPB_ID
+        and isinstance(node.get("embedded_python"), dict)
+    }
+    for node in nodes:
+        if not isinstance(node, dict) or "original_epb" not in node:
+            continue
+        reference = node.pop("original_epb")
+        if node.get("block_id") != EPB_ID:
+            raise ValueError(f"original_epb requires block_id={EPB_ID}")
+        if "embedded_python" in node:
+            raise ValueError(
+                f"EPB {node.get('id')} cannot declare both embedded_python and original_epb"
+            )
+        if reference not in defined:
+            raise ValueError(
+                f"EPB {node.get('id')} original_epb must reference an epy_block with embedded_python in this flowgraph: {reference}"
+            )
+        node["embedded_python"] = copy.deepcopy(defined[reference])
+    return document
 
 
 def _finite(value):

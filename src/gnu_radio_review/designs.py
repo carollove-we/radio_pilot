@@ -71,7 +71,18 @@ class DesignStore:
             catalog["designs"].append(metadata)
             catalog["active_design_id"] = identity
             write_pointer(self.conversation / "designs.json", catalog)
-            return {**metadata, "task_spec": read_object(state / "task-spec.json")}
+            spec = read_object(state / "task-spec.json")
+            return {
+                **metadata,
+                "task_id": identity,
+                "task_binding": read_object(state / "task-epoch.json"),
+                "write_basis": {
+                    "expected_epoch": 1,
+                    "expected_task_spec_id": spec["task_spec_id"],
+                    "expected_experiment_id": None,
+                },
+                "task_spec": spec,
+            }
 
     def state(self, design_id):
         if design_id not in {d["design_id"] for d in self.catalog()["designs"]}:

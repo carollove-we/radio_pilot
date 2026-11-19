@@ -142,6 +142,53 @@ class WorkflowInterfaceTests(unittest.TestCase):
         restored = EvidenceReader(self.state, "experiment", reader.content, self.spec, assembled=True)
         self.assertEqual(before, restored.context_id)
 
+    def test_intra_ir_original_epb_reuse_and_evidence_deduplication_fit_single_read(self):
+        from .test_embedded_python import CONFIGURED_SOURCE
+
+        epb_source = CONFIGURED_SOURCE + "\n# " + ("stft_burst_detector " * 220) + "\n"
+        inline_ir = flowgraph_document()
+        inline_ir["variables"].append({"id": "frame_width", "value_type": "integer", "value": 1})
+        base_epb = {
+            "source": epb_source,
+            "inputs": [{"id": "0", "domain": "stream", "dtype": "complex", "vlen": {"parameter_ref": "width"}}],
+            "outputs": [{"id": "0", "domain": "stream", "dtype": "float", "vlen": {"parameter_ref": "width"}}],
+        }
+        inline_ir["nodes"] = [inline_ir["nodes"][0]]
+        inline_ir["connections"] = []
+        for idx in range(10):
+            node_id = f"det{idx:02d}"
+            inline_ir["nodes"].append({
+                "id": node_id,
+                "block_id": "epy_block",
+                "description": f"Detector {idx}",
+                "embedded_python": copy.deepcopy(base_epb),
+                "parameters": {
+                    "width": {"kind": "variable_ref", "variable_id": "frame_width"},
+                    "gain": {"kind": "literal", "value_type": "number", "value": float(idx + 1)},
+                },
+            })
+            inline_ir["connections"].append({
+                "from": {"node": inline_ir["nodes"][0]["id"], "port": "0"},
+                "to": {"node": node_id, "port": "0"},
+            })
+        compact_ir = copy.deepcopy(inline_ir)
+        for node in compact_ir["nodes"][2:]:
+            node.pop("embedded_python")
+            node["original_epb"] = "det00"
+
+        self.assertEqual(
+            FlowgraphIrRecorder.content_id(inline_ir, "flowgraph-ir"),
+            FlowgraphIrRecorder.content_id(compact_ir, "flowgraph-ir"),
+        )
+        code, recorded = self.emit(compact_ir, 1)
+        self.assertEqual(0, code, recorded)
+        self.assertEqual(10, sum(1 for n in recorded["nodes"] if "embedded_python" in n))
+        reader = EvidenceReader(self.state, "original", {"flowgraph_ir": recorded}, self.spec)
+        response = reader.read("reviewer-s04", "dsp-reviewer")
+        self.assertTrue(response["complete"])
+        self.assertEqual([], response["required_artifacts"])
+        self.assertIn("definitions", response["content"])
+
 
 class DiagnosticInterfaceTests(unittest.TestCase):
     def test_measurement_errors_and_failed_values_reach_the_calling_agent(self):

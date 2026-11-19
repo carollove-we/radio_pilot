@@ -272,7 +272,9 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       }
     }
     if (claimedTaskID && claimedTaskID !== state.taskID) {
-      throw new Error("tool task_id is not the verified root session's task");
+      throw new Error(
+        `tool task_id is not the verified root session's task (active task_id=${state.taskID})`,
+      );
     }
     if (!current && captured.has(root.id)) {
       bindSessionState(sessionID, state);
@@ -614,10 +616,23 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
             throw new Error("An assigned Original Reviewer is required");
           const assigned = usageAssignments.get(input.sessionID)?.assignment
             ?? (await binding(state, input.sessionID)).assignment;
+          let validContext = assigned.context_id === output.args?.context_id;
+          if (!validContext && output.args?.context_id) {
+            const current = await readFile(
+              path.join(
+                state.stateDir,
+                "review-evidence",
+                "contexts",
+                "current-original_review.json",
+              ),
+              "utf8",
+            ).then(JSON.parse, () => null);
+            validContext = current?.context_id === output.args.context_id;
+          }
           if (
             assigned.stage !== "original_review" ||
             assigned.artifact_task_id !== state.taskID ||
-            assigned.context_id !== output.args?.context_id
+            !validContext
           )
             throw new Error("Environment comparison requires this session's assigned Original Review context");
           return;
@@ -726,6 +741,13 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
       }
     },
     "tool.execute.after": async (input, output) => {
+      if (input.tool.startsWith("gnu-radio-workflow_design_")) {
+        const root = await rootSession(input.sessionID);
+        const state = activeState(worktree, root.id);
+        captured.set(root.id, state);
+        bindSessionState(input.sessionID, state);
+        return;
+      }
       if (input.tool === "question") {
         const root = await rootSession(input.sessionID);
         captured.delete(root.id);

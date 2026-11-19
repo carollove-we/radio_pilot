@@ -28,14 +28,10 @@
         "intent",
         "target",
         "provenance",
-        "hardware_binding",
         "assets",
         "variables",
         "nodes",
-        "connections",
-        "unresolved",
-        "assumptions",
-        "validation"
+        "connections"
       ],
       "properties": {
         "schema_version": {
@@ -302,10 +298,13 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "parent_flowgraph_ir_id",
-            "source_review_id",
-            "addressed_findings"
+            "parent_flowgraph_ir_id"
           ],
+          "dependentRequired": {
+            "source_review_id": [
+              "addressed_findings"
+            ]
+          },
           "properties": {
             "parent_flowgraph_ir_id": {
               "type": "string",
@@ -334,14 +333,15 @@
               "properties": {
                 "kind": {
                   "enum": [
-                                        "experiment_review",
+                    "experiment_review",
                     "dsp_simulation",
-                    "original_compile"
+                    "original_compile",
+                    "execution_failure"
                   ]
                 },
                 "artifact_id": {
                   "type": "string",
-                  "pattern": "^(dsp-experiment-review|dsp-simulation-report|compile-report)-[0-9a-f]{16}$"
+                  "pattern": "^((dsp-experiment-review|dsp-simulation-report|compile-report)-[0-9a-f]{16}|evidence-[0-9a-f]{64})$"
                 }
               }
             }

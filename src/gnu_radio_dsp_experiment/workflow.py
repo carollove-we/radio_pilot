@@ -303,9 +303,10 @@ class DspExperimentWorkflow:
     @validated
     def submit(self, document: dict[str, Any], *, expected_epoch=None, expected_experiment_id=None) -> dict[str, Any]:
         from .failures import require_experiment_change
+        from .complete import _normalize_simulation_graph, submit
         require_experiment_change(self.state_dir)
+        _normalize_simulation_graph(document)
         validate_dsp_experiment(document)
-        from .complete import submit
         return submit(self, document, expected_epoch=expected_epoch, expected_experiment_id=expected_experiment_id)
 
 

@@ -48,9 +48,14 @@ and records analysis → Planner delivers verified artifacts. No core file, core
 submission or core review is used. Only v3 experiments are supported; create a
 current design instead of resuming old core/v1/v2 or standalone simulation routes.
 
-Use the installed block search and describe tools for catalog blocks. Create an
+Use the installed block search and describe tools for catalog blocks (use batch
+`queries` / `block_ids` to search or describe multiple blocks in one call). Create an
 Embedded Python Block directly in the original IR with `block_id: epy_block`, a
 node `description`, and the complete GNU Radio class in `embedded_python.source`.
+When multiple `epy_block` nodes in the original IR share the same Python class,
+declare `embedded_python` once on the first EPB node and set `original_epb` on
+the remaining EPB nodes to that first node's ID (omitting `embedded_python` while
+providing each node's own `parameters`).
 Declare `embedded_python.inputs` and `outputs` with `id`, `domain`, `dtype`, `vlen`
 and an optional `label`. Stream IDs are `"0"`, `"1"`, etc. Use the GRC dtype names
 (for example `float` for NumPy float32). For PMT ports use the registered name,
@@ -125,7 +130,11 @@ the Runner report for requested hardware acceptance criteria.
 For native task, use the suggested stage or prompt JSON with stage and a short goal.
 Formal stages are original_review, experiment_design, experiment_review and
 experiment_execution. Diagnostic assignments are read-only and cannot advance state.
-Children use the host's task_id/context_id and return concise persisted artifact refs.
+Children use the host's task_id/context_id and return concise persisted artifact refs
+and `next_stage`. The host injects `context_id` into `task` delegations automatically;
+Planner must not call `context_read(scope="original"|"experiment")` or `workflow_status`
+between normal stage transitions, nor call `compile_get`/`run_get`/`analysis_get`
+after a `release` result that already returns verified `delivery`.
 
 Analyst calls experiment_execute once with exact expected IDs, reads the results,
 and submits report with attribution, uncertainty and route. Omit prediction_results;

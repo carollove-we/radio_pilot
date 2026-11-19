@@ -121,13 +121,33 @@ def _deduplicate(content: dict) -> dict:
     counts = Counter()
     values = {}
 
+    def _has_dedup_source(value: dict) -> bool:
+        return isinstance(value.get("source"), str) and (
+            "sha256" in value or {"source", "inputs", "outputs"} <= value.keys()
+        )
+
+    def _is_dedup_dict(value: dict) -> bool:
+        return (
+            ("id" in value and "block_id" in value)
+            or (
+                "inputs" in value
+                and "outputs" in value
+                and "source" not in value
+                and len(value) == 2
+            )
+            or (
+                len(value) >= 8
+                and all(isinstance(v, str) for v in value.values())
+            )
+        )
+
     def collect(value):
         if isinstance(value, dict):
-            if "id" in value and "block_id" in value:
+            if _is_dedup_dict(value):
                 key = digest(value)
                 counts[key] += 1
                 values[key] = value
-            if isinstance(value.get("source"), str) and "sha256" in value:
+            if _has_dedup_source(value):
                 key = digest(value["source"])
                 counts[key] += 1
                 values[key] = value["source"]
@@ -144,16 +164,17 @@ def _deduplicate(content: dict) -> dict:
 
     def replace(value):
         if isinstance(value, dict):
-            if "id" in value and "block_id" in value:
+            if _is_dedup_dict(value):
                 key = digest(value)
                 if key in shared:
                     return {"$ref": f"#/definitions/{key}"}
+            has_source = _has_dedup_source(value)
             return {
                 k: (
                     {"$ref": f"#/definitions/{digest(v)}"}
                     if k == "source"
+                    and has_source
                     and isinstance(v, str)
-                    and "sha256" in value
                     and digest(v) in shared
                     else replace(v)
                 )
