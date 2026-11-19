@@ -129,7 +129,17 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["parent_flowgraph_ir_id"],
-      "dependentRequired": {"source_review_id": ["addressed_findings"], "addressed_findings": ["source_review_id"]},
+      "dependentRequired": {"source_review_id": ["addressed_findings"]},
+      "allOf": [
+        {
+          "if": {"required": ["source_failure"], "properties": {"source_failure": {"properties": {"kind": {"const": "experiment_review"}}}}},
+          "then": {"required": ["addressed_findings"]},
+          "else": {
+            "if": {"required": ["addressed_findings"]},
+            "then": {"required": ["source_review_id"]}
+          }
+        }
+      ],
       "properties": {
         "parent_flowgraph_ir_id": {"type": "string", "pattern": "^flowgraph-ir-[0-9a-f]{16}$"},
         "source_review_id": {"type": "string", "pattern": "^dsp-review-[0-9a-f]{16}$"},

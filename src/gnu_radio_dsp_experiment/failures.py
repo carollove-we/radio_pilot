@@ -1,10 +1,12 @@
 """Persist execution faults and require attribution before further mutations."""
 
 from functools import wraps
+from pathlib import Path
 import traceback
 
 from gnu_radio_artifacts import content_id, read_object, utc_now
 from gnu_radio_artifacts.storage import write_pointer
+from gnu_radio_artifacts.attempts import attempt_directory
 from gnu_radio_flowgraph_ir.current import read_active_ir, task_binding
 from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_review.reads import load_item, save_item
@@ -52,12 +54,11 @@ def feedback(state, failure):
                               for stage in ("generation", "compilation", "simulation")
                               if (base / stage / "report.json").is_file()],
         "read_with": {
-            "tool": "gnu-radio-context_read", "task_id": state.name,
-            "artifact_id": failure["failure_id"],
+            "task_id": state.name, "artifact_id": failure["failure_id"],
         },
-        "instruction": "Read the failure evidence and persist one attributed report, then return to Planner. Execution requires verified recovery or newly approved content.",
+        "instruction": "Pass read_with unchanged to gnu-radio-context_read; it is an independent artifact. Submit one attributed report, then return to Planner.",
         **{k: v for k, v in failure["diagnostic"].items()
-           if k in {"measurement_error", "failed_checks", "failed_check_count", "capture_ids", "report_ref"}},
+           if k in {"attempt_id", "stderr_excerpt", "measurement_error", "failed_checks", "failed_check_count", "capture_ids", "report_ref"}},
     }
     analysis_path = state / "dsp-analysis.json"
     if analysis_path.is_file():
@@ -114,6 +115,9 @@ def execution_step(operation, stage):
                 details = getattr(error, "details", {})
                 if details.get("failure_id"):
                     raise
+                directory = details.get("diagnostic_directory")
+                if directory:
+                    details = {**details, **_log_excerpt(workflow.state_dir, Path(directory))}
                 owner = details.get("failure_owner")
                 routes = {"planner": ["revise_planner"], "analyst": ["revise_analyst"]}.get(owner, ["blocked"])
                 failure = record_failure(workflow.state_dir, binding, operation, stage, routes,
@@ -125,31 +129,59 @@ def execution_step(operation, stage):
                 routes = ["revise_planner", "blocked"] if operation == "finalize" else [
                     "revise_analyst", "revise_planner", "blocked",
                 ]
-                startup_failed = (result.get("failure_kind") == "startup_failed" or
-                                  result.get("runtime", {}).get("failure_kind") == "startup_failed")
+                report = result.pop("failed_compile", result)
+                startup_failed = any(item.get("failure_kind") == "startup_failed"
+                                     for item in (report, report.get("stage", {}), report.get("runtime", {})))
                 if startup_failed:
                     routes = ["blocked"]
                 failed_stage = "prediction" if outcome == "prediction_mismatch" else stage
-                measurement_error = result.get("measurement", {}).get("error")
+                measurement_error = (result.get("measurement") or {}).get("error")
                 failed = [{"asset_id": c["prediction"]["asset_id"], "metric": c["prediction"]["metric"],
                            "observed": c.get("observed"),
                            **{k: v for k, v in c["prediction"].items() if k in {"expected", "minimum", "maximum", "tolerance"}}}
                           for c in result.get("prediction_checks", []) if not c["passed"]]
                 diagnostic = {
                     "failure_code": "STARTUP_FAILED" if startup_failed else outcome.upper(),
-                    "report_id": result.get("report_id", result.get("compile_report_id")),
-                    "report_ref": {"task_id": workflow.task_id, "artifact_id": save_item(workflow.state_dir, result)},
+                    "report_id": report.get("report_id"),
+                    "report_ref": {"task_id": workflow.task_id, "artifact_id": save_item(workflow.state_dir, report)},
                     "capture_ids": [item["asset_id"] for item in result.get("outputs", [])],
                 }
+                if report.get("attempt_id"):
+                    diagnostic["attempt_id"] = report["attempt_id"]
+                    stage_dir = base / ("compilation" if operation == "compile" else "simulation")
+                    if operation == "finalize":
+                        stage_dir = (workflow.state_dir / "compilations"
+                                     / report["flowgraph_ir_id"] / report["compile_id"])
+                    try:
+                        directory = attempt_directory(stage_dir, report)
+                    except (OSError, ValueError):
+                        pass
+                    else:
+                        diagnostic.update(_log_excerpt(workflow.state_dir, directory))
                 if measurement_error:
                     diagnostic["measurement_error"] = measurement_error[-2000:]
                 elif failed:
                     diagnostic.update(failed_checks=failed[:8], failed_check_count=len(failed))
                 record_failure(workflow.state_dir, binding, operation, failed_stage, routes,
-                               measurement_error or result.get("diagnostic_excerpt") or outcome, diagnostic)
+                               measurement_error or diagnostic.get("stderr_excerpt")
+                               or result.get("diagnostic_excerpt") or outcome, diagnostic)
             return result
         return call
     return decorate
+
+
+def _log_excerpt(state, directory):
+    path = directory / "process-stderr.log"
+    try:
+        if path.is_symlink() or not path.resolve().is_relative_to(state.resolve()):
+            return {}
+        with path.open("rb") as stream:
+            stream.seek(0, 2)
+            stream.seek(max(0, stream.tell() - 4000))
+            excerpt = stream.read(4000).decode("utf-8", "replace").strip()
+    except (OSError, RuntimeError):
+        return {}
+    return {"stderr_excerpt": excerpt} if excerpt else {}
 
 
 def record_failure(state, binding, operation, stage, routes, message, diagnostic, trace=""):

@@ -9,11 +9,13 @@ export function spawnPython(
     stderr: "pipe";
   },
   abort: AbortSignal,
+  document?: unknown,
 ) {
   abort.throwIfAborted();
   const child = Bun.spawn(
-    [command[0], "-m", "gnu_radio_web.agent_process", "--", ...command],
-    options,
+    [command[0], "-m", "gnu_radio_web.agent_process", "--", ...command,
+      ...(document === undefined ? [] : ["--document", "-"])],
+    document === undefined ? options : { ...options, stdin: new Blob([JSON.stringify(document)]) },
   );
   const stop = () => child.kill("SIGTERM");
   abort.addEventListener("abort", stop, { once: true });

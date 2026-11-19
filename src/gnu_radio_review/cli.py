@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from gnu_radio_artifacts import read_document
 from gnu_radio_artifact_schema import validate_clearance_artifact
 from gnu_radio_environment.snapshots import load_snapshot
 from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock, invalidate_after
@@ -65,7 +66,8 @@ def _parser() -> argparse.ArgumentParser:
     submit = commands.add_parser("submit", help="record a provenance-bound advisory review")
     _add_evidence_arguments(submit)
     _add_storage_arguments(submit)
-    submit.add_argument("--document", required=True, help="dsp-review/v1 JSON object")
+    submit.add_argument("--document", required=True, help="dsp-review/v1 JSON object or - for stdin")
+    submit.add_argument("--receipt", action="store_true", help="Return only the recorded review references")
     submit.add_argument("--reviewer-session")
     submit.add_argument("--evidence-receipt")
 
@@ -235,10 +237,19 @@ def _run(args: argparse.Namespace) -> int:
         proof = None
         submitted = None
         if args.command == "submit":
+            document = read_document(args.document)
+            approving = document.get("verdict") == "plausible"
+            if args.evidence_receipt:
+                verified = reader.approve(args.reviewer_session, args.evidence_receipt)
+                for field in ("task_spec_id", "active_ir_epoch", "review_state_id"):
+                    if context.get(field) is not None:
+                        document.setdefault(field, context[field])
+                if approving:
+                    proof = verified
             submitted = DspReviewRecorder().record(
-                json.loads(args.document), flowgraph, index, environment, task_spec, active_ir,
+                document, flowgraph, index, environment, task_spec, active_ir,
             )
-            if submitted["verdict"] == "plausible":
+            if approving and proof is None:
                 proof = reader.approve(args.reviewer_session, args.evidence_receipt)
         store = ReviewArtifactStore(args.output, args.history_dir)
         existing = store.find_for_state(
@@ -321,6 +332,13 @@ def _run(args: argparse.Namespace) -> int:
             }
         if proof is not None:
             reader.bind(result["artifact"]["review_id"], proof)
+        if args.command == "submit" and args.receipt:
+            result = {
+                **_receipt(result, args.output),
+                "clearance_output": result.get("clearance_output"),
+                "reused": result.get("reused", False),
+                "read_with": {"task_id": args.state_dir.name, "scope": "task"},
+            }
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return 0

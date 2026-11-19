@@ -12,6 +12,7 @@ import re
 import sys
 from pathlib import Path
 
+from gnu_radio_artifacts import content_id
 from gnu_radio_flowgraph_ir.current import POINTERS, read_active_ir, revision_basis, task_binding, task_state_lock
 
 from .stages import STAGES, assignment
@@ -178,6 +179,22 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         recovered = recovery_phase(state_dir)
         if recovered in STAGES:
             phase, agent = recovered, STAGES[recovered][0]
+    basis = revision_basis(state_dir)
+    review = values.get("experiment_review", {})
+    experiment = values.get("experiment", {})
+    if phase == "revise_planner" and verdict("experiment_review") == "revise_planner":
+        doc = review.get("document", {})
+        review_id = review.get("review_id")
+        artifact = experiment.get("artifact", {})
+        codes = sorted({item["code"] for item in doc.get("findings", [])})
+        if (codes and review_id == content_id("dsp-experiment-review", doc)
+                and artifact.get("experiment_id") == doc.get("experiment_id")
+                and artifact.get("task_binding") == task_binding(state_dir)):
+            basis["lineage"] = {
+                "parent_flowgraph_ir_id": active["flowgraph_ir_id"],
+                "source_failure": {"kind": "experiment_review", "artifact_id": review_id},
+            }
+            basis["available_finding_codes"] = codes
     definition = assignment(phase) if agent else None
     from gnu_radio_dsp_experiment.failures import current_failure, feedback as failure_feedback
     failure = current_failure(state_dir) if "experiment_review" in values else None
@@ -201,7 +218,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         "phase": phase,
         "task_spec_id": task_spec_id,
         "active_ir": active,
-        "revision_basis": revision_basis(state_dir),
+        "revision_basis": basis,
         "recorded": list(values),
         "artifact_refs": references,
         "assignment": definition,

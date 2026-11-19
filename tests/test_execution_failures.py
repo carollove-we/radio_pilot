@@ -1,5 +1,6 @@
 """Generation failures must remain diagnosable and stop cross-tool retries."""
 
+import shutil
 import tempfile
 import unittest
 import copy
@@ -15,6 +16,7 @@ from gnu_radio_dsp_experiment.failures import current_failure
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_flowgraph_ir.cli import main as ir_cli
 from gnu_radio_review.planner_stage import require_tool_prerequisites, stage_context
+from gnu_radio_review.reader import main as context_cli
 from gnu_radio_review.reads import load_item
 from gnu_radio_review.workflow_control import resume
 
@@ -142,6 +144,20 @@ class ExecutionFailureTests(unittest.TestCase):
             self.assertEqual(3, read_object(workflow.state_dir / "task-epoch.json")["epoch"])
             self.assertEqual("original_review", stage_context(workflow.state_dir)["phase"])
             self.assertIsNone(current_failure(workflow.state_dir))
+            diagnostic_directory = Path(detail["diagnostic_directory"])
+            if diagnostic_directory.exists():
+                shutil.rmtree(diagnostic_directory)
+            self.assertEqual({"task_id": workflow.task_id, "artifact_id": failure_id}, detail["read_with"])
+            result = io.StringIO()
+            with redirect_stdout(result):
+                read_code = context_cli([
+                    "--state-dir", str(workflow.state_dir), "--session-id", "planner-follow-up",
+                    "--agent", "gnu-radio-block-planner", "--artifact-id", failure_id,
+                ])
+            self.assertEqual(0, read_code)
+            self.assertEqual(evidence, json.loads(result.getvalue())["content"])
+            recorded = load_item(workflow.state_dir, evidence["diagnostic"]["failure_artifact_id"])
+            self.assertIn("process-stderr.log", recorded["log_excerpts"])
 
     def test_environment_failure_requires_real_recovery_and_rejects_capture_conditions(self):
         with tempfile.TemporaryDirectory() as temporary:

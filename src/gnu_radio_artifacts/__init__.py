@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import sys
 from datetime import datetime, timezone
 
 from gnu_radio_validation import read_json
@@ -26,6 +27,14 @@ def read_object(path):
     value = read_json(path)
     if not isinstance(value, dict):
         raise ValueError(f"expected JSON object: {path}")
+    return value
+
+
+def read_document(argument):
+    """Read a CLI JSON object, using stdin for large submissions."""
+    value = json.load(sys.stdin) if argument == "-" else json.loads(argument)
+    if not isinstance(value, dict):
+        raise ValueError("document must be a JSON object")
     return value
 
 

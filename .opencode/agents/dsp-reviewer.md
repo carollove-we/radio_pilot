@@ -24,7 +24,10 @@ original_review: Compare the complete original graph against current effective
 requirements and relevant clarifications. Check algorithms, signal assumptions,
 rates, gains, filtering, concrete ports, file interfaces and hardware bindings.
 For EPBs, check that file paths use asset_ref and that file access happens
-during runtime. Check how finite input results are finalized.
+during runtime. Check finite input finalization. GRC creates a separate module
+per EPB node ID, even for identical sources. Verify shared writers serialize the
+whole read/merge/write operation across those modules; atomic replacement alone
+does not serialize them.
 Validate the design's hardware binding, supported direction and configuration
 against the frozen environment and block catalog for the current IR and epoch.
 For hardware-bound designs or an explicit environment check, call
@@ -42,7 +45,10 @@ measurement source and output types, and precommitted predictions/tolerances.
 Verify measured values come from captures and are not theoretical constants.
 Check that inherited EPB file references resolve to the same asset IDs, each
 capture has a bound writer and measurements read the task-local capture paths.
-A convenient chain-consistency test does not establish the requested behavior.
+A chain-consistency or zero-event test cannot cover requested event values.
+For burst measurements, require a positive fixture with known time and signed
+center frequency and checks of populated capture fields. If required coverage
+cannot be supplied, record blocked with the missing evidence.
 No separate core artifact or core approval is used. Record dsp-experiment-review/v1.
 
 Route experiment/measurement faults to revise_analyst, demonstrated original faults

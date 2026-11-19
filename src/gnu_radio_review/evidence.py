@@ -352,12 +352,14 @@ class EvidenceReader:
                 raise EvidenceError("artifact content identity changed")
 
     def _response(self, content, objects) -> dict:
+        from gnu_radio_dsp_experiment.burst import CONTRACT
         return {
             "task_id": self.spec["task_id"],
             "scope": self.scope,
             "stage": self.stage,
             "context_id": self.context_id,
             **({
+                "burst_fixture_contract": CONTRACT,
                 "write_basis": {
                     "expected_epoch": (self.content.get("task_binding") or {}).get("epoch"),
                     "expected_experiment_id": (self.content.get("experiment") or {}).get("artifact", {}).get("experiment_id"),
@@ -499,11 +501,13 @@ class EvidenceReader:
             if content is None:
                 result["unchanged"] = True
         else:
-            if (
-                not context_id
-                or artifact_id not in self.objects
-                or record.get("root_id") != digest(self.root)
-            ):
+            if artifact_id not in self.objects:
+                raise EvidenceError(
+                    "Artifact is not in this context; read independent artifacts without context_id",
+                    scope=self.scope,
+                    retry_with={"task_id": self.spec["task_id"], "artifact_id": artifact_id},
+                )
+            if not context_id or record.get("root_id") != digest(self.root):
                 raise EvidenceError(
                     "read current context before its required artifact",
                     scope=self.scope,

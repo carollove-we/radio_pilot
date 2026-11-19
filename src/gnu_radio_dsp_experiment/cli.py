@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from gnu_radio_artifacts import read_document
 from gnu_radio_artifacts.attempts import execution_lease
 
 import argparse
@@ -25,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--environment", type=Path, default=Path(".cache/gnu-radio-environment/snapshot.json"))
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument("--retry", action="store_true", help="Explicitly retry a failed execution attempt")
-    parser.add_argument("--document")
+    parser.add_argument("--document", help="JSON object or - for stdin")
     parser.add_argument("--expected-epoch", type=int)
     parser.add_argument("--expected-current-experiment-id")
     parser.add_argument("--expect-ir-id")
@@ -55,9 +56,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.action in {"submit", "review", "report"}:
                 if not args.document:
                     raise ValueError("--document is required for submit/review/report")
-                document = json.loads(args.document)
-                if not isinstance(document, dict):
-                    raise ValueError("document must be a JSON object")
+                document = read_document(args.document)
                 kwargs = {"reviewer_session": args.reviewer_session,
                           "evidence_receipt": args.evidence_receipt} if args.action in {"review"} else {}
                 if args.action == "submit":

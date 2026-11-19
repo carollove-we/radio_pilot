@@ -12,6 +12,7 @@ async function runReviewTool(
   args: string[],
   context: ToolContext,
   state: TaskState,
+  document?: object,
 ): Promise<string> {
   const worktree = context.worktree;
   const child = spawnPython(
@@ -33,6 +34,7 @@ async function runReviewTool(
       stderr: "pipe",
     },
     context.abort,
+    document,
   );
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).text(),
@@ -61,7 +63,7 @@ export const compare_environment = jsonTool("gnu-radio-dsp-review_compare_enviro
 
 export const submit = jsonTool("gnu-radio-dsp-review_submit", {
   description:
-    "Record one provenance-bound dsp-review/v1 advisory report in the Planner-supplied task_id. This does not validate DSP correctness, compilation, simulation, or runtime behavior.",
+    "Record a dsp-review/v1 advisory report for the assigned task. With evidence_receipt the host verifies the current evidence and fills task_spec_id, active_ir_epoch and review_state_id. The verdict cannot establish DSP correctness or execution success.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
@@ -70,8 +72,7 @@ export const submit = jsonTool("gnu-radio-dsp-review_submit", {
     return runReviewTool(
       [
         "submit",
-        "--document",
-        JSON.stringify(args.document),
+        "--receipt",
         "--reviewer-session",
         context.sessionID,
         ...(args.evidence_receipt
@@ -80,6 +81,7 @@ export const submit = jsonTool("gnu-radio-dsp-review_submit", {
       ],
       context,
       state,
+      args.document,
     );
   },
 });

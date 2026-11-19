@@ -7,6 +7,7 @@ from pathlib import Path
 
 from gnu_radio_environment.snapshots import load_snapshot
 
+from gnu_radio_artifacts import read_document
 from gnu_radio_artifacts.attempts import execution_lease
 
 from .current import advance_active_ir, read_active_ir, require_task_epoch, revision_basis, task_state_lock, write_pointer
@@ -24,7 +25,8 @@ def _parser() -> argparse.ArgumentParser:
         prog="gra-flowgraph-ir",
         description="Record a formal flowgraph IR with catalog-backed reference checks",
     )
-    parser.add_argument("--document", required=True, help="flowgraph-ir/v1 JSON object")
+    parser.add_argument("--document", required=True, help="flowgraph-ir/v1 JSON object or - for stdin")
+    parser.add_argument("--receipt", action="store_true", help="Return only the recorded artifact references")
     parser.add_argument(
         "--state-dir",
         type=Path,
@@ -53,7 +55,8 @@ def main(argv: list[str] | None = None) -> int:
         with execution_lease(args.state_dir), task_state_lock(args.state_dir):
             return _record(args)
     except (OSError, ValueError, json.JSONDecodeError) as error:
-        details = {"error": type(error).__name__, "message": str(error)}
+        details = {"error": type(error).__name__, "message": str(error),
+                   **getattr(error, "details", {})}
         if isinstance(error, ParameterResolutionError):
             details["route"] = "blocked"
         json.dump(details, sys.stderr, ensure_ascii=False)
@@ -69,7 +72,7 @@ def _record(args: argparse.Namespace) -> int:
             raise ValueError("task IR output must be its task-local current flowgraph pointer")
         review_path = args.review or args.state_dir / "dsp-review.json"
         history_dir = args.history_dir or args.state_dir / "flowgraphs"
-        document = json.loads(args.document)
+        document = read_document(args.document)
         index = _read_object(args.index)
         identity = document.get("provenance", {}).get("environment_snapshot_id")
         if not isinstance(identity, str) or not identity:
@@ -156,7 +159,7 @@ def _record(args: argparse.Namespace) -> int:
             source_review=source_review,
             source_failure=source_failure,
         )
-        ports = FlowgraphReferenceValidator().resolve_ports(artifact, index)
+        ports = None if args.receipt else FlowgraphReferenceValidator().resolve_ports(artifact, index)
         history_dir.mkdir(parents=True, exist_ok=True)
         if current_flowgraph is not None:
             current_artifact = current_flowgraph.get("artifact")
@@ -186,6 +189,15 @@ def _record(args: argparse.Namespace) -> int:
             for old in history_dir.glob("*.json"):
                 if old != versioned_output:
                     old.unlink()
+        if args.receipt:
+            task_id = args.state_dir.name
+            print(json.dumps({
+                "artifact": {"ir_id": artifact["artifact"]["ir_id"]},
+                "active_ir": active,
+                "changed": changed,
+                "read_with": {"task_id": task_id, "scope": "task"},
+            }, ensure_ascii=False))
+            return 0
         json.dump(
             {
                 **artifact,

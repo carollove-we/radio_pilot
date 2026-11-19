@@ -15,8 +15,7 @@ export const emit = jsonTool("gnu-radio-flowgraph-ir_emit", {
         path.join(context.worktree, ".venv/bin/python"),
         "-m",
         "gnu_radio_flowgraph_ir",
-        "--document",
-        JSON.stringify(args.document),
+        "--receipt",
         "--state-dir",
         state.stateDir,
         ...(args.expected_epoch === undefined ? [] : ["--expected-epoch", String(args.expected_epoch)]),
@@ -31,6 +30,7 @@ export const emit = jsonTool("gnu-radio-flowgraph-ir_emit", {
         stderr: "pipe",
       },
       context.abort,
+      args.document,
     );
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(child.stdout).text(),

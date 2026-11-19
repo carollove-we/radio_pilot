@@ -30,8 +30,10 @@ expected_task_spec_id, expected_epoch and the ENTIRE current handoff. Only the
 latest snapshot is kept. Each task owns a persistent epoch, advanced by effective
 requirement or original-IR edits, including a restore to earlier content. Read
 current task_binding.epoch before editing; emit also requires expected_epoch.
-Task context provides revision_basis and write_basis. IR implementation edits use
-the current parent automatically; citing a review is optional and verified when
+Task context provides revision_basis and write_basis. For experiment findings
+routed to Planner, copy revision_basis.lineage and put the applicable codes from
+revision_basis.available_finding_codes in addressed_findings. IR implementation
+edits use the current parent automatically; citing a review is optional and verified when
 present. A requirements reset starts a new IR without the old lineage.
 A stale request must reload context, never substitute a fresh epoch blindly.
 Clearance binds the root session, design task and epoch. Approvals themselves do
@@ -80,7 +82,8 @@ IDs rather than user-message IDs. Also cite original_ir when relying on its fact
 Submit with current expected_epoch and expected_experiment_id (null before the
 first experiment). Experiment replacements have their own increasing generation,
 so restoring a method does not revive its old review. Use generated fixture:// inputs and task-private relative output captures.
-Analyst owns representative inputs, measurements and analytic predictions. Reviewer
+For burst tests use the context's burst_fixture_contract for a known positive
+event as well as a negative control. Analyst owns inputs, measurements and analytic predictions. Reviewer
 checks the complete method against the requirements and approved original,
 including functional coverage and simulation substitutions. Keep review records
 short; do not repeat the graph or measurement source in their summaries.

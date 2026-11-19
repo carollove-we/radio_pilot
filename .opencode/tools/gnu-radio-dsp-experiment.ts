@@ -37,7 +37,6 @@ async function invoke(
   if (retry) args.push("--retry");
   if (mutation) args.push("--expected-epoch", String(mutation.expected_epoch),
     "--expected-current-experiment-id", mutation.expected_experiment_id ?? "");
-  if (document !== undefined) args.push("--document", JSON.stringify(document));
   if (["review"].includes(action)) {
     if (context.agent !== "dsp-reviewer")
       throw new Error("Independent Reviewer required");
@@ -62,6 +61,7 @@ async function invoke(
       stderr: "pipe",
     },
     context.abort,
+    document,
   );
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),

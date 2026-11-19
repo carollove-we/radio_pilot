@@ -612,6 +612,9 @@
         "offset_imag",
         "phase_rad"
       ],
+      "if": {"properties": {"waveform": {"const": "complex_multitone_burst"}}},
+      "then": {"required": ["burst"], "properties": {"sample_format": {"const": "cf32_le"}}},
+      "else": {"not": {"required": ["burst"]}, "properties": {"frequency_hz": {"minimum": 0}}},
       "properties": {
         "asset_id": {
           "type": "string",
@@ -620,8 +623,22 @@
         "waveform": {
           "enum": [
             "real_cosine",
-            "complex_exponential"
+            "complex_exponential",
+            "complex_multitone_burst"
           ]
+        },
+        "burst": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["start_sample", "stop_sample", "tone_count", "tone_spacing_hz", "noise_std", "seed"],
+          "properties": {
+            "start_sample": {"type": "integer", "minimum": 0},
+            "stop_sample": {"type": "integer", "minimum": 1},
+            "tone_count": {"type": "integer", "minimum": 3, "maximum": 31},
+            "tone_spacing_hz": {"type": "number", "exclusiveMinimum": 0},
+            "noise_std": {"type": "number", "minimum": 0},
+            "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+          }
         },
         "sample_format": {
           "enum": [
@@ -639,8 +656,7 @@
           "maximum": 1000000
         },
         "frequency_hz": {
-          "type": "number",
-          "minimum": 0
+          "type": "number"
         },
         "amplitude": {
           "type": "number",

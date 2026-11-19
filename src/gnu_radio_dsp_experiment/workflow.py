@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from gnu_radio_artifacts.attempts import attempt_workspace, process_result
 
+from .burst import GENERATOR as BURST_GENERATOR, WAVEFORM as BURST_WAVEFORM, burst_bytes
+
 import copy
 import hashlib
 import inspect
@@ -111,10 +113,14 @@ def _fixture_bytes(spec: dict[str, Any]) -> bytes:
     if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in numbers):
         raise ValueError("fixture numeric fields must be finite")
     rate, frequency = spec["sample_rate_hz"], spec["frequency_hz"]
-    if rate <= 0 or frequency < 0 or frequency >= rate / 2:
-        raise ValueError("fixture frequency must lie within [0, Nyquist)")
+    if rate <= 0:
+        raise ValueError("fixture sample rate must be positive")
     if spec["amplitude"] < 0 or not 1 <= spec["sample_count"] <= 1_000_000:
         raise ValueError("fixture amplitude/sample_count is outside supported range")
+    if spec["waveform"] == BURST_WAVEFORM:
+        return burst_bytes(spec)
+    if frequency < 0 or frequency >= rate / 2:
+        raise ValueError("fixture frequency must lie within [0, Nyquist)")
     if spec["waveform"] == "complex_exponential" and spec["sample_format"] != "cf32_le":
         raise ValueError("complex exponential fixture requires cf32_le")
     if spec["sample_format"] == "f32_le" and spec["offset_imag"] != 0:
@@ -139,7 +145,7 @@ def _fixture_bytes(spec: dict[str, Any]) -> bytes:
     return bytes(result)
 
 
-_FIXTURE_IMPLEMENTATION = hashlib.sha256(inspect.getsource(_fixture_bytes).encode()).hexdigest()
+_FIXTURE_IMPLEMENTATION = hashlib.sha256((inspect.getsource(_fixture_bytes) + inspect.getsource(burst_bytes)).encode()).hexdigest()
 
 
 def _fixture_digest(serialized_spec: str, cache_dir: Path) -> str:
@@ -231,10 +237,14 @@ class DspExperimentWorkflow:
                 "task_spec": task_spec}
 
 
+    def fixture_generator(self, document):
+        fixtures = document["simulation_plan"]["fixtures"]
+        return BURST_GENERATOR if any(f["waveform"] == BURST_WAVEFORM for f in fixtures) else self.FIXTURE_GENERATOR
+
     def _experiment_id(self, document: dict[str, Any], clearance_id: str) -> str:
         return _id("dsp-experiment", {"document": document,
                                       "original_clearance_id": clearance_id,
-                                      "fixture_generator": self.FIXTURE_GENERATOR,
+                                      "fixture_generator": self.fixture_generator(document),
                                       "capture_layout": self.CAPTURE_LAYOUT})
 
     def fixture_path(self, experiment_id, asset_id, sample_format):
@@ -466,16 +476,20 @@ class DspExperimentWorkflow:
         result = {"task_id": self.task_id, "dsp_compile": summary(compilation, "compilation", "compile.log"),
                   "read_with": {"task_id": self.task_id, "scope": "experiment"}}
         if compilation["outcome"] != "compiled":
-            return {**result, "stage": "dsp_compile", "route": "needs_attribution"}
+            return {**result, "read_with": result["dsp_compile"]["read_with"],
+                    "stage": "dsp_compile", "route": "needs_attribution"}
         simulation = self.run(retry=retry)
         result["simulation"] = summary(simulation, "simulation", "runtime.log")
         if simulation["outcome"] != "passed":
-            return {**result, "stage": "prediction" if simulation["outcome"] == "prediction_mismatch" else "dsp_runtime", "route": "needs_attribution"}
+            return {**result, "read_with": result["simulation"]["read_with"],
+                    "stage": "prediction" if simulation["outcome"] == "prediction_mismatch" else "dsp_runtime",
+                    "route": "needs_attribution"}
         delivery = self.finalize(retry=retry)
         failure = current_failure(self.state_dir)
         if failure:
             from .failures import feedback
             result["failure"] = feedback(self.state_dir, failure)
+            result["read_with"] = result["failure"]["read_with"]
         return {**result, "delivery": delivery, "stage": "delivery" if delivery["route"] == "release" else "original_compile",
                 "route": "awaiting_analysis" if delivery["route"] == "release" else "needs_attribution"}
 
@@ -793,6 +807,8 @@ class DspExperimentWorkflow:
         }
         if compilation["outcome"] == "compiled":
             _write_new(self.experiment_directory(experiment) / "delivery.json", result)
+        else:
+            result["failed_compile"] = compilation
         return result
 
     def _check_analysis(self, document: dict[str, Any]) -> None:

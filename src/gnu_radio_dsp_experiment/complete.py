@@ -163,7 +163,7 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
             "original_clearance_id": clearance["artifact"]["clearance_id"],
             "task_binding": binding,
             "experiment_epoch": epoch,
-            "fixture_generator": workflow.FIXTURE_GENERATOR,
+            "fixture_generator": workflow.fixture_generator(document),
             "recorded_at": utc_now(),
         },
     }

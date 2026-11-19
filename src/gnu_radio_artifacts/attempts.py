@@ -194,7 +194,6 @@ def attempt_workspace(destination, *, prefix, state=None):
                 {
                     "failure_artifact_id": artifact,
                     "read_with": {
-                        "tool": "gnu-radio-context_read",
                         "task_id": Path(state).name,
                         "artifact_id": artifact,
                     },

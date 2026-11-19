@@ -1,4 +1,4 @@
-> 当前方案替换会删除旧方案及相关审查／运行目录，不承诺保留完整历史；同方案重试 attempt 保留至替换。异常诊断通过 context_read 直接读取错误返回的 artifact_id。
+> 当前方案替换会删除旧方案及相关审查／运行目录，不承诺保留完整历史；同方案重试 attempt 保留至替换。执行失败会独立保留失败记录、可用的报告和 stderr 摘要。将返回的 `read_with` 原样传给 `gnu-radio-context_read` 即可读取，替换方案后也可用，省略阶段 `context_id`。
 > 当前工作流已改为项目 skill 调度与默认两次审核；诊断／显式阶段选择见 [工作流重构](2026-10-23-workflow-refactor.md)。本文保留上下文证据传输协议说明。
 
 # 阶段交接与证据读取
@@ -38,9 +38,13 @@ context_id 只绑定完整证据内容，传输预算仅控制分页。已经完
 
 Analyst 最后只需引用 simulation_report_id，省略 prediction_results；宿主从经校验的报告关联完整预测、类型和实测值。显式提供的内容若不一致仍会拒绝，持久化分析产物继续包含全部检查对象。工具 JSON Schema 同时声明了仿真路径约束和 approved 时 findings 为空，减少运行后才暴露规则的重试。
 
+IR、实验和审查文档通过标准输入交给 Python。IR 和原图审查的工具回执只返回已登记的版本、状态和读取入口。实验审查退回 Planner 时，`revision_basis.lineage` 提供当前父 IR 和审查 ID，提交时从 `available_finding_codes` 选择本次修正的编号加入 `addressed_findings`。
+
+对突发检测类图，实验夹具支持 `complex_multitone_burst`，可固定正负基带中心、出现时间、带宽和噪声种子。预先冻结正例的数量、起止、中心与带宽和负例的零事件预测。GNU Radio 分别导入每个 EPB 节点。多个节点汇总到同一文件时，需要同一个跨模块锁保护整个读、合并和写回过程。
+
 ## 阅读凭据
 
-账本绑定产物任务、实际宿主会话、角色、阶段、context_id 和每个必需对象的覆盖进度。只有上下文及全部必需对象都取得且不存在已知缺失证据时，才向独立 Reviewer 返回 receipt。审批再次验证当前业务证据并核对账本。漏块、跳块、旧版本、其他 Reviewer、Planner／Analyst 代读、已知截断或缺失审查对象均不能批准。
+账本绑定产物任务、实际宿主会话、角色、阶段、context_id 和每个必需对象的覆盖进度。只有上下文及全部必需对象都取得且不存在已知缺失证据时，才向独立 Reviewer 返回 receipt。审批再次验证当前业务证据并核对账本。原图审查基于当前已核验的凭据填入缺省的 TaskSpec、epoch 与审查状态 ID，显式提交的身份仍须与当前版本一致。漏块、跳块、旧版本、其他 Reviewer、Planner／Analyst 代读、已知截断或缺失审查对象均不能批准。
 
 同一会话已经完整读取相同版本时，携带 context_id 再读可返回 `unchanged=true`，复用本会话已有内容与凭据。其他 Reviewer 的首次读取始终返回实际证据。审批产物自身不会改变自己的证据版本；Analyst 修订反馈与 Reviewer 审查上下文分别绑定阶段，避免结论写入后使本次审批自我失效。
 

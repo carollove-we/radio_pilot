@@ -28,6 +28,9 @@ def isolated_command(command, workspace, *, readonly=(), environment=None):
         "PATH": f"{venv_bin}:/usr/bin:/bin", "VIRTUAL_ENV": str(venv_bin.parent),
         "LANG": "C.UTF-8", "HOME": str(workspace),
         "TMPDIR": "/tmp", "PYTHONDONTWRITEBYTECODE": "1", "OPENBLAS_NUM_THREADS": "1",
+        # Per-thread glibc arenas can exhaust the bounded virtual address space
+        # before GNU Radio starts all of the blocks in a wide flowgraph.
+        "MALLOC_ARENA_MAX": "2",
         **(environment or {}),
     }.items():
         args.extend(["--setenv", name, value])

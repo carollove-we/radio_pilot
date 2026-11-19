@@ -52,3 +52,23 @@ it("does not start a tool after cancellation was already requested", () => {
   ).toThrow();
   expect(spawn).not.toHaveBeenCalled();
 });
+
+it("streams a large Unicode tool document through stdin without putting it in argv", async () => {
+  const spawn = vi.fn((_command: string[], _options: { stdin?: Blob }) => ({
+    kill: vi.fn(),
+    exited: Promise.resolve(0),
+  }));
+  vi.stubGlobal("Bun", { spawn });
+  const document = { source: "频谱".repeat(32_000) };
+  spawnPython(
+    ["python", "-m", "gnu_radio_flowgraph_ir"],
+    { cwd: "/project", env: {}, stdout: "pipe", stderr: "pipe" },
+    new AbortController().signal,
+    document,
+  );
+  const [argv, options] = spawn.mock.calls[0];
+  expect(argv.slice(-2)).toEqual(["--document", "-"]);
+  expect(argv.join(" ").length).toBeLessThan(200);
+  expect(options.stdin!.size).toBeGreaterThan(128 * 1024);
+  expect(JSON.parse(await options.stdin!.text())).toEqual(document);
+});
