@@ -6,6 +6,11 @@ from .probe_worker import same
 def effective_configuration(graph, requests):
     observations = []
     for r in requests:
+        if r["backend"] == "iio":
+            from .iio import readback
+
+            observations.extend(readback(r))
+            continue
         block = getattr(graph, r["node_id"])
         if r["backend"] == "alsa":
             observations.append(

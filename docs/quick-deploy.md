@@ -22,6 +22,9 @@ make block-index
 make environment-scan
 ```
 
+使用IIO设备时安装系统运行库与探测工具：`sudo apt install libiio0 libiio-utils`。
+`make sync` 会将匹配libiio 0.x的官方 `pylibiio` 绑定安装到项目 `.venv`；还需要本机 GNU Radio 提供 `gnuradio.iio`。网络设备未广播时执行 `uv run --locked gra-environment scan --iio-uri ip:192.168.2.1`，地址使用实际设备值。该命令连接控制上下文，不设置收发参数或启动流。
+
 如果没有交付前端构建产物，额外安装 Node/pnpm 后，在 `frontend/` 执行 `pnpm install --frozen-lockfile` 和 `pnpm build`。
 
 两个终端分别运行：

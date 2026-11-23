@@ -246,7 +246,8 @@ class WorkflowTransitionsTests(unittest.TestCase):
             environment=self.workflow.environment,
         )
         repository = SimpleNamespace(
-            get=lambda _: {"task_id": self.workflow.task_id}, layout=lambda *_: None
+            get=lambda _: {"task_id": self.workflow.task_id}, layout=lambda *_: None,
+            view=lambda _: None, save_view=lambda *_: None,
         )
         bridge = SimpleNamespace(statuses={}, errors={}, active_tools={})
         artifacts = Artifacts(settings)
@@ -303,6 +304,10 @@ class WorkflowTransitionsTests(unittest.TestCase):
                 self.assertTrue(executing["runtime_running"])
                 tasks.runtime_running.remove(task_id)
             tasks.snapshots.clear()
+            cached = tasks.snapshot(self.workflow.task_id)
+            self.assertTrue(cached["snapshot_stale"])
+            self.assertEqual(snapshot["active_ir"], cached["active_ir"])
+            tasks.presentation.memory.clear()
             cold = tasks.snapshot(self.workflow.task_id)
             self.assertTrue(cold["snapshot_stale"])
             self.assertIsNone(cold["active_ir"])

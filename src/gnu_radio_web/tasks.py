@@ -8,15 +8,16 @@ from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
 from gnu_radio_flowgraph_ir.embedded import EPB_ID
 from gnu_radio_review.context import ReviewContextBuilder
+from gnu_radio_review.designs import DesignStore, conversation_state
 from gnu_radio_review.hardware import hardware_review_issues
 from gnu_radio_review.stages import release_ready
 from gnu_radio_review.store import ReviewArtifactStore
 from gnu_radio_review.task_spec import TaskSpecStore
-from gnu_radio_review.designs import DesignStore, conversation_state
 from gnu_radio_validation import validated
 
 from .activity import ActivityEvidence, message_activity
 from .errors import WebError
+from .presentation import PresentationCache
 from .recorded import results as recorded_results
 
 TEMPLATES = [
@@ -68,6 +69,7 @@ class Tasks:
         ) = settings, repository, artifacts, graph, bridge, events
         self.signatures = {}
         self.snapshots = {}
+        self.presentation = PresentationCache(repository)
         self.runtime_running = set()
         self.final_running = set()
         self.locks = {}
@@ -89,9 +91,16 @@ class Tasks:
             design = json.loads(metadata.read_text())
             owner = self.repository.get(design["conversation_id"])
             if owner:
-                DesignStore(self.settings.runs / design["conversation_id"]).state(task_id)
-                project = {**owner, "task_id": task_id, "title": design["title"],
-                           "conversation_id": design["conversation_id"]}
+                DesignStore(self.settings.runs / design["conversation_id"]).state(
+                    task_id
+                )
+                project = {
+                    **owner,
+                    "task_id": task_id,
+                    "title": design["title"],
+                    "conversation_title": owner["title"],
+                    "conversation_id": design["conversation_id"],
+                }
                 self.events.link_design(design["conversation_id"], task_id)
         if project is None:
             raise WebError("PROJECT_MISSING", "Project not found", 404)
@@ -127,7 +136,10 @@ class Tasks:
         session = await self.bridge.create(title)
         task_id = TaskSpecStore.task_id_for_session(session["id"])
         self.repository.register(
-            task_id, session["id"], title or "New conversation", auto_title=title is None
+            task_id,
+            session["id"],
+            title or "New conversation",
+            auto_title=title is None,
         )
         if request.prompt.strip():
             await self.message(task_id, request.prompt)
@@ -137,10 +149,11 @@ class Tasks:
         if not text.strip():
             raise WebError("EMPTY_MESSAGE", "Enter a message")
         project = self.project(task_id)
-        async with self.locks.setdefault(project.get("conversation_id", task_id), asyncio.Lock()):
-            if (
-                await self.bridge.busy(task_id, project["session_id"])
-                or (task_id in self.runtime_running and task_id not in self.final_running)
+        async with self.locks.setdefault(
+            project.get("conversation_id", task_id), asyncio.Lock()
+        ):
+            if await self.bridge.busy(task_id, project["session_id"]) or (
+                task_id in self.runtime_running and task_id not in self.final_running
             ):
                 raise WebError(
                     "TASK_BUSY", "Wait for this task's current execution to finish", 409
@@ -162,7 +175,9 @@ class Tasks:
                     event_key=f"user-message:{TaskSpecStore().conversation(self.artifacts.state(task_id))['messages'][-1]['message_id']}",
                 )
             self.events.publish(task_id, "conversation_updated", invalidated=False)
-            await self.bridge.continue_task(task_id, project["session_id"], message_turn=True)
+            await self.bridge.continue_task(
+                task_id, project["session_id"], message_turn=True
+            )
 
     async def continue_task(self, task_id, *, review_only=False):
         async with self.locks.setdefault(task_id, asyncio.Lock()):
@@ -211,23 +226,79 @@ class Tasks:
         project = self.project(task_id)
         try:
             with task_state_lock(self.artifacts.state(task_id), blocking=False):
-                result = self._snapshot_locked(task_id)
-                result["designs"] = DesignStore(conversation_state(self.artifacts.state(task_id))).catalog()
+                owner = project.get("conversation_id", task_id)
+                live = {
+                    "agent": {
+                        key: self.bridge.statuses.get(key, "idle")
+                        for key in {owner, task_id}
+                    },
+                    "error": self.bridge.errors.get(task_id)
+                    or self.bridge.errors.get(owner),
+                    "tools": getattr(self.bridge, "active_tools", {}).get(task_id, {}),
+                    "stages": getattr(self.bridge, "active_stages", {}).get(
+                        task_id, {}
+                    ),
+                    "running": task_id in self.runtime_running,
+                    "final": task_id in self.final_running,
+                }
+                result = self.presentation.get(
+                    task_id,
+                    self.artifacts.state(task_id),
+                    live,
+                    lambda: self._snapshot_locked(task_id),
+                )
+                result["project"] = project
+                result["layout"] = (
+                    self.repository.layout(
+                        task_id, result["active_ir"]["flowgraph_ir_id"]
+                    )
+                    if result["active_ir"]
+                    else None
+                )
+                result["agent_available"] = getattr(self.bridge, "available", True)
+                if result["agent_available"] is False:
+                    result.update(agent_running=False, agent_status="offline")
+                result["snapshot_loading"] = False
+                result["designs"] = DesignStore(
+                    conversation_state(self.artifacts.state(task_id))
+                ).catalog()
                 result["snapshot_stale"] = False
                 self.snapshots[task_id] = copy.deepcopy(result)
                 return result
         except BlockingIOError:
             result = copy.deepcopy(self.snapshots.get(task_id))
             if result is None:
+                cached = self.presentation.last(task_id)
+                result = copy.deepcopy(cached["snapshot"]) if cached else None
+            if result is None:
                 result = {
-                    "project": project, "active_ir": None, "ir": None, "task_spec": None,
-                    "stages": {s: {"status": "pending", "artifact_id": None} for s in STAGES},
-                    "validation": {"schema": "pending", "semantic": "pending", "errors": []},
+                    "snapshot_loading": True,
+                    "project": project,
+                    "active_ir": None,
+                    "ir": None,
+                    "task_spec": None,
+                    "stages": {
+                        s: {"status": "pending", "artifact_id": None} for s in STAGES
+                    },
+                    "validation": {
+                        "schema": "pending",
+                        "semantic": "pending",
+                        "errors": [],
+                    },
                     "hardware": {"status": "pending", "issues": []},
-                    "integrity_error": None, "agent_error": None,
-                    "simulation": None, "simulation_log": None, "delivery": None,
-                    "context": None, "analysis": None, "layout": None, "runtime_mode": "host_direct",
+                    "integrity_error": None,
+                    "agent_error": None,
+                    "simulation": None,
+                    "simulation_log": None,
+                    "delivery": None,
+                    "context": None,
+                    "analysis": None,
+                    "layout": None,
+                    "runtime_mode": "host_direct",
                 }
+            result["designs"] = DesignStore(
+                conversation_state(self.artifacts.state(task_id))
+            ).catalog()
             agent = self.bridge.statuses.get(
                 project.get("conversation_id", task_id),
                 self.bridge.statuses.get(task_id, "idle"),
@@ -236,6 +307,7 @@ class Tasks:
                 project=project,
                 status="running",
                 snapshot_stale=True,
+                agent_available=getattr(self.bridge, "available", True),
                 agent_status=agent,
                 agent_running=agent in {"running", "stopping"},
                 runtime_running=task_id in self.runtime_running,
@@ -250,9 +322,7 @@ class Tasks:
         active = read_active_ir(state)
         ir = self.artifacts.optional(task_id, "flowgraph-ir.json")
         spec = (
-            TaskSpecStore().load(state)
-            if (state / "task-spec.json").exists()
-            else None
+            TaskSpecStore().load(state) if (state / "task-spec.json").exists() else None
         )
         validation = (
             self.graph.validate(ir)
@@ -268,6 +338,27 @@ class Tasks:
             "status": "passed" if ir else "pending",
             "artifact_id": active["flowgraph_ir_id"] if active else None,
         }
+        owner = project.get("conversation_id")
+        if (
+            not ir
+            and owner
+            and DesignStore(self.artifacts.state(owner)).catalog()["active_design_id"]
+            == task_id
+        ):
+            phase = self.bridge.statuses.get(
+                owner, self.bridge.statuses.get(task_id, "idle")
+            )
+            stages["original_ir"]["status"] = (
+                "blocked"
+                if phase == "blocked"
+                or self.bridge.errors.get(task_id)
+                or self.bridge.errors.get(owner)
+                else "running"
+                if phase in {"running", "stopping"}
+                else "stopped"
+                if phase == "stopped"
+                else "pending"
+            )
         issues, integrity, simulation, delivery, context, analysis = (
             [],
             None,
@@ -284,10 +375,7 @@ class Tasks:
                 integrity = str(error)
                 index, environment = {"blocks": []}, {}
 
-            if (
-                validation["schema"] != "passed"
-                or validation["semantic"] != "passed"
-            ):
+            if validation["schema"] != "passed" or validation["semantic"] != "passed":
                 integrity = "; ".join(e["message"] for e in validation["errors"])
             known = {b["id"] for b in index["blocks"]} | {EPB_ID}
             if environment and all(n["block_id"] in known for n in ir["nodes"]):
@@ -365,35 +453,56 @@ class Tasks:
                 try:
                     recorded = recorded_results(self.workflow(task_id))
                     context = recorded["context"]
-                    simulation, delivery, analysis = (recorded[k] for k in ("simulation", "delivery", "analysis"))
+                    simulation, delivery, analysis = (
+                        recorded[k] for k in ("simulation", "delivery", "analysis")
+                    )
                     if simulation:
                         base = experiment_path(simulation["experiment_id"])
-                        simulation_log = self.artifacts.read(task_id, str(attempt_directory(state / base / "simulation", simulation).relative_to(state) / "runtime.log"))["content"]
-                        stages["simulation"] = {"status": "passed" if simulation["outcome"] == "passed" else "failed",
-                                                "artifact_id": simulation["report_id"]}
+                        simulation_log = self.artifacts.read(
+                            task_id,
+                            str(
+                                attempt_directory(
+                                    state / base / "simulation", simulation
+                                ).relative_to(state)
+                                / "runtime.log"
+                            ),
+                        )["content"]
+                        stages["simulation"] = {
+                            "status": "passed"
+                            if simulation["outcome"] == "passed"
+                            else "failed",
+                            "artifact_id": simulation["report_id"],
+                        }
                     if delivery:
-                        stages["delivery"] = {"status": "passed" if release_ready(delivery, analysis) else "pending", "artifact_id": delivery["compile_report_id"]}
+                        stages["delivery"] = {
+                            "status": "passed"
+                            if release_ready(delivery, analysis)
+                            else "pending",
+                            "artifact_id": delivery["compile_report_id"],
+                        }
                 except (ValueError, OSError, KeyError) as error:
                     integrity = str(error)
             if issues:
                 stages["simulation"]["status"] = "blocked"
         if task_id in self.runtime_running and task_id not in self.final_running:
             stages["simulation"]["status"] = "running"
-        for tool in (
-            getattr(self.bridge, "active_tools", {}).get(task_id, {}).values()
-        ):
+        for tool in getattr(self.bridge, "active_tools", {}).get(task_id, {}).values():
             if "experiment_run" in tool or "experiment_execute" in tool:
                 stages["simulation"]["status"] = "running"
             if "experiment_finalize" in tool:
                 stages["delivery"]["status"] = "running"
         if self.bridge.statuses.get(task_id) == "running":
-            for stage in getattr(self.bridge, "active_stages", {}).get(task_id, {}).values():
+            for stage in (
+                getattr(self.bridge, "active_stages", {}).get(task_id, {}).values()
+            ):
                 key = {"experiment_design": "experiment"}.get(stage, stage)
                 if key in stages:
                     stages[key]["status"] = "running"
         statuses = {stage["status"] for stage in stages.values()}
-        agent_status = self.bridge.statuses.get(project.get("conversation_id", task_id),
-                                                self.bridge.statuses.get(task_id, "idle"))
+        agent_status = self.bridge.statuses.get(
+            project.get("conversation_id", task_id),
+            self.bridge.statuses.get(task_id, "idle"),
+        )
         status = (
             "completed"
             if release_ready(delivery, analysis) and not integrity
@@ -446,7 +555,7 @@ class Tasks:
 
     async def refresh(self, task_id):
         try:
-            snapshot = await asyncio.to_thread(self.snapshot, task_id)
+            snapshot = await asyncio.to_thread(self.conversation_snapshot, task_id)
             signature = json.dumps(
                 {
                     k: snapshot[k]

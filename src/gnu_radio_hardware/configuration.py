@@ -164,6 +164,46 @@ def requests(ir, index, environment, *, for_review=False):
                     }
                 )
                 continue
+            if backend == "iio":
+                from .iio import validate_uri
+
+                uri = validate_uri(value("uri"))
+                candidates = [d for d in devices.values() if (
+                    d.get("kind") == "sdr" and d.get("driver") == "iio"
+                    and d.get("discovery_backend") == "iio" and d.get("address") == uri
+                )]
+                if len(candidates) != 1 or candidates[0] not in bound:
+                    raise ValueError("IIO URI must identify exactly one scanned, IR-bound device")
+                candidate = candidates[0]
+                direction = "rx" if name.endswith("_source") else "tx"
+                if candidate.get("direction_status") != "verified" or direction not in candidate.get("capabilities", []):
+                    raise ValueError(f"IIO {direction.upper()} stream direction is not verified/supported")
+                if name.startswith("iio_pluto_"):
+                    channels = [0]
+                else:
+                    flags = [value(f"{direction}{i}_en") for i in (1, 2)]
+                    if any(type(flag) is not bool for flag in flags):
+                        raise ValueError("IIO channel enable flags must be literal booleans")
+                    channels = [index for index, flag in enumerate(flags) if flag]
+                if not channels:
+                    raise ValueError("IIO requires at least one enabled IQ channel")
+                rate = number(value("samplerate"), "IIO sample rate", integer=True)
+                frequency = number(value("frequency"), "IIO frequency", integer=True)
+                filter_source = value("filter_source", "'Auto'")
+                if isinstance(filter_source, str) and filter_source.startswith(("'", '"')):
+                    filter_source = ast.literal_eval(filter_source)
+                if rate <= 0 or frequency < 0:
+                    raise ValueError("IIO sample rate must be positive and frequency nonnegative")
+                result.append({
+                    "node_id": node["id"], "block_id": name, "backend": "iio", "driver": "iio",
+                    "device_id": candidate["device_id"], "uri": uri,
+                    "serial": candidate.get("serial"), "model": candidate.get("model", "AD936x IIO radio"),
+                    "direction": direction, "channels": channels,
+                    "sample_rate_hz": rate, "frequencies_hz": [frequency] * len(channels),
+                    "cpu_format": value("type"),
+                    "filter_source": filter_source,
+                })
+                continue
             if backend == "uhd":
                 backend, driver = "uhd", "uhd"
                 # Range queries cannot validate alternate clocks/subdevice mappings
@@ -305,6 +345,16 @@ def requests(ir, index, environment, *, for_review=False):
             )
         except (KeyError, OSError, ValueError, TypeError) as error:
             errors.append({"node_id": node["id"], "message": str(error)})
+    iio_devices = [device for device in result if device["backend"] == "iio"]
+    for position, device in enumerate(iio_devices):
+        for previous in iio_devices[:position]:
+            if device.get("serial") and device["serial"] == previous.get("serial") and device["uri"] != previous["uri"]:
+                errors.append({"node_id": device["node_id"], "message": "Use one IIO URI for aliases of the same hardware within a graph"})
+            if device["uri"] == previous["uri"] and (
+                device["direction"] == previous["direction"]
+                or device["sample_rate_hz"] != previous["sample_rate_hz"]
+            ):
+                errors.append({"node_id": device["node_id"], "message": "One AD936x context requires one block per direction and a shared RX/TX sample rate"})
     if not for_review and not result and not errors:
         errors.append(
             {"node_id": None, "message": "IR has no supported hardware source/sink"}

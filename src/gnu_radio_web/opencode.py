@@ -4,6 +4,8 @@ import asyncio
 import json
 import os
 import re
+import sqlite3
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -14,6 +16,7 @@ from .activity import message_activity
 from .agent_process import stop_tools, task_tools
 from .agents import invocation_messages, public_events, snapshot
 from .errors import WebError
+from .history import SavedHistory
 from .streaming import LiveMessages
 
 
@@ -45,10 +48,24 @@ class OpenCode:
         self._activity_sync = None
         self._agent_cache = {}
         self.live_messages = LiveMessages()
+        self.saved_history = SavedHistory(settings, repository)
+        self.available = None
+        self._state_sync = None
 
-    async def request(self, method, path, **kwargs):
+    def _availability(self, available):
+        if self.available == available:
+            return
+        self.available = available
+        if self.events and self.repository:
+            for project in self.repository.list():
+                self.events.publish(
+                    project["task_id"], "runtime_status", available=available
+                )
+
+    async def request(self, method, path, *, include_headers=False, **kwargs):
         try:
             response = await self.client.request(method, path, **kwargs)
+            self._availability(True)
             if response.is_error:
                 raise WebError(
                     "OPENCODE_ERROR",
@@ -56,8 +73,10 @@ class OpenCode:
                     502,
                     upstream=response.text[:1000],
                 )
-            return response.json() if response.content else None
+            payload = response.json() if response.content else None
+            return (payload, response.headers) if include_headers else payload
         except httpx.HTTPError as error:
+            self._availability(False)
             raise WebError(
                 "OPENCODE_UNAVAILABLE",
                 "Cannot connect to OpenCode. Start make opencode.",
@@ -67,11 +86,16 @@ class OpenCode:
 
     async def create(self, title=None):
         # Omit title to keep OpenCode's native automatic summarization enabled.
-        return await self.request("POST", "/session", json={"title": title} if title else {})
+        return await self.request(
+            "POST", "/session", json={"title": title} if title else {}
+        )
 
     def sync_title(self, task_id, session):
         title = session.get("title", "")
-        if isinstance(title, str) and not re.fullmatch(r"(?:New|Child) session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", title):
+        if isinstance(title, str) and not re.fullmatch(
+            r"(?:New|Child) session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z",
+            title,
+        ):
             self.repository.sync_title(task_id, title)
 
     def require_configuration(self):
@@ -178,11 +202,17 @@ class OpenCode:
             },
         )
 
-    async def continue_task(self, task_id, session_id, *, review_only=False, message_turn=False):
+    async def continue_task(
+        self, task_id, session_id, *, review_only=False, message_turn=False
+    ):
         async with self.configuration_lock:
-            await self._continue_task(task_id, session_id, review_only=review_only, message_turn=message_turn)
+            await self._continue_task(
+                task_id, session_id, review_only=review_only, message_turn=message_turn
+            )
 
-    async def _continue_task(self, task_id, session_id, *, review_only=False, message_turn=False):
+    async def _continue_task(
+        self, task_id, session_id, *, review_only=False, message_turn=False
+    ):
         model = self.require_configuration()
         if await self.busy(task_id, session_id):
             raise WebError(
@@ -257,6 +287,77 @@ class OpenCode:
 
         return self.live_messages.merge(session_id, messages)
 
+    async def _message_page(self, session_id, *, limit, before=None):
+        messages, headers = await self.request(
+            "GET",
+            f"/session/{session_id}/message",
+            params={
+                "directory": str(self.settings.root),
+                "limit": limit,
+                **({"before": before} if before else {}),
+            },
+            include_headers=True,
+        )
+        # OpenCode owns the opaque cursor. A message ID is not a valid cursor.
+        return messages, headers.get("x-next-cursor")
+
+    async def message_page(self, session_id, *, limit=20, before=None):
+        if self.saved_history.database.is_file() and urlsplit(
+            self.settings.opencode_url
+        ).hostname in {"127.0.0.1", "localhost"}:
+            try:
+                page, cursor = await asyncio.to_thread(
+                    self.saved_history.page, session_id, limit=limit, before=before
+                )
+            except sqlite3.Error as error:
+                raise WebError(
+                    "SAVED_HISTORY_UNAVAILABLE",
+                    "Saved conversation is temporarily unavailable",
+                    503,
+                ) from error
+        else:
+            page, cursor = await self._message_page(
+                session_id, limit=limit, before=before
+            )
+        result = self.live_messages.merge(session_id, page)
+        for message in result:
+            parts = []
+            for part in message.get("parts", []):
+                if part.get("type") == "text" and not part.get("synthetic"):
+                    parts.append(part)
+                elif part.get("type") == "tool":
+                    state = part.get("state") or {}
+                    arguments = state.get("input") or {}
+                    parts.append(
+                        {
+                            "id": part["id"],
+                            "type": "tool",
+                            "tool": part.get("tool"),
+                            "state": {
+                                "status": state.get("status"),
+                                "time": state.get("time"),
+                                "error": str(state["error"])[:4000]
+                                if state.get("error")
+                                else None,
+                                "input": {
+                                    key: arguments[key]
+                                    for key in ("description", "subagent_type")
+                                    if key in arguments
+                                },
+                                "metadata": {
+                                    "sessionId": (state.get("metadata") or {}).get(
+                                        "sessionId"
+                                    )
+                                },
+                            },
+                        }
+                    )
+            message["parts"] = parts
+        return {
+            "messages": result,
+            "next_before": cursor,
+        }
+
     async def agents(self, task_id, session_id):
         children, statuses = await asyncio.gather(
             self.request("GET", f"/session/{session_id}/children"),
@@ -288,7 +389,12 @@ class OpenCode:
                 f"/session/{sid}/message",
                 params={"directory": str(self.settings.root), "limit": 12},
             )
-            result = snapshot(child, self.live_messages.merge(sid, messages), status, self.settings.runs / task_id)
+            result = snapshot(
+                child,
+                self.live_messages.merge(sid, messages),
+                status,
+                self.settings.runs / task_id,
+            )
             if result["status"] not in {"running", "idle"}:
                 self._agent_cache[sid] = (stamp, result)
             return result
@@ -305,15 +411,7 @@ class OpenCode:
             raise WebError(
                 "AGENT_NOT_FOUND", "Subagent does not belong to this task", 404
             )
-        page = await self.request(
-            "GET",
-            f"/session/{session_id}/message",
-            params={
-                "directory": str(self.settings.root),
-                "limit": 40,
-                **({"before": before} if before else {}),
-            },
-        )
+        page, cursor = await self._message_page(session_id, limit=40, before=before)
         selected = invocation_messages(page, since, until)
         # Do not page into an earlier invocation of the same child session.
         earliest = min(
@@ -323,11 +421,7 @@ class OpenCode:
             ),
             default=0,
         )
-        older = (
-            min(m["info"]["id"] for m in page)
-            if len(page) == 40 and (since is None or earliest > since)
-            else None
-        )
+        older = cursor if since is None or earliest > since else None
         return {"events": public_events(selected), "next_before": older}
 
     async def reconcile_messages(self):
@@ -343,14 +437,8 @@ class OpenCode:
                     visited.add(session)
                     before, seen = None, set()
                     while True:
-                        page = await self.request(
-                            "GET",
-                            f"/session/{session}/message",
-                            params={
-                                "directory": str(self.settings.root),
-                                "limit": 100,
-                                **({"before": before} if before else {}),
-                            },
+                        page, cursor = await self._message_page(
+                            session, limit=100, before=before
                         )
                         infos = [item.get("info", {}) for item in page]
                         infos = [i for i in infos if i.get("id") not in seen]
@@ -364,11 +452,9 @@ class OpenCode:
                         ]
                         self.repository.reconcile_activity(task_id, records)
                         seen.update(i.get("id") for i in infos)
-                        if len(page) < 100:
+                        if not cursor:
                             break
-                        # Message IDs are time ordered in OpenCode. Do not use the
-                        # API list order (or a session's volatile updated time).
-                        before = min(i["id"] for i in infos)
+                        before = cursor
                     children = await self.request("GET", f"/session/{session}/children")
                     pending.extend(
                         child["id"]
@@ -411,20 +497,26 @@ class OpenCode:
                 return None
         return None
 
+    async def _sync_states(self):
+        for project in self.repository.list():
+            task_id = project["task_id"]
+            if self.repository.automatic_title(task_id):
+                try:
+                    session_info = await self.request(
+                        "GET", f"/session/{project['session_id']}"
+                    )
+                    self.sync_title(task_id, session_info)
+                except WebError:
+                    pass  # One missing host session must not stop other conversations.
+            if self.refresh:
+                await self.refresh(project["task_id"])
+
     async def monitor(self):
         while True:
             try:
-                statuses = await self.request("GET", "/session/status")
-                if self._activity_sync is None or self._activity_sync.done():
-                    self._activity_sync = asyncio.create_task(self.reconcile_messages())
+                statuses = await self.request("GET", "/session/status", timeout=2)
                 for project in self.repository.list():
                     task_id = project["task_id"]
-                    if self.repository.automatic_title(task_id):
-                        try:
-                            session_info = await self.request("GET", f"/session/{project['session_id']}")
-                            self.sync_title(task_id, session_info)
-                        except WebError:
-                            pass  # One missing host session must not stop other conversations.
                     running = await self.running_sessions(
                         task_id, project["session_id"], statuses
                     )
@@ -437,8 +529,11 @@ class OpenCode:
                         if task_id in self.stopped
                         else "idle"
                     )
-                    if self.refresh:
-                        await self.refresh(project["task_id"])
+
+                if self._activity_sync is None or self._activity_sync.done():
+                    self._activity_sync = asyncio.create_task(self.reconcile_messages())
+                if self._state_sync is None or self._state_sync.done():
+                    self._state_sync = asyncio.create_task(self._sync_states())
                 async with self.client.stream(
                     "GET", "/event", timeout=None
                 ) as response:
@@ -454,7 +549,11 @@ class OpenCode:
                             properties.get("sessionID")
                             or part.get("sessionID")
                             or info.get("sessionID")
-                            or (info.get("id") if event.get("type") == "session.updated" else None)
+                            or (
+                                info.get("id")
+                                if event.get("type") == "session.updated"
+                                else None
+                            )
                         )
                         if not session:
                             continue
@@ -466,9 +565,14 @@ class OpenCode:
                             self.live_messages.update(part)
                         if kind == "message.part.delta":
                             if self.live_messages.delta(properties):
-                                self.events.publish(task_id, "agent_progress", session_id=session)
+                                self.events.publish(
+                                    task_id, "agent_progress", session_id=session
+                                )
                             continue
-                        if kind == "session.updated" and session == self.repository.get(task_id)["session_id"]:
+                        if (
+                            kind == "session.updated"
+                            and session == self.repository.get(task_id)["session_id"]
+                        ):
                             self.sync_title(task_id, info)
                             if self.refresh:
                                 await self.refresh(task_id)
@@ -530,7 +634,11 @@ class OpenCode:
                             stages = self.active_stages.setdefault(task_id, {})
                             if tool == "task" and status == "running":
                                 try:
-                                    assignment = json.loads(part.get("state", {}).get("input", {}).get("prompt", ""))
+                                    assignment = json.loads(
+                                        part.get("state", {})
+                                        .get("input", {})
+                                        .get("prompt", "")
+                                    )
                                     if isinstance(assignment, dict):
                                         stages[part["id"]] = assignment.get("stage")
                                 except (ValueError, TypeError):
@@ -577,13 +685,21 @@ class OpenCode:
                             or part.get("type") == "tool"
                         ):
                             await self.refresh(task_id)
+                # A clean SSE EOF can arrive without any suspending I/O (for
+                # example after a reconnect). Yield before retrying so clients,
+                # background synchronization and cancellation remain responsive.
+                await asyncio.sleep(0.1)
             except asyncio.CancelledError:
                 raise
             except (httpx.HTTPError, ValueError, WebError, KeyError):
+                self._availability(False)
                 await asyncio.sleep(3)
 
     async def close(self):
         if self._activity_sync is not None:
             self._activity_sync.cancel()
             await asyncio.gather(self._activity_sync, return_exceptions=True)
+        if self._state_sync is not None:
+            self._state_sync.cancel()
+            await asyncio.gather(self._state_sync, return_exceptions=True)
         await self.client.aclose()

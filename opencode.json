@@ -32,11 +32,9 @@
           "name": "qwen3.8-flash",
           "limit": {
             "context": 1048576,
-            "output": 393216,
-            "input": 655360
+            "output": 131072
           }
         }
-
       }
     }
   },
@@ -50,5 +48,5 @@
     "deepseek1",
     "qwen"
   ],
-  "model": "qwen/qwen3.8-flash"
+  "model": "deepseek1/deepseek-flash"
 }

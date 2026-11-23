@@ -41,15 +41,16 @@ function showDashboard() {
   );
 }
 
-it("creates a blank conversation directly without requesting a name or requirement", async () => {
+it("opens an unsaved draft without creating a conversation", async () => {
   vi.mocked(api).mockImplementation(async (path, method) =>
     method === "POST" ? new Promise(() => {}) : [],
   );
   showDashboard();
   fireEvent.click(screen.getByRole("button", { name: /New conversation/ }));
-  await waitFor(() =>
-    expect(api).toHaveBeenCalledWith("/projects", "POST", {}),
-  );
+  expect(api).not.toHaveBeenCalledWith("/projects", "POST", {});
+  expect(
+    screen.getByRole("heading", { name: "What would you like to explore?" }),
+  ).toBeTruthy();
   expect(screen.queryByLabelText("Flowgraph name")).toBeNull();
   expect(screen.queryByLabelText("Requirement")).toBeNull();
 });
@@ -66,7 +67,6 @@ it("accepts a first question without title or design constraints", async () => {
   await waitFor(() =>
     expect(api).toHaveBeenCalledWith("/projects", "POST", {
       prompt: "What does GNU Radio do?",
-      template: "blank",
     }),
   );
 });
@@ -109,10 +109,9 @@ it("opens empty conversations in chat without claiming the Planner is designing"
   expect(screen.getByRole("button", { name: "Experiment" })).toBeTruthy();
   const usage = screen.getByRole("button", { name: "Usage" });
   expect(usage.previousElementSibling).toBe(
-    within(screen.getByRole("navigation", { name: "Workspace views" })).getByRole(
-      "button",
-      { name: "Agent" },
-    ),
+    within(
+      screen.getByRole("navigation", { name: "Workspace views" }),
+    ).getByRole("button", { name: "Agent" }),
   );
   fireEvent.click(usage);
   expect(
@@ -128,7 +127,7 @@ it("opens empty conversations in chat without claiming the Planner is designing"
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Open Agent" }));
   expect(screen.queryByRole("button", { name: "DSP Core" })).toBeNull();
-  expect(document.title).toBe("New conversation · GNU Radio");
+  expect(document.title).toBe("New conversation · Radio Pilot");
   expect(screen.getByLabelText("Agent message")).toBeTruthy();
 });
 
@@ -152,7 +151,7 @@ it("keeps a blocked experiment navigable and accepts a follow-up after the Plann
         layout: null,
       };
     if (path === "/registry") return { blocks: [] };
-    if (path === task + "/messages" && method !== "POST")
+    if (path.startsWith(task + "/messages") && method !== "POST")
       return [
         {
           info: {
@@ -173,11 +172,15 @@ it("keeps a blocked experiment navigable and accepts a follow-up after the Plann
   });
   render(
     <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
     >
       <App />
     </QueryClientProvider>,
   );
+  await screen.findByLabelText("Agent message");
+  fireEvent.click(screen.getByRole("button", { name: "Graph" }));
   const openAgent = await screen.findByRole("button", { name: "Open Agent" });
   expect(screen.queryByText(/Full diagnostic outside/)).toBeNull();
   fireEvent.click(openAgent);
@@ -193,75 +196,60 @@ it("keeps a blocked experiment navigable and accepts a follow-up after the Plann
   );
 });
 
-it("refreshes cached Recent status and includes the finished conversation under Completed", async () => {
-  location.hash = "";
-  const project = {
-    task_id: "task-finished",
-    title: "Finished conversation",
-    archived: 0,
-    status: "pending",
-    updated_at: "",
-    simulation: "pending",
-    delivery: "pending",
-  };
-  const client = new QueryClient({
-    defaultOptions: { queries: { staleTime: 30000, retry: false } },
+it("paginates Recent titles on scroll without status, timestamps, categories or examples", async () => {
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === "/projects?limit=25")
+      return {
+        projects: [
+          { task_id: "task-finished", title: "Finished conversation" },
+        ],
+        next_before: "older-cursor",
+      };
+    if (path === "/projects?limit=25&before=older-cursor")
+      return {
+        projects: [{ task_id: "task-older", title: "Older conversation" }],
+        next_before: null,
+      };
+    return [];
   });
-  client.setQueryData(["projects"], [project]);
-  vi.mocked(api).mockImplementation(async (path) =>
-    path === "/projects"
-      ? [
-          {
-            ...project,
-            status: "completed",
-            simulation: "passed",
-            delivery: "passed",
-          },
-        ]
-      : [],
-  );
-  render(
-    <QueryClientProvider client={client}>
-      <App />
-    </QueryClientProvider>,
-  );
-  const row = await screen.findByRole("row", {
-    name: /Finished conversation.*completed/,
+  showDashboard();
+  const recent = screen.getByRole("navigation", {
+    name: "Recent conversations",
   });
-  expect(row.textContent?.match(/passed/g)).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", { name: /^completed$/i }));
   expect(
-    screen.getByRole("link", { name: /Finished conversation/ }),
+    await within(recent).findByRole("link", { name: "Finished conversation" }),
   ).toBeTruthy();
+  expect(screen.queryByText("Older conversation")).toBeNull();
+  expect(
+    screen.queryByText(
+      /Example|Template|Last edited|Completed|Pending|Unknown/,
+    ),
+  ).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
+  fireEvent.scroll(recent);
+  expect(
+    await within(recent).findByRole("link", { name: "Older conversation" }),
+  ).toBeTruthy();
+  expect(api).toHaveBeenCalledWith("/projects?limit=25&before=older-cursor");
+  fireEvent.click(screen.getByRole("button", { name: /Recent/ }));
+  expect(
+    screen.queryByRole("navigation", { name: "Recent conversations" }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Recent/ }));
+  expect(screen.getByRole("link", { name: "Older conversation" })).toBeTruthy();
 });
 
-it("shows Unknown for historical tasks without a trustworthy activity time", async () => {
-  location.hash = "";
-  const knownTime = "2026-10-12T04:15:00+00:00";
-  vi.mocked(api).mockImplementation(async (path) =>
-    path === "/projects"
-      ? [
-          {
-            task_id: "task-unknown",
-            title: "Historical task",
-            archived: 0,
-            status: "pending",
-            updated_at: "",
-            simulation: "pending",
-            delivery: "pending",
-          },
-          {
-            task_id: "task-known",
-            title: "Recorded task",
-            archived: 0,
-            status: "pending",
-            updated_at: knownTime,
-            simulation: "pending",
-            delivery: "pending",
-          },
-        ]
-      : [],
-  );
+it("shows recent conversations in the design page and retains only four workspace tabs", async () => {
+  location.hash = "task-design";
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.startsWith("/projects?"))
+      return {
+        projects: [{ task_id: "task-recent", title: "Recent design" }],
+        next_before: null,
+      };
+    if (path === "/tasks/task-design") return new Promise(() => {});
+    return [];
+  });
   render(
     <QueryClientProvider
       client={
@@ -271,10 +259,18 @@ it("shows Unknown for historical tasks without a trustworthy activity time", asy
       <App />
     </QueryClientProvider>,
   );
-
-  expect(await screen.findByText("Unknown")).toBeTruthy();
-  expect(screen.getByText(new Date(knownTime).toLocaleString())).toBeTruthy();
-  expect(screen.queryByText("Invalid Date")).toBeNull();
+  expect(
+    await screen.findByRole("link", { name: "Recent design" }),
+  ).toBeTruthy();
+  expect(
+    within(screen.getByRole("navigation", { name: "Workspace views" }))
+      .getAllByRole("button")
+      .map((item) => item.textContent),
+  ).toEqual(["Graph", "Agent", "Usage", "Experiment"]);
+  expect(screen.queryByText(/Conversation history is saved/)).toBeNull();
+  expect(api).toHaveBeenCalledWith("/tasks/task-design/messages?limit=20");
+  expect(api).not.toHaveBeenCalledWith("/registry");
+  expect(api).not.toHaveBeenCalledWith("/tasks/task-design/agents");
 });
 
 it("opens a conversation's active design and exposes its original graph", async () => {
@@ -320,6 +316,8 @@ it("opens a conversation's active design and exposes its original graph", async 
     </QueryClientProvider>,
   );
   await waitFor(() => expect(location.hash).toBe("#task-design"));
+  await screen.findByLabelText("Agent message");
+  fireEvent.click(screen.getByRole("button", { name: "Graph" }));
   expect(await screen.findByText("receiver-source")).toBeTruthy();
   expect(
     (screen.getByLabelText("Current design") as HTMLSelectElement).value,

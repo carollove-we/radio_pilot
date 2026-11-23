@@ -1,8 +1,9 @@
 import asyncio
-
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Query, Response, WebSocket, WebSocketDisconnect
+
+from gnu_radio_review.designs import DesignStore, conversation_state
 
 from .credentials import Credentials
 from .errors import WebError
@@ -21,11 +22,10 @@ from .models import (
     PlannerRunRequest,
     ProjectEdit,
     QuestionReply,
+    RunStop,
 )
 from .planner_run import PlannerRun, WaitingRun
-from .models import RunStop
 from .tasks import TEMPLATES
-from gnu_radio_review.designs import DesignStore, conversation_state
 
 ALLOWED_ORIGINS = {
     "http://localhost:5173",
@@ -107,7 +107,15 @@ def routes(tasks, runtime, spawn):
         }
 
     @router.get("/projects")
-    async def projects():
+    async def projects(
+        limit: int | None = Query(None, ge=1, le=100),
+        before: str | None = Query(None, min_length=1, max_length=512),
+        archived: bool = False,
+    ):
+        if limit is not None:
+            return await asyncio.to_thread(
+                tasks.repository.recent_page, limit, before, archived
+            )
         tasks.discover()
         result = []
         for project in tasks.repository.list():
@@ -153,7 +161,7 @@ def routes(tasks, runtime, spawn):
 
     @router.get("/tasks/{task_id}")
     async def state(task_id: str):
-        return await asyncio.to_thread(tasks.snapshot, task_id)
+        return await asyncio.to_thread(tasks.conversation_snapshot, task_id)
 
     @router.post("/tasks/{task_id}/validate")
     async def validate(task_id: str):
@@ -193,13 +201,22 @@ def routes(tasks, runtime, spawn):
     async def llm_usage(task_id: str):
         project = tasks.project(task_id)
         return await asyncio.to_thread(
-            usage_summary, tasks.settings.root, project.get("conversation_id", task_id),
+            usage_summary,
+            tasks.settings.root,
+            project.get("conversation_id", task_id),
             project["session_id"],
         )
 
     @router.get("/tasks/{task_id}/messages")
-    async def messages(task_id: str):
-        return await tasks.bridge.messages(tasks.project(task_id)["session_id"])
+    async def messages(
+        task_id: str,
+        limit: int | None = Query(None, ge=1, le=50),
+        before: str | None = Query(None, min_length=1, max_length=256),
+    ):
+        session = tasks.project(task_id)["session_id"]
+        if limit is not None:
+            return await tasks.bridge.message_page(session, limit=limit, before=before)
+        return await tasks.bridge.messages(session)
 
     @router.get("/tasks/{task_id}/agents")
     async def agents(task_id: str):
@@ -236,9 +253,15 @@ def routes(tasks, runtime, spawn):
     async def select_design(task_id: str, request: dict):
         project = tasks.project(task_id)
         if await tasks.bridge.busy(task_id, project["session_id"]):
-            raise WebError("TASK_BUSY", "Wait for the current Agent turn before switching designs", 409)
+            raise WebError(
+                "TASK_BUSY",
+                "Wait for the current Agent turn before switching designs",
+                409,
+            )
         store = DesignStore(conversation_state(tasks.artifacts.state(task_id)))
-        return store.select(request["design_id"], request.get("expected_active_design_id"))
+        return store.select(
+            request["design_id"], request.get("expected_active_design_id")
+        )
 
     @router.post("/tasks/{task_id}/continue", status_code=202)
     async def continue_task(task_id: str):
@@ -259,7 +282,16 @@ def routes(tasks, runtime, spawn):
     @router.get("/tasks/{task_id}/questions")
     async def questions(task_id: str):
         session = tasks.project(task_id)["session_id"]
-        return planner_run.present_questions(session, await tasks.bridge.questions(session))
+        if getattr(tasks.bridge, "available", True) is False:
+            return []
+        try:
+            return planner_run.present_questions(
+                session, await tasks.bridge.questions(session)
+            )
+        except WebError as error:
+            if error.code == "OPENCODE_UNAVAILABLE":
+                return []
+            raise
 
     @router.post("/tasks/{task_id}/questions/{request_id}")
     async def answer(task_id: str, request_id: str, request: QuestionReply):

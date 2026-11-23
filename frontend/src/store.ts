@@ -1,18 +1,14 @@
 import { create } from "zustand";
-export const tabs = [
-  "Graph",
-  "Agent",
-  "Usage",
-  "TaskSpec",
-  "IR",
-  "Experiment",
-  "Execution",
-  "Generated GRC",
-  "Generated Python",
-  "Logs",
-  "Artifacts",
-] as const;
-export type Tab = (typeof tabs)[number];
+export const tabs = ["Graph", "Agent", "Usage", "Experiment"] as const;
+export type Tab =
+  | (typeof tabs)[number]
+  | "TaskSpec"
+  | "IR"
+  | "Execution"
+  | "Generated GRC"
+  | "Generated Python"
+  | "Logs"
+  | "Artifacts";
 export const useWorkspace = create<{
   selected: string | null;
   tab: Tab;
@@ -20,7 +16,7 @@ export const useWorkspace = create<{
   setTab: (tab: Tab) => void;
 }>((set) => ({
   selected: null,
-  tab: "Graph",
+  tab: "Agent",
   setSelected: (selected) => set({ selected }),
   setTab: (tab) => set({ tab }),
 }));

@@ -7,6 +7,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from gnu_radio_review.designs import DesignStore
+
 from .api import allowed_origin, routes
 from .artifacts import Artifacts
 from .errors import WebError
@@ -44,17 +46,28 @@ def create_app(settings=None, bridge_factory=OpenCode):
             for project in repository.list():
                 task_id = project["task_id"]
                 try:
-                    signature = await asyncio.to_thread(
-                        tasks.activity_evidence.signature, task_id
-                    )
-                    # Pointer changes can invalidate workflow state without adding
-                    # a dated result. Observe them without treating them as activity.
-                    state = artifacts.state(task_id)
-                    signature += tuple(
-                        (name, (state / name).stat().st_mtime_ns)
-                        for name in ("active-ir.json", "task-spec.json")
-                        if (state / name).is_file() and not (state / name).is_symlink()
-                    )
+                    owner = artifacts.state(task_id)
+                    active = DesignStore(owner).catalog().get("active_design_id")
+                    watched = [task_id, *([active] if active else [])]
+                    signature = ()
+                    for identity in watched:
+                        signature += (
+                            identity,
+                            await asyncio.to_thread(
+                                tasks.activity_evidence.signature, identity
+                            ),
+                        )
+                        state = artifacts.state(identity)
+                        signature += tuple(
+                            (identity, name, (state / name).stat().st_mtime_ns)
+                            for name in (
+                                "active-ir.json",
+                                "task-spec.json",
+                                "designs.json",
+                            )
+                            if (state / name).is_file()
+                            and not (state / name).is_symlink()
+                        )
                     if signatures.get(task_id) != signature:
                         await asyncio.to_thread(tasks.reconcile_artifacts, task_id)
                         signatures[task_id] = signature

@@ -9,6 +9,7 @@ dependencies = [
   "fastapi>=0.115,<1",
   "uvicorn[standard]>=0.34,<1",
   "httpx>=0.28,<1",
+  "pylibiio>=0.25,<0.26",
 ]
 
 [tool.uv]

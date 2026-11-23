@@ -4,7 +4,7 @@ import { spawnPython } from "../lib/agent-process";
 
 export const scan = jsonTool("gnu-radio-environment_scan", {
   description:
-    "Run bounded, read-only GNU Radio, SDR, and audio hardware discovery. SDR identities include driver and raw serial for exact device selection.",
+    "Run bounded, read-only GNU Radio, SDR, IIO, and audio discovery. IIO auto-discovers USB/network contexts; supply iio_uris (e.g. ip:192.168.2.1) to connect explicit contexts without mDNS. Returns read-only IIO rf_capabilities (frequency_available, sampling_frequency_available, and FIR enable/decimation-interpolation/taps/group-delay status) alongside exact URI and hardware serial. Bind IIO blocks to the returned exact URI and choose frequencies/rates within rf_capabilities. No tuning or streaming.",
 
   async execute(args, context) {
     const output = path.join(
@@ -21,6 +21,7 @@ export const scan = jsonTool("gnu-radio-environment_scan", {
         output,
         "--timeout",
         String(args.timeout_seconds ?? 10),
+        ...(args.iio_uris ?? []).flatMap((uri: string) => ["--iio-uri", uri]),
       ],
       {
         cwd: context.worktree,

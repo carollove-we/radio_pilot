@@ -4,64 +4,64 @@
       "input": "S04-01.cf32",
       "events": [
         {
-          "start_s": 0.155136,
-          "end_s": 0.335104,
-          "center_frequency_hz": -225797.027,
-          "occupied_bandwidth_hz": 65845.049
+          "start_s": 0.15488,
+          "end_s": 0.33536,
+          "center_frequency_hz": -225439.0,
+          "occupied_bandwidth_hz": 65429.7
         },
         {
-          "start_s": 0.520192,
-          "end_s": 0.819968,
-          "center_frequency_hz": -82112.91,
-          "occupied_bandwidth_hz": 30219.408
+          "start_s": 0.519936,
+          "end_s": 0.820224,
+          "center_frequency_hz": -81977.6,
+          "occupied_bandwidth_hz": 29296.9
         },
         {
-          "start_s": 0.996096,
-          "end_s": 1.11616,
-          "center_frequency_hz": 96223.255,
-          "occupied_bandwidth_hz": 65717.498
+          "start_s": 0.99584,
+          "end_s": 1.116416,
+          "center_frequency_hz": 96137.8,
+          "occupied_bandwidth_hz": 65429.7
         },
         {
-          "start_s": 1.366016,
-          "end_s": 1.605888,
-          "center_frequency_hz": -181924.263,
-          "occupied_bandwidth_hz": 89320.365
+          "start_s": 1.36576,
+          "end_s": 1.606144,
+          "center_frequency_hz": -181628.4,
+          "occupied_bandwidth_hz": 88867.2
         },
         {
           "start_s": 1.869824,
-          "end_s": 1.96992,
-          "center_frequency_hz": 177131.987,
-          "occupied_bandwidth_hz": 36297.86
+          "end_s": 1.970176,
+          "center_frequency_hz": 176787.1,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
-          "start_s": 2.211072,
+          "start_s": 2.210816,
           "end_s": 2.491136,
-          "center_frequency_hz": -143945.029,
-          "occupied_bandwidth_hz": 42320.382
+          "center_frequency_hz": -143758.5,
+          "occupied_bandwidth_hz": 41992.2
         },
         {
-          "start_s": 2.627072,
-          "end_s": 2.846976,
-          "center_frequency_hz": -233084.664,
-          "occupied_bandwidth_hz": 65726.051
+          "start_s": 2.626816,
+          "end_s": 2.847232,
+          "center_frequency_hz": -232711.0,
+          "occupied_bandwidth_hz": 65429.7
         },
         {
-          "start_s": 3.112192,
+          "start_s": 3.111936,
           "end_s": 3.312128,
-          "center_frequency_hz": 127957.182,
-          "occupied_bandwidth_hz": 42052.21
+          "center_frequency_hz": 127811.7,
+          "occupied_bandwidth_hz": 41992.2
         },
         {
           "start_s": 3.478016,
-          "end_s": 3.657984,
-          "center_frequency_hz": -163085.815,
-          "occupied_bandwidth_hz": 53676.134
+          "end_s": 3.65824,
+          "center_frequency_hz": -162836.1,
+          "occupied_bandwidth_hz": 53710.9
         },
         {
           "start_s": 3.931904,
-          "end_s": 4.13184,
-          "center_frequency_hz": 202850.22,
-          "occupied_bandwidth_hz": 48011.254
+          "end_s": 4.132352,
+          "center_frequency_hz": 202583.3,
+          "occupied_bandwidth_hz": 47851.6
         }
       ]
     },
@@ -69,64 +69,64 @@
       "input": "S04-02.cf32",
       "events": [
         {
-          "start_s": 0.256,
-          "end_s": 0.396032,
-          "center_frequency_hz": -221282.679,
-          "occupied_bandwidth_hz": 59896.616
+          "start_s": 0.255744,
+          "end_s": 0.396288,
+          "center_frequency_hz": -220960.7,
+          "occupied_bandwidth_hz": 59570.3
         },
         {
-          "start_s": 0.649984,
-          "end_s": 0.809984,
-          "center_frequency_hz": -287063.82,
-          "occupied_bandwidth_hz": 30296.678
+          "start_s": 0.649728,
+          "end_s": 0.81024,
+          "center_frequency_hz": -286687.6,
+          "occupied_bandwidth_hz": 30273.4
         },
         {
           "start_s": 1.062912,
-          "end_s": 1.202944,
-          "center_frequency_hz": 217259.151,
-          "occupied_bandwidth_hz": 77476.606
+          "end_s": 1.2032,
+          "center_frequency_hz": 216998.2,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
-          "start_s": 1.368064,
-          "end_s": 1.627904,
-          "center_frequency_hz": -145121.875,
-          "occupied_bandwidth_hz": 71672.857
+          "start_s": 1.367808,
+          "end_s": 1.62816,
+          "center_frequency_hz": -144988.6,
+          "occupied_bandwidth_hz": 71289.1
         },
         {
-          "start_s": 1.799168,
+          "start_s": 1.798912,
           "end_s": 1.979136,
-          "center_frequency_hz": 125148.721,
-          "occupied_bandwidth_hz": 41951.986
+          "center_frequency_hz": 125021.4,
+          "occupied_bandwidth_hz": 41992.2
         },
         {
           "start_s": 2.364928,
-          "end_s": 2.465024,
-          "center_frequency_hz": 141557.016,
-          "occupied_bandwidth_hz": 59904.073
+          "end_s": 2.46528,
+          "center_frequency_hz": 141252.5,
+          "occupied_bandwidth_hz": 59570.3
         },
         {
-          "start_s": 2.655232,
-          "end_s": 2.894848,
-          "center_frequency_hz": -248950.2,
-          "occupied_bandwidth_hz": 41995.14
+          "start_s": 2.654976,
+          "end_s": 2.89536,
+          "center_frequency_hz": -248684.5,
+          "occupied_bandwidth_hz": 41992.2
         },
         {
-          "start_s": 3.105024,
-          "end_s": 3.324928,
-          "center_frequency_hz": 302089.403,
-          "occupied_bandwidth_hz": 71615.442
+          "start_s": 3.104768,
+          "end_s": 3.325184,
+          "center_frequency_hz": 301721.8,
+          "occupied_bandwidth_hz": 71289.1
         },
         {
-          "start_s": 3.555072,
-          "end_s": 3.73504,
-          "center_frequency_hz": 286921.188,
-          "occupied_bandwidth_hz": 77454.745
+          "start_s": 3.554816,
+          "end_s": 3.735296,
+          "center_frequency_hz": 286502.7,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
           "start_s": 3.879936,
-          "end_s": 4.16,
-          "center_frequency_hz": -271674.602,
-          "occupied_bandwidth_hz": 48177.382
+          "end_s": 4.160256,
+          "center_frequency_hz": -271345.4,
+          "occupied_bandwidth_hz": 47851.6
         }
       ]
     },
@@ -134,64 +134,64 @@
       "input": "S04-03.cf32",
       "events": [
         {
-          "start_s": 0.173056,
-          "end_s": 0.39296,
-          "center_frequency_hz": -232808.072,
-          "occupied_bandwidth_hz": 59875.299
+          "start_s": 0.1728,
+          "end_s": 0.393216,
+          "center_frequency_hz": -232612.1,
+          "occupied_bandwidth_hz": 59570.3
         },
         {
-          "start_s": 0.579072,
-          "end_s": 0.75904,
-          "center_frequency_hz": 203184.683,
-          "occupied_bandwidth_hz": 36189.443
+          "start_s": 0.578816,
+          "end_s": 0.759296,
+          "center_frequency_hz": 202864.8,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
-          "start_s": 0.95616,
-          "end_s": 1.176064,
-          "center_frequency_hz": -232074.805,
-          "occupied_bandwidth_hz": 42265.341
+          "start_s": 0.955904,
+          "end_s": 1.17632,
+          "center_frequency_hz": -231788.2,
+          "occupied_bandwidth_hz": 41992.2
         },
         {
-          "start_s": 1.48608,
-          "end_s": 1.645824,
-          "center_frequency_hz": 149790.017,
-          "occupied_bandwidth_hz": 53999.019
+          "start_s": 1.485824,
+          "end_s": 1.646336,
+          "center_frequency_hz": 149561.0,
+          "occupied_bandwidth_hz": 53710.9
         },
         {
-          "start_s": 1.805056,
-          "end_s": 2.044928,
-          "center_frequency_hz": 232897.886,
-          "occupied_bandwidth_hz": 48172.025
+          "start_s": 1.8048,
+          "end_s": 2.045184,
+          "center_frequency_hz": 232561.2,
+          "occupied_bandwidth_hz": 47851.6
         },
         {
-          "start_s": 2.32704,
-          "end_s": 2.467072,
-          "center_frequency_hz": -117914.766,
-          "occupied_bandwidth_hz": 36456.745
+          "start_s": 2.326784,
+          "end_s": 2.467328,
+          "center_frequency_hz": -117733.9,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
           "start_s": 2.754816,
-          "end_s": 2.895104,
-          "center_frequency_hz": -179935.676,
-          "occupied_bandwidth_hz": 48064.363
+          "end_s": 2.89536,
+          "center_frequency_hz": -179723.2,
+          "occupied_bandwidth_hz": 47851.6
         },
         {
           "start_s": 3.072,
-          "end_s": 3.251968,
-          "center_frequency_hz": 100909.489,
-          "occupied_bandwidth_hz": 59938.857
+          "end_s": 3.252224,
+          "center_frequency_hz": 100661.7,
+          "occupied_bandwidth_hz": 59570.3
         },
         {
           "start_s": 3.45984,
-          "end_s": 3.759872,
-          "center_frequency_hz": -148898.478,
-          "occupied_bandwidth_hz": 59867.437
+          "end_s": 3.760128,
+          "center_frequency_hz": -148783.9,
+          "occupied_bandwidth_hz": 59570.3
         },
         {
           "start_s": 3.919872,
-          "end_s": 4.039936,
-          "center_frequency_hz": 291697.87,
-          "occupied_bandwidth_hz": 77445.32
+          "end_s": 4.040192,
+          "center_frequency_hz": 291128.8,
+          "occupied_bandwidth_hz": 77148.4
         }
       ]
     },
@@ -199,64 +199,64 @@
       "input": "S04-04.cf32",
       "events": [
         {
-          "start_s": 0.162048,
-          "end_s": 0.361984,
-          "center_frequency_hz": 262173.789,
-          "occupied_bandwidth_hz": 42301.047
+          "start_s": 0.161792,
+          "end_s": 0.36224,
+          "center_frequency_hz": 261704.8,
+          "occupied_bandwidth_hz": 41992.2
         },
         {
-          "start_s": 0.6272,
-          "end_s": 0.72704,
-          "center_frequency_hz": 259886.91,
-          "occupied_bandwidth_hz": 30537.675
+          "start_s": 0.626944,
+          "end_s": 0.727296,
+          "center_frequency_hz": 259411.6,
+          "occupied_bandwidth_hz": 30273.4
         },
         {
           "start_s": 0.958976,
-          "end_s": 1.23904,
-          "center_frequency_hz": 202915.691,
-          "occupied_bandwidth_hz": 77449.407
+          "end_s": 1.239296,
+          "center_frequency_hz": 202710.7,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
-          "start_s": 1.394176,
-          "end_s": 1.533952,
-          "center_frequency_hz": 304099.28,
-          "occupied_bandwidth_hz": 36347.31
+          "start_s": 1.39392,
+          "end_s": 1.534208,
+          "center_frequency_hz": 303493.7,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
           "start_s": 1.779968,
-          "end_s": 2.08,
-          "center_frequency_hz": 160865.045,
-          "occupied_bandwidth_hz": 65654.181
+          "end_s": 2.080256,
+          "center_frequency_hz": 160629.3,
+          "occupied_bandwidth_hz": 65429.7
         },
         {
-          "start_s": 2.22208,
-          "end_s": 2.461952,
-          "center_frequency_hz": -289993.112,
-          "occupied_bandwidth_hz": 30228.907
+          "start_s": 2.221824,
+          "end_s": 2.462208,
+          "center_frequency_hz": -289690.6,
+          "occupied_bandwidth_hz": 30273.4
         },
         {
-          "start_s": 2.712064,
-          "end_s": 2.892032,
-          "center_frequency_hz": 246654.621,
-          "occupied_bandwidth_hz": 59721.291
+          "start_s": 2.711808,
+          "end_s": 2.892288,
+          "center_frequency_hz": 246254.5,
+          "occupied_bandwidth_hz": 59570.3
         },
         {
           "start_s": 3.091968,
-          "end_s": 3.212032,
-          "center_frequency_hz": 222995.805,
-          "occupied_bandwidth_hz": 77545.384
+          "end_s": 3.212288,
+          "center_frequency_hz": 222538.4,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
-          "start_s": 3.490048,
-          "end_s": 3.709952,
-          "center_frequency_hz": 246811.144,
-          "occupied_bandwidth_hz": 77441.121
+          "start_s": 3.489792,
+          "end_s": 3.710208,
+          "center_frequency_hz": 246459.6,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
           "start_s": 3.940864,
-          "end_s": 4.161024,
-          "center_frequency_hz": -103216.29,
-          "occupied_bandwidth_hz": 65732.65
+          "end_s": 4.16128,
+          "center_frequency_hz": -103151.2,
+          "occupied_bandwidth_hz": 65429.7
         }
       ]
     },
@@ -264,64 +264,64 @@
       "input": "S04-05.cf32",
       "events": [
         {
-          "start_s": 0.194048,
-          "end_s": 0.354048,
-          "center_frequency_hz": -291870.719,
-          "occupied_bandwidth_hz": 83525.127
+          "start_s": 0.193792,
+          "end_s": 0.354304,
+          "center_frequency_hz": -291372.2,
+          "occupied_bandwidth_hz": 83007.8
         },
         {
-          "start_s": 0.566016,
-          "end_s": 0.805888,
-          "center_frequency_hz": 71915.049,
-          "occupied_bandwidth_hz": 53933.1
+          "start_s": 0.56576,
+          "end_s": 0.806144,
+          "center_frequency_hz": 71865.6,
+          "occupied_bandwidth_hz": 53710.9
         },
         {
           "start_s": 1.08288,
-          "end_s": 1.202944,
-          "center_frequency_hz": 183013.45,
-          "occupied_bandwidth_hz": 65678.423
+          "end_s": 1.2032,
+          "center_frequency_hz": 182767.7,
+          "occupied_bandwidth_hz": 65429.7
         },
         {
           "start_s": 1.424896,
-          "end_s": 1.624832,
-          "center_frequency_hz": -167309.626,
-          "occupied_bandwidth_hz": 53758.666
+          "end_s": 1.625088,
+          "center_frequency_hz": -166997.8,
+          "occupied_bandwidth_hz": 53710.9
         },
         {
-          "start_s": 1.875968,
-          "end_s": 2.016,
-          "center_frequency_hz": 200935.272,
-          "occupied_bandwidth_hz": 42175.624
+          "start_s": 1.875712,
+          "end_s": 2.016256,
+          "center_frequency_hz": 200558.7,
+          "occupied_bandwidth_hz": 41992.2
         },
         {
           "start_s": 2.24896,
-          "end_s": 2.369024,
-          "center_frequency_hz": -225922.831,
-          "occupied_bandwidth_hz": 30573.672
+          "end_s": 2.36928,
+          "center_frequency_hz": -225477.6,
+          "occupied_bandwidth_hz": 30273.4
         },
         {
-          "start_s": 2.649088,
-          "end_s": 2.88896,
-          "center_frequency_hz": -224102.592,
-          "occupied_bandwidth_hz": 65763.055
+          "start_s": 2.648832,
+          "end_s": 2.889216,
+          "center_frequency_hz": -223838.5,
+          "occupied_bandwidth_hz": 65429.7
         },
         {
-          "start_s": 3.044096,
-          "end_s": 3.283968,
-          "center_frequency_hz": -168986.791,
-          "occupied_bandwidth_hz": 47794.928
+          "start_s": 3.04384,
+          "end_s": 3.284224,
+          "center_frequency_hz": -168705.6,
+          "occupied_bandwidth_hz": 47851.6
         },
         {
           "start_s": 3.47392,
-          "end_s": 3.734016,
-          "center_frequency_hz": 74032.106,
-          "occupied_bandwidth_hz": 36366.826
+          "end_s": 3.734272,
+          "center_frequency_hz": 74020.7,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
-          "start_s": 3.996928,
-          "end_s": 4.156928,
-          "center_frequency_hz": 176079.447,
-          "occupied_bandwidth_hz": 42155.39
+          "start_s": 3.996672,
+          "end_s": 4.157184,
+          "center_frequency_hz": 175894.5,
+          "occupied_bandwidth_hz": 41992.2
         }
       ]
     },
@@ -330,63 +330,63 @@
       "events": [
         {
           "start_s": 0.124928,
-          "end_s": 0.344832,
-          "center_frequency_hz": -296097.493,
-          "occupied_bandwidth_hz": 71576.946
+          "end_s": 0.345344,
+          "center_frequency_hz": -295787.2,
+          "occupied_bandwidth_hz": 71289.1
         },
         {
           "start_s": 0.580864,
-          "end_s": 0.781056,
-          "center_frequency_hz": 145598.006,
-          "occupied_bandwidth_hz": 77553.943
+          "end_s": 0.781312,
+          "center_frequency_hz": 145453.5,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
-          "start_s": 0.955136,
-          "end_s": 1.234944,
-          "center_frequency_hz": 93950.883,
-          "occupied_bandwidth_hz": 30473.269
+          "start_s": 0.95488,
+          "end_s": 1.2352,
+          "center_frequency_hz": 93943.4,
+          "occupied_bandwidth_hz": 30273.4
         },
         {
-          "start_s": 1.360128,
-          "end_s": 1.659904,
-          "center_frequency_hz": -106059.698,
-          "occupied_bandwidth_hz": 48251.175
+          "start_s": 1.359872,
+          "end_s": 1.66016,
+          "center_frequency_hz": -105906.6,
+          "occupied_bandwidth_hz": 47851.6
         },
         {
           "start_s": 1.779968,
-          "end_s": 2.08,
-          "center_frequency_hz": -238033.558,
-          "occupied_bandwidth_hz": 65720.995
+          "end_s": 2.080256,
+          "center_frequency_hz": -237709.8,
+          "occupied_bandwidth_hz": 65429.7
         },
         {
           "start_s": 2.247936,
-          "end_s": 2.487808,
-          "center_frequency_hz": 150965.619,
-          "occupied_bandwidth_hz": 83490.05
+          "end_s": 2.48832,
+          "center_frequency_hz": 150874.1,
+          "occupied_bandwidth_hz": 83007.8
         },
         {
-          "start_s": 2.62016,
-          "end_s": 2.919936,
-          "center_frequency_hz": -150046.298,
-          "occupied_bandwidth_hz": 89333.444
+          "start_s": 2.619904,
+          "end_s": 2.920192,
+          "center_frequency_hz": -149898.8,
+          "occupied_bandwidth_hz": 88867.2
         },
         {
-          "start_s": 3.044096,
-          "end_s": 3.323904,
-          "center_frequency_hz": -127915.534,
-          "occupied_bandwidth_hz": 47947.958
+          "start_s": 3.04384,
+          "end_s": 3.32416,
+          "center_frequency_hz": -127768.8,
+          "occupied_bandwidth_hz": 47851.6
         },
         {
-          "start_s": 3.547136,
-          "end_s": 3.666944,
-          "center_frequency_hz": 218976.291,
-          "occupied_bandwidth_hz": 36321.464
+          "start_s": 3.54688,
+          "end_s": 3.6672,
+          "center_frequency_hz": 218536.6,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
-          "start_s": 3.884032,
-          "end_s": 4.143872,
-          "center_frequency_hz": 200337.101,
-          "occupied_bandwidth_hz": 71638.0
+          "start_s": 3.883776,
+          "end_s": 4.144128,
+          "center_frequency_hz": 200169.9,
+          "occupied_bandwidth_hz": 71289.1
         }
       ]
     },
@@ -394,64 +394,64 @@
       "input": "S04-07.cf32",
       "events": [
         {
-          "start_s": 0.112128,
-          "end_s": 0.271872,
-          "center_frequency_hz": 212167.439,
-          "occupied_bandwidth_hz": 36131.875
+          "start_s": 0.111872,
+          "end_s": 0.272128,
+          "center_frequency_hz": 211871.7,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
-          "start_s": 0.528128,
-          "end_s": 0.708096,
-          "center_frequency_hz": -172953.081,
-          "occupied_bandwidth_hz": 36299.342
+          "start_s": 0.527872,
+          "end_s": 0.708352,
+          "center_frequency_hz": -172725.8,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
-          "start_s": 0.943104,
-          "end_s": 1.123072,
-          "center_frequency_hz": -264354.942,
-          "occupied_bandwidth_hz": 71623.915
+          "start_s": 0.942848,
+          "end_s": 1.123328,
+          "center_frequency_hz": -263925.3,
+          "occupied_bandwidth_hz": 71289.1
         },
         {
           "start_s": 1.479936,
-          "end_s": 1.580032,
-          "center_frequency_hz": 201554.398,
-          "occupied_bandwidth_hz": 71595.973
+          "end_s": 1.580288,
+          "center_frequency_hz": 201152.8,
+          "occupied_bandwidth_hz": 71289.1
         },
         {
-          "start_s": 1.856,
-          "end_s": 2.055936,
-          "center_frequency_hz": -191019.167,
-          "occupied_bandwidth_hz": 71599.254
+          "start_s": 1.855744,
+          "end_s": 2.056192,
+          "center_frequency_hz": -190695.0,
+          "occupied_bandwidth_hz": 71289.1
         },
         {
-          "start_s": 2.220032,
-          "end_s": 2.49984,
-          "center_frequency_hz": -85174.945,
-          "occupied_bandwidth_hz": 36097.848
+          "start_s": 2.219776,
+          "end_s": 2.500352,
+          "center_frequency_hz": -85027.2,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
-          "start_s": 2.657024,
-          "end_s": 2.896896,
-          "center_frequency_hz": -233007.894,
-          "occupied_bandwidth_hz": 71673.846
+          "start_s": 2.656768,
+          "end_s": 2.897152,
+          "center_frequency_hz": -232602.8,
+          "occupied_bandwidth_hz": 71289.1
         },
         {
-          "start_s": 3.042048,
-          "end_s": 3.322112,
-          "center_frequency_hz": 98882.128,
-          "occupied_bandwidth_hz": 36438.607
+          "start_s": 3.041792,
+          "end_s": 3.322368,
+          "center_frequency_hz": 98862.0,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
-          "start_s": 3.496192,
-          "end_s": 3.71584,
-          "center_frequency_hz": 189957.994,
-          "occupied_bandwidth_hz": 36429.047
+          "start_s": 3.495936,
+          "end_s": 3.716352,
+          "center_frequency_hz": 189738.6,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
-          "start_s": 3.906048,
-          "end_s": 4.105984,
-          "center_frequency_hz": -284630.591,
-          "occupied_bandwidth_hz": 65596.645
+          "start_s": 3.905792,
+          "end_s": 4.10624,
+          "center_frequency_hz": -284330.1,
+          "occupied_bandwidth_hz": 65429.7
         }
       ]
     },
@@ -460,63 +460,63 @@
       "events": [
         {
           "start_s": 0.253952,
-          "end_s": 0.354048,
-          "center_frequency_hz": 268018.224,
-          "occupied_bandwidth_hz": 83381.652
+          "end_s": 0.354304,
+          "center_frequency_hz": 267549.3,
+          "occupied_bandwidth_hz": 83007.8
         },
         {
-          "start_s": 0.52608,
-          "end_s": 0.726016,
-          "center_frequency_hz": -203981.206,
-          "occupied_bandwidth_hz": 30312.86
+          "start_s": 0.525824,
+          "end_s": 0.726272,
+          "center_frequency_hz": -203711.1,
+          "occupied_bandwidth_hz": 29296.9
         },
         {
-          "start_s": 1.103104,
-          "end_s": 1.222912,
-          "center_frequency_hz": -243361.334,
-          "occupied_bandwidth_hz": 89424.451
+          "start_s": 1.102848,
+          "end_s": 1.223168,
+          "center_frequency_hz": -242769.1,
+          "occupied_bandwidth_hz": 88867.2
         },
         {
           "start_s": 1.372928,
-          "end_s": 1.492992,
-          "center_frequency_hz": -239720.332,
-          "occupied_bandwidth_hz": 65609.489
+          "end_s": 1.493248,
+          "center_frequency_hz": -239188.4,
+          "occupied_bandwidth_hz": 65429.7
         },
         {
-          "start_s": 1.782016,
+          "start_s": 1.78176,
           "end_s": 2.042112,
-          "center_frequency_hz": -172212.88,
-          "occupied_bandwidth_hz": 77426.976
+          "center_frequency_hz": -172021.1,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
           "start_s": 2.241024,
-          "end_s": 2.401024,
-          "center_frequency_hz": 269921.954,
-          "occupied_bandwidth_hz": 48140.172
+          "end_s": 2.40128,
+          "center_frequency_hz": 269552.9,
+          "occupied_bandwidth_hz": 47851.6
         },
         {
-          "start_s": 2.633984,
-          "end_s": 2.893824,
-          "center_frequency_hz": -88942.123,
-          "occupied_bandwidth_hz": 42120.501
+          "start_s": 2.633728,
+          "end_s": 2.894336,
+          "center_frequency_hz": -88778.4,
+          "occupied_bandwidth_hz": 41992.2
         },
         {
           "start_s": 3.197952,
-          "end_s": 3.298048,
-          "center_frequency_hz": -105055.869,
-          "occupied_bandwidth_hz": 89189.943
+          "end_s": 3.298304,
+          "center_frequency_hz": -104686.9,
+          "occupied_bandwidth_hz": 88867.2
         },
         {
-          "start_s": 3.460096,
-          "end_s": 3.759872,
-          "center_frequency_hz": 269321.601,
-          "occupied_bandwidth_hz": 83413.589
+          "start_s": 3.45984,
+          "end_s": 3.760128,
+          "center_frequency_hz": 269076.2,
+          "occupied_bandwidth_hz": 83007.8
         },
         {
           "start_s": 3.879936,
-          "end_s": 4.179968,
-          "center_frequency_hz": -289956.203,
-          "occupied_bandwidth_hz": 77390.143
+          "end_s": 4.180224,
+          "center_frequency_hz": -289642.9,
+          "occupied_bandwidth_hz": 77148.4
         }
       ]
     },
@@ -525,63 +525,63 @@
       "events": [
         {
           "start_s": 0.164864,
-          "end_s": 0.3648,
-          "center_frequency_hz": 193124.02,
-          "occupied_bandwidth_hz": 77558.302
+          "end_s": 0.365312,
+          "center_frequency_hz": 192872.5,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
           "start_s": 0.519936,
           "end_s": 0.740096,
-          "center_frequency_hz": 178942.178,
-          "occupied_bandwidth_hz": 83471.542
+          "center_frequency_hz": 178709.0,
+          "occupied_bandwidth_hz": 83007.8
         },
         {
           "start_s": 0.989952,
-          "end_s": 1.129984,
-          "center_frequency_hz": 218683.332,
-          "occupied_bandwidth_hz": 48061.695
+          "end_s": 1.13024,
+          "center_frequency_hz": 218368.8,
+          "occupied_bandwidth_hz": 47851.6
         },
         {
-          "start_s": 1.409024,
-          "end_s": 1.50912,
-          "center_frequency_hz": 224292.767,
-          "occupied_bandwidth_hz": 59886.474
+          "start_s": 1.408768,
+          "end_s": 1.509376,
+          "center_frequency_hz": 223813.9,
+          "occupied_bandwidth_hz": 59570.3
         },
         {
-          "start_s": 1.814016,
-          "end_s": 2.073856,
-          "center_frequency_hz": -107995.351,
-          "occupied_bandwidth_hz": 83421.246
+          "start_s": 1.81376,
+          "end_s": 2.074112,
+          "center_frequency_hz": -107843.7,
+          "occupied_bandwidth_hz": 83007.8
         },
         {
           "start_s": 2.22592,
-          "end_s": 2.486016,
-          "center_frequency_hz": -154278.051,
-          "occupied_bandwidth_hz": 54058.354
+          "end_s": 2.486272,
+          "center_frequency_hz": -154105.7,
+          "occupied_bandwidth_hz": 53710.9
         },
         {
           "start_s": 2.633984,
-          "end_s": 2.733824,
-          "center_frequency_hz": -146745.143,
-          "occupied_bandwidth_hz": 54108.443
+          "end_s": 2.734336,
+          "center_frequency_hz": -146472.4,
+          "occupied_bandwidth_hz": 53710.9
         },
         {
-          "start_s": 3.046144,
-          "end_s": 3.305984,
-          "center_frequency_hz": -114027.179,
-          "occupied_bandwidth_hz": 71561.87
+          "start_s": 3.045888,
+          "end_s": 3.30624,
+          "center_frequency_hz": -113844.5,
+          "occupied_bandwidth_hz": 71289.1
         },
         {
-          "start_s": 3.57504,
-          "end_s": 3.715072,
-          "center_frequency_hz": -182682.825,
-          "occupied_bandwidth_hz": 59859.485
+          "start_s": 3.574784,
+          "end_s": 3.715328,
+          "center_frequency_hz": -182479.1,
+          "occupied_bandwidth_hz": 59570.3
         },
         {
           "start_s": 3.897856,
-          "end_s": 4.17792,
-          "center_frequency_hz": 134249.451,
-          "occupied_bandwidth_hz": 65805.387
+          "end_s": 4.178176,
+          "center_frequency_hz": 134046.4,
+          "occupied_bandwidth_hz": 65429.7
         }
       ]
     },
@@ -589,64 +589,64 @@
       "input": "S04-10.cf32",
       "events": [
         {
-          "start_s": 0.194048,
-          "end_s": 0.354048,
-          "center_frequency_hz": -257901.529,
-          "occupied_bandwidth_hz": 59795.955
+          "start_s": 0.193792,
+          "end_s": 0.354304,
+          "center_frequency_hz": -257472.9,
+          "occupied_bandwidth_hz": 59570.3
         },
         {
           "start_s": 0.549888,
-          "end_s": 0.669952,
-          "center_frequency_hz": 176237.244,
-          "occupied_bandwidth_hz": 77447.485
+          "end_s": 0.670208,
+          "center_frequency_hz": 175961.2,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
-          "start_s": 0.941056,
+          "start_s": 0.9408,
           "end_s": 1.22112,
-          "center_frequency_hz": -123109.656,
-          "occupied_bandwidth_hz": 30223.501
+          "center_frequency_hz": -122999.8,
+          "occupied_bandwidth_hz": 29296.9
         },
         {
-          "start_s": 1.484032,
-          "end_s": 1.644032,
-          "center_frequency_hz": -208128.195,
-          "occupied_bandwidth_hz": 77459.492
+          "start_s": 1.483776,
+          "end_s": 1.644288,
+          "center_frequency_hz": -207903.5,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
-          "start_s": 1.854976,
-          "end_s": 1.995008,
-          "center_frequency_hz": -76026.737,
-          "occupied_bandwidth_hz": 36228.813
+          "start_s": 1.85472,
+          "end_s": 1.995264,
+          "center_frequency_hz": -75821.3,
+          "occupied_bandwidth_hz": 36132.8
         },
         {
-          "start_s": 2.273024,
-          "end_s": 2.37312,
-          "center_frequency_hz": 220652.84,
-          "occupied_bandwidth_hz": 42275.525
+          "start_s": 2.272768,
+          "end_s": 2.373376,
+          "center_frequency_hz": 220320.1,
+          "occupied_bandwidth_hz": 41992.2
         },
         {
           "start_s": 2.69696,
-          "end_s": 2.85696,
-          "center_frequency_hz": -132147.063,
-          "occupied_bandwidth_hz": 65766.014
+          "end_s": 2.857216,
+          "center_frequency_hz": -131900.1,
+          "occupied_bandwidth_hz": 65429.7
         },
         {
           "start_s": 3.04,
-          "end_s": 3.340032,
-          "center_frequency_hz": -90989.905,
-          "occupied_bandwidth_hz": 77572.317
+          "end_s": 3.340288,
+          "center_frequency_hz": -90834.0,
+          "occupied_bandwidth_hz": 77148.4
         },
         {
           "start_s": 3.593984,
-          "end_s": 3.69408,
-          "center_frequency_hz": 122009.401,
-          "occupied_bandwidth_hz": 89500.061
+          "end_s": 3.694336,
+          "center_frequency_hz": 121749.3,
+          "occupied_bandwidth_hz": 88867.2
         },
         {
-          "start_s": 3.885056,
-          "end_s": 4.144896,
-          "center_frequency_hz": 213107.615,
-          "occupied_bandwidth_hz": 83383.229
+          "start_s": 3.8848,
+          "end_s": 4.145152,
+          "center_frequency_hz": 212892.8,
+          "occupied_bandwidth_hz": 83007.8
         }
       ]
     }

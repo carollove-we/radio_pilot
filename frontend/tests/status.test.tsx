@@ -7,6 +7,7 @@ import type { State } from "../src/types";
 afterEach(cleanup);
 
 const state = {
+  ir: {} as State["ir"],
   hardware: { status: "blocked", issues: [{ code: "HARDWARE_UNBOUND" }] },
   stages: {
     original_review: { status: "invalidated", artifact_id: null },
@@ -15,6 +16,79 @@ const state = {
 } as unknown as State;
 
 describe("trust status presentation", () => {
+  it.each(["pending", "running", "stopped", "blocked"])(
+    "shows the selected design before IR emission with Design %s",
+    (phase) => {
+      const stages = Object.fromEntries(
+        [
+          "original_ir",
+          "original_review",
+          "experiment",
+          "experiment_review",
+          "simulation",
+          "delivery",
+        ].map((key) => [
+          key,
+          {
+            status: key === "original_ir" ? phase : "pending",
+            artifact_id: null,
+          },
+        ]),
+      );
+      render(
+        <Workflow
+          state={{
+            ...state,
+            ir: null,
+            active_ir: null,
+            stages,
+            designs: {
+              conversation_id: "task-owner",
+              active_design_id: "task-design",
+              designs: [{ design_id: "task-design", title: "New design" }],
+            },
+          }}
+        />,
+      );
+      const workflow = screen.getByLabelText("Workflow stages");
+      expect(workflow.querySelectorAll(".stage")).toHaveLength(6);
+      const design = screen.getByText("Design").parentElement;
+      expect(design?.querySelector(".badge")?.textContent).toBe(phase);
+      expect(
+        [...workflow.querySelectorAll(".stage")]
+          .slice(1)
+          .every(
+            (stage) => stage.querySelector(".badge")?.textContent === "pending",
+          ),
+      ).toBe(true);
+      expect(screen.queryByText("passed")).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "hides stages without a selected design even if the Agent is answering: %s",
+    (hasHistory) => {
+      render(
+        <Workflow
+          state={{
+            ...state,
+            ir: null,
+            active_ir: null,
+            agent_running: true,
+            designs: {
+              conversation_id: "task-owner",
+              active_design_id: null,
+              designs: hasHistory
+                ? [{ design_id: "task-old", title: "Unselected" }]
+                : [],
+            },
+          }}
+        />,
+      );
+      expect(screen.queryByLabelText("Workflow stages")).toBeNull();
+    },
+  );
+
   it("keeps Agent messaging busy even when a task already has a terminal verdict", () => {
     expect(
       executionRunning({ ...state, status: "blocked", agent_running: true }),

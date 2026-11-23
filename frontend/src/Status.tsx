@@ -18,13 +18,17 @@ const labels: Record<string, string> = {
 export function Badge({ status }: { status: string }) {
   return (
     <span className={"badge " + status}>
-      {status === "duration_reached" ? "Duration reached"
-        : status === "awaiting_window_close" ? "Waiting for window close" : status}
+      {status === "duration_reached"
+        ? "Duration reached"
+        : status === "awaiting_window_close"
+          ? "Waiting for window close"
+          : status}
     </span>
   );
 }
 export function Workflow({ state }: { state: State }) {
-  if (state.ir === null && !state.active_ir) return null;
+  if (!state.designs?.active_design_id && !state.ir && !state.active_ir)
+    return null;
   return (
     <div className="workflow" aria-label="Workflow stages">
       {Object.entries(labels)
@@ -144,8 +148,7 @@ export function GateNotice({
           label="OpenCode blocked"
           tone="error"
         >
-          OpenCode blocked:{" "}
-          <pre>{agentError}</pre>
+          OpenCode blocked: <pre>{agentError}</pre>
         </DismissibleNotice>
       )}
       {hardwareIssues !== null && (

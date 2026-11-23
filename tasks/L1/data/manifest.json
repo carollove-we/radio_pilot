@@ -1,0 +1,124 @@
+{
+  "format_version": 1,
+  "generator_numpy_version": "1.26.4",
+  "files": [
+    {
+      "task": "S01",
+      "path": "S01.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 262144,
+      "format": "cf32_le",
+      "bytes": 2097152,
+      "sha256": "4ab8714db1b890d92c3376a9d3fe18b6483f888fe04771608fa064a4df924ec0"
+    },
+    {
+      "task": "S02",
+      "path": "S02.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 262144,
+      "format": "cf32_le",
+      "bytes": 2097152,
+      "sha256": "d2f6deb2a4c45233f82fad23ca1b2dd5e5b42607f00bd41ebec68ed00bb2f1f8"
+    },
+    {
+      "task": "S03",
+      "path": "S03.wav",
+      "sample_rate_hz": 48000,
+      "sample_count": 96000,
+      "format": "wav_pcm16le_mono",
+      "bytes": 192044,
+      "sha256": "1cf2a18bb9d001825a00f5c26678fc72c9fb9c0c74162b29dfa762731637237b"
+    },
+    {
+      "task": "S04",
+      "path": "S04-01.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 4200000,
+      "format": "cf32_le",
+      "bytes": 33600000,
+      "sha256": "e50a6b63aa06a6f00a042cb84cbd4390205077536b996a587353954fb34e8d31"
+    },
+    {
+      "task": "S04",
+      "path": "S04-02.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 4200000,
+      "format": "cf32_le",
+      "bytes": 33600000,
+      "sha256": "b91d60de0e05e320bb41666eaeeb282a41b7ac94d70ad4c4d38874ab6ec3fad6"
+    },
+    {
+      "task": "S04",
+      "path": "S04-03.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 4200000,
+      "format": "cf32_le",
+      "bytes": 33600000,
+      "sha256": "de9f756a3ae036a3369251d6a3e3ab3f343a9eb9ddcd678191c17ebd44e123fa"
+    },
+    {
+      "task": "S04",
+      "path": "S04-04.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 4200000,
+      "format": "cf32_le",
+      "bytes": 33600000,
+      "sha256": "dd02314c00bc1954bdad5aa4ac0768cf53ffc0de2698090aedc7007a5f87ff31"
+    },
+    {
+      "task": "S04",
+      "path": "S04-05.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 4200000,
+      "format": "cf32_le",
+      "bytes": 33600000,
+      "sha256": "137329b056a04d3c36d16c7e0c0f72c1eb135f250a68ffa8345f156db003e07d"
+    },
+    {
+      "task": "S04",
+      "path": "S04-06.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 4200000,
+      "format": "cf32_le",
+      "bytes": 33600000,
+      "sha256": "6a4de44005a1dba98e80d650fa930f472238d1c24787d20866848625576bb94c"
+    },
+    {
+      "task": "S04",
+      "path": "S04-07.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 4200000,
+      "format": "cf32_le",
+      "bytes": 33600000,
+      "sha256": "8b1adcfc708cc1e4f8c21d59fdbe8be8a25f37dcdadeed6b26aab46333562167"
+    },
+    {
+      "task": "S04",
+      "path": "S04-08.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 4200000,
+      "format": "cf32_le",
+      "bytes": 33600000,
+      "sha256": "3bbd93e5f0adac604cda3b8d4d1c01e7af58e8ee2db84be7a38b795a3a0bbd09"
+    },
+    {
+      "task": "S04",
+      "path": "S04-09.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 4200000,
+      "format": "cf32_le",
+      "bytes": 33600000,
+      "sha256": "c6f4d073348130364e93fd52408deb4c7d1e135bcfcf9bb1dd935e93e68cad10"
+    },
+    {
+      "task": "S04",
+      "path": "S04-10.cf32",
+      "sample_rate_hz": 1000000,
+      "sample_count": 4200000,
+      "format": "cf32_le",
+      "bytes": 33600000,
+      "sha256": "26ab7e299508bed2b977ba4be53ed404e8d467360491389052640b6556ecff8a"
+    }
+  ],
+  "truth_sha256": "381119fc6a18d3c0f5e707e85ed98052d6586a30fc96e57c5e4687caa0e90053"
+}

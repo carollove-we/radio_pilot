@@ -1,16 +1,21 @@
+import base64
 import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .errors import WebError
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
  task_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, title TEXT NOT NULL,
  archived INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS recent_projects ON projects(archived, updated_at DESC, task_id DESC);
 CREATE TABLE IF NOT EXISTS flowgraph_layout (
  task_id TEXT NOT NULL, ir_id TEXT NOT NULL, block_id TEXT NOT NULL,
  x REAL NOT NULL, y REAL NOT NULL, PRIMARY KEY(task_id, ir_id, block_id));
+CREATE TABLE IF NOT EXISTS task_views (task_id TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS deleted_projects (task_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS workspace_state (
  task_id TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -60,7 +65,9 @@ class Repository:
         finally:
             db.close()
 
-    def register(self, task_id, session_id, title, *, historical=False, auto_title=False):
+    def register(
+        self, task_id, session_id, title, *, historical=False, auto_title=False
+    ):
         with self.connect() as db:
             inserted = db.execute(
                 "INSERT OR IGNORE INTO projects VALUES(?,?,?,0,?)",
@@ -69,7 +76,9 @@ class Repository:
             if inserted and not historical:
                 self._record(db, task_id, [("project-created", now())])
             if inserted and auto_title:
-                db.execute("INSERT OR IGNORE INTO automatic_titles VALUES(?)", (task_id,))
+                db.execute(
+                    "INSERT OR IGNORE INTO automatic_titles VALUES(?)", (task_id,)
+                )
 
     def sync_title(self, task_id, title):
         """Mirror native OpenCode titles only for conversations using auto titles."""
@@ -86,7 +95,12 @@ class Repository:
 
     def automatic_title(self, task_id):
         with self.connect() as db:
-            return db.execute("SELECT 1 FROM automatic_titles WHERE task_id=?", (task_id,)).fetchone() is not None
+            return (
+                db.execute(
+                    "SELECT 1 FROM automatic_titles WHERE task_id=?", (task_id,)
+                ).fetchone()
+                is not None
+            )
 
     @staticmethod
     def _record(db, task_id, records):
@@ -142,12 +156,74 @@ class Repository:
             ).fetchone()
             return dict(row) if row else None
 
+    def owns_session(self, session_id):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM projects WHERE session_id=? LIMIT 1", (session_id,)).fetchone() is not None
+
     def list(self):
         with self.connect() as db:
             return [
                 dict(r)
                 for r in db.execute("SELECT * FROM projects ORDER BY updated_at DESC")
             ]
+
+    def recent_page(self, limit, before=None, archived=False):
+        boundary = None
+        if before:
+            try:
+                boundary = json.loads(base64.urlsafe_b64decode(before).decode())
+                if (
+                    not isinstance(boundary, list)
+                    or len(boundary) != 2
+                    or not all(isinstance(value, str) for value in boundary)
+                ):
+                    raise ValueError("Invalid recent cursor")
+            except (ValueError, UnicodeError) as error:
+                raise WebError(
+                    "INVALID_CURSOR", "Invalid recent cursor", 400
+                ) from error
+        parameters = [int(archived)]
+        condition = "archived=?"
+        if boundary:
+            condition += " AND (updated_at < ? OR (updated_at = ? AND task_id < ?))"
+            parameters += [boundary[0], boundary[0], boundary[1]]
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT task_id,title,updated_at FROM projects WHERE "
+                + condition
+                + " ORDER BY updated_at DESC,task_id DESC LIMIT ?",
+                [*parameters, limit + 1],
+            ).fetchall()
+        page = rows[:limit]
+        cursor = None
+        if len(rows) > limit:
+            last = page[-1]
+            cursor = base64.urlsafe_b64encode(
+                json.dumps([last["updated_at"], last["task_id"]]).encode()
+            ).decode()
+        return {
+            "projects": [
+                {"task_id": row["task_id"], "title": row["title"]} for row in page
+            ],
+            "next_before": cursor,
+        }
+
+    def view(self, task_id):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT value FROM task_views WHERE task_id=?", (task_id,)
+            ).fetchone()
+        try:
+            return json.loads(row[0]) if row else None
+        except ValueError:
+            return None
+
+    def save_view(self, task_id, value):
+        with self.connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO task_views VALUES(?,?)",
+                (task_id, json.dumps(value)),
+            )
 
     def update(self, task_id, **fields):
         with self.connect() as db:
@@ -188,6 +264,7 @@ class Repository:
             db.execute("INSERT OR IGNORE INTO deleted_projects VALUES(?)", (task_id,))
             for table in (
                 "projects",
+                "task_views",
                 "flowgraph_layout",
                 "workspace_state",
                 "run_history",

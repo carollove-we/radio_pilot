@@ -31,14 +31,14 @@ class ChildProgressTests(unittest.IsolatedAsyncioTestCase):
                 }
                 for i in range(1000, 1040)
             ]
-            bridge.request = AsyncMock(side_effect=[child, page])
+            bridge.request = AsyncMock(side_effect=[child, (page, {"x-next-cursor": "opaque-child-next"})])
             result = await bridge.agent_events(
                 "task-test", "root", "child", since=990, until=1020
             )
-            self.assertEqual("msg-1000", result["next_before"])
+            self.assertEqual("opaque-child-next", result["next_before"])
             self.assertEqual(21, len(result["events"]))
             self.assertEqual("1020", result["events"][-1]["text"])
-            bridge.request = AsyncMock(side_effect=[child, page])
+            bridge.request = AsyncMock(side_effect=[child, (page, {"x-next-cursor": "opaque-child-next"})])
             result = await bridge.agent_events(
                 "task-test", "root", "child", since=1010, until=1020, before="msg-next"
             )

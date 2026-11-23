@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from gnu_radio_flowgraph_ir.paths import project_python
 from gnu_radio_hardware.locks import DeviceBusy, device_locks
 
 from .snapshots import SCHEMA_VERSION, snapshot_identity
@@ -79,7 +80,7 @@ class EnvironmentScanner:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.timeout_seconds = timeout_seconds
 
-    def scan(self, *, state_dir: Path | None = None) -> dict[str, Any]:
+    def scan(self, *, state_dir: Path | None = None, iio_uris=()) -> dict[str, Any]:
         version, version_probe = self._version()
         probes = [version_probe]
         devices: list[dict[str, Any]] = []
@@ -97,12 +98,15 @@ class EnvironmentScanner:
             probes.append(probe)
             if explicitly_empty:
                 empty_discoveries.append(name)
+        iio_devices, iio_probes = self._iio_devices(iio_uris, state_dir)
+        devices.extend(iio_devices)
+        probes.extend(iio_probes)
         identities = [
             (d.get("discovery_backend"), d.get("driver"), d.get("serial"))
             for d in devices
         ]
         for device in devices:
-            if device.get("driver") == "alsa":
+            if device.get("driver") in {"alsa", "iio"}:
                 continue
             identity = (
                 device.get("discovery_backend"), device.get("driver"), device.get("serial")
@@ -155,6 +159,67 @@ class EnvironmentScanner:
             # archived fingerprint stable and expose that distinction for review.
             **({"empty_discoveries": empty_discoveries} if state_dir is not None else {}),
         }
+
+    def _iio_devices(self, uris, state_dir):
+        from gnu_radio_hardware.iio import validate_uri
+
+        if isinstance(uris, (str, bytes)) or len(uris) > 16:
+            raise ValueError("iio_uris must contain at most 16 explicit IIO URIs")
+        requested = list(dict.fromkeys(validate_uri(uri) for uri in uris))
+
+        def run(name, arguments):
+            command = [project_python(), "-m", "gnu_radio_hardware.iio", *arguments]
+            result = self.runner.run(command, self.timeout_seconds)
+            try:
+                value = json.loads(result.stdout)
+                if not isinstance(value, dict):
+                    value = {}
+            except (ValueError, TypeError):
+                value = {}
+            success = result.return_code == 0 and not result.error and bool(value)
+            probe = self._probe_record(
+                name, command, True, success, result.return_code, 0,
+                result.error or (None if success else value.get("error", "invalid_iio_probe")),
+            )
+            if not success and value.get("message"):
+                probe["detail"] = value["message"]
+            if result.stderr.strip():
+                probe["diagnostics"] = result.stderr.strip()[-2000:]
+                if name == "iio" and re.search(r"\berror\b|\bunable\b|\bfailed\b", result.stderr, re.IGNORECASE):
+                    probe.update(success=False, error="iio_discovery_incomplete")
+            return value, probe
+
+        discovery, probe = run("iio", ["--discover"])
+        probes = [probe]
+        contexts = discovery.get("contexts", {})
+        if isinstance(contexts, dict):
+            for uri in sorted(contexts):
+                try:
+                    uri = validate_uri(uri)
+                except ValueError:
+                    continue
+                if uri not in requested and len(requested) < 16:
+                    requested.append(uri)
+            probe["device_count"] = len(contexts)
+        devices = []
+        for uri in requested:
+            lock = device_locks(state_dir, [{"backend": "iio"}]) if state_dir is not None else nullcontext()
+            try:
+                with lock:
+                    value, connection = run("iio_context", ["--uri", uri])
+            except DeviceBusy:
+                probes.append({**self._probe_record("iio_context", [], True, False, None, 0, "device_busy"), "uri": uri})
+                continue
+            connection["uri"] = uri
+            device = value.get("device") if connection["success"] else None
+            if isinstance(device, dict) and device.get("driver") == "iio" and device.get("address") == uri:
+                devices.append(device)
+                connection["device_count"] = 1
+            elif value.get("context_connected"):
+                connection["context_connected"] = True
+                connection["detail"] = value.get("unsupported")
+            probes.append(connection)
+        return devices, probes
 
     def _version(self) -> tuple[str, dict[str, Any]]:
         command = ["gnuradio-config-info", "--version"]

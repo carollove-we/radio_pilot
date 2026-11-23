@@ -20,6 +20,8 @@ def device_locks(state, devices):
             {
                 "alsa-playback"
                 if d.get("backend") == "alsa"
+                else "iio-contexts"
+                if d.get("backend", d.get("discovery_backend")) == "iio"
                 else quote(d["driver"], safe="") + "-" + quote(d["serial"], safe="")
                 for d in devices
             }

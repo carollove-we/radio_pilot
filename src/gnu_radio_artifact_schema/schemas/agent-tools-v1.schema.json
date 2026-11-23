@@ -33,6 +33,17 @@
     "gnu-radio-environment_scan": {
       "type": "object",
       "properties": {
+        "iio_uris": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 512,
+            "not": {"pattern": "[\\s\\u0000-\\u001f\\u007f]"},
+            "pattern": "^(?:(?:ip|usb):[^\\s]+|local:)$"
+          }
+        },
         "timeout_seconds": {
           "type": "number",
           "minimum": 1,

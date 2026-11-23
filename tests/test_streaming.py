@@ -159,7 +159,14 @@ class StreamingBridgeTests(unittest.IsolatedAsyncioTestCase):
             async with events.subscribe("design") as queue:
                 monitor = asyncio.create_task(bridge.monitor())
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=2)
+                    async def next_progress():
+                        # Availability can be published before the first delta.
+                        while True:
+                            event = await queue.get()
+                            if event["type"] == "agent_progress":
+                                return event
+
+                    event = await asyncio.wait_for(next_progress(), timeout=2)
                     self.assertEqual("agent_progress", event["type"])
                     self.assertNotIn("secret", json.dumps(event))
                     self.assertLess(queue.qsize(), 3)

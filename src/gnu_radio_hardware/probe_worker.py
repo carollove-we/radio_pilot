@@ -127,7 +127,7 @@ def probe(request):
     checks = {name: {"status": "unknown", "evidence": "not reached"} for name in CHECKS}
 
     def mark(name, ok, evidence):
-        checks[name] = {"status": "passed" if ok else "failed", "evidence": evidence}
+        checks[name] = {"status": "unknown" if ok is None else "passed" if ok else "failed", "evidence": evidence}
 
     try:
         from gnuradio import gr
@@ -173,6 +173,11 @@ def probe(request):
 
             output_device(r["pcm"])
             query(r, mark)
+            return checks
+        if r["backend"] == "iio":
+            from .iio import probe_device
+
+            probe_device(r, mark)
             return checks
         if r["backend"] == "uhd":
             from gnuradio import uhd

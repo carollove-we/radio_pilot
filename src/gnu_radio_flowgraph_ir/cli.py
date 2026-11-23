@@ -190,13 +190,17 @@ def _record(args: argparse.Namespace) -> int:
                 if old != versioned_output:
                     old.unlink()
         if args.receipt:
+            from gnu_radio_review.hardware import hardware_review_issues
+
             task_id = args.state_dir.name
+            hw_issues = hardware_review_issues(artifact, index, environment)
             print(json.dumps({
                 "artifact": {"ir_id": artifact["artifact"]["ir_id"]},
                 "active_ir": active,
                 "changed": changed,
                 "next_stage": {"stage": "original_review", "subagent_type": "dsp-reviewer"},
                 "read_with": {"task_id": task_id, "scope": "task"},
+                **({"hardware_review_issues": hw_issues} if hw_issues else {}),
             }, ensure_ascii=False))
             return 0
         json.dump(

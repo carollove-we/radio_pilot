@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from gnu_radio_artifacts import read_object
+from gnu_radio_flowgraph_ir.paths import project_root
 from gnu_radio_hardware.capabilities import overview
 
 from .scanner import EnvironmentScanner
@@ -23,6 +24,7 @@ def _parser() -> argparse.ArgumentParser:
     scan = subparsers.add_parser("scan", help="scan software, SDR, and audio devices")
     scan.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     scan.add_argument("--timeout", type=float, default=10.0)
+    scan.add_argument("--iio-uri", action="append", default=[], help="connect an explicit IIO URI; repeat for multiple contexts")
     archive = subparsers.add_parser("archive", help="import existing snapshots or original review contexts")
     archive.add_argument("sources", type=Path, nargs="+")
     archive.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
@@ -42,7 +44,17 @@ def main(argv: list[str] | None = None) -> int:
                 archived.append(archive_snapshot(args.output, snapshot))
             print(json.dumps({"archived": sorted(set(archived))}))
             return 0
-        snapshot = EnvironmentScanner(timeout_seconds=args.timeout).scan()
+        uris = list(args.iio_uri)
+        if len(uris) > 16:
+            raise ValueError("at most 16 explicit IIO URIs are supported")
+        if args.output.is_file():
+            previous = read_object(args.output)
+            for device in previous.get("devices", []):
+                if device.get("discovery_backend") == "iio" and device.get("address") not in uris and len(uris) < 16:
+                    uris.append(device["address"])
+        state = project_root() / ".cache/gnu-radio-agent/runs/.environment-scan"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        snapshot = EnvironmentScanner(timeout_seconds=args.timeout).scan(iio_uris=uris, state_dir=state)
         publish_snapshot(args.output, snapshot)
         json.dump({**snapshot, "output": str(args.output), "hardware_preflight": overview()}, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
         sys.stdout.write("\n")

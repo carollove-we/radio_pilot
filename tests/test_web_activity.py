@@ -131,7 +131,7 @@ class ActivityTests(unittest.TestCase):
                 Settings(Path(self.tmp.name)), self.repo, None, None, None, Events()
             )
             snapshot["agent_status"] = status
-            with patch.object(tasks, "snapshot", return_value=snapshot):
+            with patch.object(tasks, "conversation_snapshot", return_value=snapshot):
                 asyncio.run(tasks.refresh(TASK))
             self.assertEqual(OLD, self.repo.get(TASK)["updated_at"])
 
@@ -162,10 +162,11 @@ class MessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 if path == "/session/ses-child/children":
                     return []
                 if path == "/session/ses-child/message":
-                    return [info("ses-child", 200, 1767312000000)]
+                    return [info("ses-child", 200, 1767312000000)], {}
                 if kwargs.get("params", {}).get("before"):
-                    return [info("ses-root", 0, 1767225600000)]
-                return [info("ses-root", n, 1767225600000 + n) for n in range(1, 101)]
+                    self.assertEqual("opaque-root-next", kwargs["params"]["before"])
+                    return [info("ses-root", 0, 1767225600000)], {}
+                return [info("ses-root", n, 1767225600000 + n) for n in range(1, 101)], {"x-next-cursor": "opaque-root-next"}
 
             bridge.request = request
             try:
@@ -174,7 +175,7 @@ class MessageRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("2026-01-02T00:00:00.001000+00:00", timestamp)
                 self.assertTrue(
                     any(
-                        k.get("params", {}).get("before") == "msg-0001"
+                        k.get("params", {}).get("before") == "opaque-root-next"
                         for _, k in calls
                     )
                 )

@@ -12,7 +12,7 @@ class FakeRunner:
 
     def run(self, command, timeout_seconds):
         name = command[0].rsplit("/", 1)[-1]
-        return self.results.get((name, *command[1:]), self.results.get(name))
+        return self.results.get((name, *command[1:]), self.results.get(name, CommandResult(None, "", "", "test_probe_unavailable")))
 
 
 class EnvironmentScannerTests(unittest.TestCase):

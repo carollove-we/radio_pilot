@@ -43,7 +43,7 @@ Planner 使用 `gnu-radio-runner_stop` 停止当前设计的运行。工具等�
 
 ## 支持范围与配置
 
-当前支持 UHD USRP source/sink、Soapy source/sink，以及 Linux ALSA audio_sink 适配器。Soapy 的具体插件从安装的 GRC 模板或 custom 块的 `driver` 参数取得，不为每种型号写一份 runner。需要系统提供 `gnuradio.uhd` 或 `gnuradio.soapy`；Soapy 预检优先使用 `.venv` 可导入的 `SoapySDR` 控制绑定；没有这个 Python 包时，使用 `SoapySDRUtil` 精确枚举身份及 gr-soapy 查询能力，构造时使用空设置参数，并不调用 start。具体设备插件仍必须已安装。某些本机 gr-soapy Python 版本不暴露硬件身份 getter，此时身份依据是精确枚举、批准的选择参数和启动前复检，报告明确记录这个依据。系统驱动和主机工具需单独安装，项目依赖同步不会自动安装它们。
+当前支持 UHD USRP source/sink、Soapy source/sink、IIO AD9361/AD9363 FMComms/Pluto source/sink，以及 Linux ALSA audio_sink 适配器。Soapy 的具体插件从安装的 GRC 模板或 custom 块的 `driver` 参数取得，不为每种型号写一份 runner。需要系统提供 `gnuradio.uhd` 或 `gnuradio.soapy`；Soapy 预检优先使用 `.venv` 可导入的 `SoapySDR` 控制绑定；没有这个 Python 包时，使用 `SoapySDRUtil` 精确枚举身份及 gr-soapy 查询能力，构造时使用空设置参数，并不调用 start。具体设备插件仍必须已安装。某些本机 gr-soapy Python 版本不暴露硬件身份 getter，此时身份依据是精确枚举、批准的选择参数和启动前复检，报告明确记录这个依据。系统驱动和主机工具需单独安装，项目依赖同步不会自动安装它们。
 
 Ubuntu 24.04 的原生 UHD 发现需要 `uhd-host` 提供 `uhd_find_devices` 和 `uhd_usrp_probe`。主机环境可按以下步骤补齐，镜像下载器使用已安装 UHD 版本自带的清单，校验下载内容后将默认 FPGA/固件文件保存到主机：
 
@@ -57,9 +57,33 @@ sudo udevadm control --reload-rules
 
 扫描结果直接返回原始 `serial`，不再提供序列号指纹。UHD `dev_addr`/`dev_args`、Soapy `dev_args` 必须明确包含 `serial=...`，其 serial、驱动必须唯一匹配 IR 绑定的扫描设备；Planner 使用扫描值，无需让用户重复填写。重复 serial 不会被扫描器合并，也不能默认选择“第一个设备”。预检、运行前核对与跨任务设备锁统一使用 driver + serial。历史报告不改写；旧指纹快照需要重新扫描并修订 IR、重新审查和预检批准后才能执行。频率、采样率和通道配置从获审查 IR 与安装块默认值解析，不执行任意参数表达式。合法目录枚举（包括空枚举）可解析；UHD `fc32` 与 `complex` 等端口按本机 GRC 的别名和 item width 比对。
 
-设备发现现在对同一发现后端内唯一 driver + serial 的 SDR 做限时方向探测：Soapy 使用 `SoapySDRUtil --probe` 的 RX/TX 通道数，UHD 使用 `uhd_usrp_probe` 的 RX/TX 通道列表。`discovery_backend` 区分原生 UHD 与同名 Soapy 插件。快照的 `stream_channels` 记录数量，`capabilities` 只列出数量大于零的方向，`direction_status=verified` 表示已从探测确认；Soapy audio 的 RX/TX 分别映射为 input/output。序列号缺失或重复、探测命令缺失/失败、输出无法解析时标为 `direction_status=unknown` 且不声明任何流方向。ALSA 方向仍来自独立的录音/播放枚举。方向探测会打开设备控制句柄，可能初始化设备，但不设置收发参数或启动数据流。原图审查和硬件预检均拒绝方向未知或不支持的 SDR；旧快照没有方向确认状态，需重新扫描和审查。
+UHD/Soapy设备发现对同一发现后端内唯一 driver + serial 的 SDR 做限时方向探测：Soapy 使用 `SoapySDRUtil --probe` 的 RX/TX 通道数，UHD 使用 `uhd_usrp_probe` 的 RX/TX 通道列表。`discovery_backend` 区分原生 UHD 与同名 Soapy 插件。快照的 `stream_channels` 记录数量，`capabilities` 只列出数量大于零的方向，`direction_status=verified` 表示已从探测确认；Soapy audio 的 RX/TX 分别映射为 input/output。序列号缺失或重复、探测命令缺失/失败、输出无法解析时标为 `direction_status=unknown` 且不声明任何流方向。ALSA 方向仍来自独立的录音/播放枚举。方向探测会打开设备控制句柄，可能初始化设备，但不设置收发参数或启动数据流。原图审查和硬件预检均拒绝方向未知或不支持的 SDR；旧快照没有方向确认状态，需重新扫描和审查。
 
-UHD 当前支持单主板、默认时钟与默认 subdevice 映射。预检仅接受设备身份选择参数（UHD：serial/addr/type/name；Soapy：serial/driver/label/addr），会阻止可能在驱动打开时更改硬件状态的额外设备参数。修改 master clock/subdevice、多主板及没有适配器的其他 audio/IIO/Osmocom 硬件图会被阻止，需要增加可以验证对应配置的适配器后才能运行。预检证明驱动声称支持请求值，不能证明 USB/网络持续吞吐、实际信号质量或 DSP 预测。运行前、设备对象完成配置后，runner 再读取实际频率与采样率；若驱动自动调整请求值，数据流不会启动。
+UHD 当前支持单主板、默认时钟与默认 subdevice 映射。预检仅接受设备身份选择参数（UHD：serial/addr/type/name；Soapy：serial/driver/label/addr），会阻止可能在驱动打开时更改硬件状态的额外设备参数。修改 master clock/subdevice、多主板及没有适配器的其他 audio、通用IIO属性/设备块和Osmocom硬件图会被阻止，需要增加可以验证对应配置的适配器后才能运行。预检证明驱动声称支持请求值，不能证明 USB/网络持续吞吐、实际信号质量或 DSP 预测。运行前、设备对象完成配置后，runner 再读取实际频率与采样率；若驱动自动调整请求值，数据流不会启动。
+
+## IIO发现、连接与执行
+
+项目 `.venv` 安装官方 `pylibiio` 0.25绑定，系统另需libiio 0.x和GNU Radio的gr-iio；Ubuntu可安装 `libiio0 libiio-utils`。`uv sync --locked`安装Python绑定，不替代系统动态库。探测子进程与Runner均使用项目Python。
+
+`gnu-radio-environment_scan` 自动枚举libiio可发现的USB/网络上下文；未广播的网络设备通过 `iio_uris` 显式连接，例如：
+
+```json
+{"iio_uris": ["ip:192.168.2.1"], "timeout_seconds": 10}
+```
+
+CLI等价调用为 `uv run --locked gra-environment scan --iio-uri ip:192.168.2.1`；可重复 `--iio-uri`，最多16个上下文。同一个输出快照中的已知IIO地址会在后续CLI扫描中重连；Original Reviewer的临时对比也重查冻结IIO URI，不依赖设备继续广播。连接失败/超时、绑定缺失或非AD936x上下文有明确探针诊断，不伪造设备。
+
+当前确定性适配的块是 `iio_fmcomms2_source`、`iio_fmcomms2_sink`、`iio_pluto_source`、`iio_pluto_sink`，覆盖暴露 `ad9361-phy` 与匹配IQ流设备的E316 IIO固件、FMComms及Pluto。通道数按实际I/Q扫描通道配对得到，不能把4个实数I/Q通道当成4个复数RF通道。通用 `iio_device_*`、属性写入和DDS控制块没有相同的RF能力适配，继续阻止执行。能打开但不含AD936x的本机IIO上下文记录为已连接、非受支持SDR，不冒充可执行射频设备或全局探针失败。
+
+IR中的 `uri` 必须精确绑定扫描返回的地址，接受显式 `ip:host`、`usb:device` 或 `local:`；拒绝空URI、`ip:`/`usb:`自动选择及XML文件作为真实设备。快照包含地址、型号、实际RX/TX通道；设备报告 `hw_serial`/serial时，在预检与运行前再次核对。没有硬件序列号时明确使用URI/型号绑定，不能证明同一地址永远对应同一物理板卡，不生成假serial。
+
+发现和预检仅创建libiio控制上下文、读取属性，不创建IIO buffer、不启用通道、不构造GNU Radio IIO块、不写频率/采样率/FIR。频率和速率依据驱动的 `frequency_available` / `sampling_frequency_available` 核验，处理范围步长与离散值；属性缺失为unknown。当前FIR配置不声明支持、但依赖Auto/File/Design重新配置的速率标unknown并阻止预检通过，不把它宣称为硬件永久不支持，也不会偷偷加载FIR或改用更近速率。需要更改滤波配置时先明确验证该配置，不将模板的标称范围当作驱动能力证明。
+
+通过原有审查/实验/交付、预检和用户批准后，Runner才构造实际GNU Radio IIO块并配置硬件。它在 `graph.start()` 前用libiio回读LO及有效I/Q采样率；序列号/型号变化、I/Q速率不一致或驱动调整请求值会阻止启动流。该回读仅验证启动配置，不声称已经实现逐段跳频、硬件时标或RF质量验收。
+
+为防USB、IP等URI别名绕过设备互斥，当前IIO连接/运行共用一个项目IIO锁，因此同一项目内IIO任务串行；同一run中的多通道和RX/TX仍可一起运行。扫描遇运行器持锁时报告device_busy，不抢占设备。实际TX继续需要现有的明确发射确认。
+
+控制接口与构造边界依据官方[libiio 0.25绑定](https://github.com/analogdevicesinc/libiio/blob/v0.25/bindings/python/iio.py)和[GNU Radio IIO实现](https://github.com/gnuradio/gnuradio/blob/v3.10.9.2/gr-iio/lib/device_source_impl.cc)。2026-11-22已用项目Python只读连接 `ip:192.168.1.10`，识别ANTSDR Rev.C（Z7020-AD9361）、2RX/2TX和实际serial；430MHz/3MS/s的RX/TX七项检查通过。该次驱动当前速率范围为[2083333,30720000]S/s，1MS/s的FIR重配置支持未验证。前后LO与采样率属性一致，未创建buffer、未启动RF；这不是实机收发或吞吐验收。
 
 ## 批准与运行一致性
 

@@ -1,4 +1,4 @@
-# GNU Radio Open Agent Experiment
+# Radio Pilot
 
 本项目使用 **项目级工作流 skill + OpenCode 插件／工具 + 后端可信门禁**。
 顶层 Planner 结合用户意图决定解释、汇报、委派、需求更新或恢复；后端提供版本、
@@ -41,6 +41,15 @@ Agent／进程上限。委派能明确回传模型输出超限，避免把中断
 Web 的 **Usage** 页按角色显示当前对话的输入、推理和其他输出 token。调用明细写入
 `.cache/gnu-radio-usage/<conversation_task_id>.jsonl`。待执行的方案见
 [Analyst 推理耗尽的控制变量实验](docs/analyst-limit-controlled-experiment.md)。
+
+Radio Pilot 的 WebUI 采用黑白界面，首页以欢迎语和自适应输入框开始对话。侧边栏展开
+Recent，可在对话和设计页面切换最近会话；通过每条会话的 ⋯ 菜单重命名、归档或删除，
+Archived 中可恢复已归档会话。首页和 New conversation 均打开本地草稿，首次发送才创建会话。
+Recent 每页加载 25 项，对话先加载最近
+20 条，向上翻阅时继续加载。设计页提供 Graph、Agent、Usage、Experiment 四个标签。
+选中设计任务后即显示六个进度阶段，无需等待原图 IR；未选中设计的普通问答不显示阶段栏。
+消息从本地 OpenCode 数据库只读分页读取；OpenCode 离线时仍可查看已保存的对话和设计，
+发送保持禁用并明确显示离线状态。设计展示缓存按证据文件变化失效，不用于批准编辑或执行。
 
 WebUI 支持直接新建空对话和普通问答，使用 OpenCode 自动标题；设计进度显示原图与
 完整实验两次审核；设计选择器切换独立任务，Experiment 用只读完整图和右侧仿真结果呈现。见 [对话 UI 更新与检查](docs/2026-10-24-conversation-ui.md)。
@@ -94,7 +103,7 @@ pnpm --version
 
 ```bash
 git clone https://github.com/carollove-we/radio_pilot.git
-cd GNU_Agent
+cd radio_pilot
 ```
 
 已有本地仓库时，在该仓库根目录使用 `git pull --ff-only` 更新，之后按第 6 步重新同步和构建。
@@ -374,6 +383,6 @@ TaskSpec、当前 IR 版本门禁及 78 项无跳过回归和 DeepSeek 真实多
 
 交付硬件图后，Execution 页提供确定性的七项 Hardware Preflight、用户显式批准、
 限时 Hardware Runner、停止按钮和独立 Hardware Runtime Report。Agent 不自动
-执行硬件；IR 或任务信息变更使预检和批准失效，批准一次性使用。当前支持 UHD USRP
-与 Soapy SDR；未实现能力查询的后端阻止执行。配置、接口、批准边界和限制见
+执行硬件；IR 或任务信息变更使预检和批准失效，批准一次性使用。当前支持 UHD USRP、
+Soapy SDR、IIO AD9361/AD9363（FMComms/Pluto）及 ALSA audio_sink；未实现能力查询的后端阻止执行。IIO 自动发现USB/网络上下文，也可用 `gnu-radio-environment_scan` 的 `iio_uris` 指定地址，例如 `ip:192.168.2.1`。CLI 为 `uv run --locked gra-environment scan --iio-uri ip:192.168.2.1`；扫描只连接控制上下文，不调谐或启动数据流。配置、接口、批准边界和限制见
 [`docs/hardware-execution.md`](docs/hardware-execution.md)。CLI 为 `uv run --locked gra-hardware`。

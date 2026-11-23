@@ -98,10 +98,10 @@ def score_s01(root, data, truth, manifest):
 
 
 def score_s02(root, truth, *, prefix=''):
-    metadata = read_json(root / f'{prefix}result.json')
+    metadata = read_json(root / f'{prefix}S02.json')
     reported_rate = finite_number(metadata['sample_rate_hz'], 'sample_rate_hz')
     rate = truth['output_rate_hz']
-    output = read_iq(root / f'{prefix}decimated.cf32', truth['output_sample_count'])
+    output = read_iq(root / f'{prefix}S02.cf32', truth['output_sample_count'])
     if 'num_complex_samples' in metadata:
         count = metadata['num_complex_samples']
         if type(count) is not int or count != output.size:

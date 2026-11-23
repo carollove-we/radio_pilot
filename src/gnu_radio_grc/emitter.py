@@ -8,8 +8,9 @@ import math
 import os
 import re
 import tempfile
-from functools import lru_cache
+from collections import ChainMap
 from contextlib import nullcontext
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,12 @@ from gnu_radio_flowgraph_ir.embedded import (
     embedded_ports,
     resolve_embedded_parameters,
 )
-from gnu_radio_flowgraph_ir.paths import absolute_path, project_python, project_root, relative_path
+from gnu_radio_flowgraph_ir.paths import (
+    absolute_path,
+    project_python,
+    project_root,
+    relative_path,
+)
 from gnu_radio_validation import file_digest
 
 from .inspection import EmbeddedInspectionError
@@ -242,6 +248,11 @@ class GrcEmitter:
             version=version,
             version_parts=(gr.major_version(), gr.api_version(), gr.minor_version()),
         )
+        # GNU Radio 3.10 shares block_classes at class scope; build_library()
+        # clears it. Give each lowering its own registry so concurrent viewers
+        # cannot remove options or replace block definitions in another graph.
+        platform.block_classes = ChainMap({}, platform.block_classes_build_in)
+        platform.blocks = platform.block_classes
         platform.build_library()
         graph = platform.make_flow_graph()
         ir_id = flowgraph_ir.get("artifact", {}).get("ir_id", "draft")

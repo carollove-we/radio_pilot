@@ -105,8 +105,10 @@ preflight and a separate runner. Offline success proves no hardware behavior.
 
 Original review, compilation and the offline experiment read the frozen environment
 snapshot and verify that the block catalog matches the current IR. Validate the
-static hardware binding and configuration as part of original review. For
-hardware designs or explicit environment checks the Original Reviewer calls
+static hardware binding, configuration and scanned IIO `rf_capabilities`
+(`frequency_available`, `sampling_frequency_available`) as part of planning and
+original review so unsupported or FIR-unverified rates are caught before offline
+experiments run. For hardware designs or explicit environment checks the Original Reviewer calls
 compare_environment with the assigned context. Temporary observations explain
 current availability. The IR retains its frozen snapshot. Use environment
 discovery to plan new bindings and revise the IR explicitly to adopt them.

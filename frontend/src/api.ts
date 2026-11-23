@@ -50,9 +50,13 @@ export function useEvents(
             "agent-events",
           ])
             void client.invalidateQueries({ queryKey: [key, id] });
-          if (event.source_type === "agent_question")
+          if (["agent_question", "runtime_status"].includes(event.source_type))
             void client.invalidateQueries({ queryKey: ["questions", id] });
           return;
+        }
+        if (event.type === "runtime_status") {
+          for (const key of ["task", "messages", "questions"])
+            void client.invalidateQueries({ queryKey: [key, id] });
         }
         if (event.type === "state_updated")
           client.setQueryData(["task", id], event.state as State);

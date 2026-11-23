@@ -93,7 +93,7 @@ or report `*_get` calls. EPB source and ports come from that node
 declaration. Use websearch for primary references
 when needed; web results cannot prove local installation or device presence.
 Use observed IDs and defaults for installed blocks, and the declared IDs for EPB ports.
-Use observed environment snapshot and device IDs.
+Use observed environment snapshot and device IDs. For IIO devices, check the scanned `rf_capabilities` (`frequency_available` and `sampling_frequency_available`) before proposing or clarifying frequencies and sample rates, and treat any `hardware_review_issues` returned by `flowgraph-ir_emit` as immediate defects to resolve before review.
 Declare input file encodings in assets.format (f32_le, cf32_le, wav_pcm16),
 and required sample_rate_hz/channels in metadata. EPB file readers must match
 these declarations. Fixture encoding failures identify a host capability gap or

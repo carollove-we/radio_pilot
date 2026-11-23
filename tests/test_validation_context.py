@@ -119,7 +119,8 @@ class ValidationIntegrationTests(unittest.TestCase):
             original_review = json.loads((workflow.state_dir / "reviews" / f"{clearance['review_id']}.json").read_text())
             write_pointer(workflow.state_dir / "dsp-review.json", original_review)
             settings = SimpleNamespace(runs=workflow.state_dir.parent, index=workflow.block_index, environment=workflow.environment)
-            repository = SimpleNamespace(get=lambda _: {"task_id": workflow.task_id}, layout=lambda *_: None)
+            repository = SimpleNamespace(get=lambda _: {"task_id": workflow.task_id}, layout=lambda *_: None,
+                                         view=lambda _: None, save_view=lambda *_: None)
             bridge = SimpleNamespace(statuses={}, errors={}, active_tools={})
             artifacts = Artifacts(settings)
             tasks = Tasks(settings, repository, artifacts, GraphService(artifacts, repository), bridge, SimpleNamespace(publish=lambda *_: None))

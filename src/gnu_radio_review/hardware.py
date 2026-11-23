@@ -87,7 +87,7 @@ def hardware_review_issues(
             })
             continue
         kind, driver = requirement
-        backend = "uhd" if block_id.startswith("uhd_") else "soapy" if block_id.startswith("soapy_") else None
+        backend = "uhd" if block_id.startswith("uhd_") else "soapy" if block_id.startswith("soapy_") else "iio" if block_id.startswith("iio_") else None
         candidates = [device for device in matched if (
             device.get("kind") == kind
             and (driver is None or device.get("driver") == driver)
@@ -121,14 +121,21 @@ def hardware_review_issues(
         issues.append({"code": code, "evidence": f"{node['id']}:{direction}"})
     if flowgraph_ir["hardware_binding"]["required"] and not issues:
         from gnu_radio_hardware.configuration import requests
+        from gnu_radio_hardware.iio import check_advertised_capabilities
 
-        _, errors = requests(flowgraph_ir, block_index, environment, for_review=True)
+        device_requests, errors = requests(flowgraph_ir, block_index, environment, for_review=True)
         for error in errors:
             node = error["node_id"]
             issues.append({
                 "code": "HARDWARE_CONFIGURATION_INVALID",
                 "evidence": f"{node}: {error['message']}" if node else error["message"],
             })
+        if not errors:
+            for req in device_requests:
+                if req["backend"] == "iio":
+                    device = devices.get(req["device_id"])
+                    if device is not None:
+                        issues.extend(check_advertised_capabilities(device, req))
     return issues
 
 
@@ -136,6 +143,8 @@ def _device_selector(device):
     driver = device.get("driver")
     if driver == "alsa":
         return driver, device.get("address")
+    if device.get("discovery_backend") == "iio":
+        return "iio", driver, device.get("address"), device.get("serial") or device.get("address")
     backend = device.get("discovery_backend") or ("uhd" if driver == "uhd" else "soapy")
     return backend, driver, device.get("serial")
 
@@ -164,18 +173,46 @@ def _compare_bindings(bindings, frozen, observed):
             elif len(matches) > 1:
                 reason = "ambiguous_device_selector"
             elif not matches:
-                status, reason = (
-                    ("not_found", "bound_device_not_observed")
-                    if discovery in working_probes
-                    else ("unverified", "discovery_probe_failed")
-                )
+                connection = None
+                replacement = False
+                if discovery == "iio":
+                    connection = next((probe for probe in observed["probes"]
+                                       if probe["name"] == "iio_context" and probe.get("uri") == original.get("address")), None)
+                    replacement = any(device.get("discovery_backend") == "iio" and device.get("address") == original.get("address")
+                                      for device in observed["devices"])
+                if replacement:
+                    status, reason = "changed", "iio_hardware_identity_changed"
+                elif connection and not connection["success"]:
+                    reason = connection.get("error") or "iio_connection_failed"
+                else:
+                    status, reason = (
+                        ("not_found", "bound_device_not_observed")
+                        if discovery in working_probes
+                        else ("unverified", "discovery_probe_failed")
+                    )
+            elif discovery == "iio" and original.get("model") != matches[0].get("model"):
+                status, reason = "changed", "iio_hardware_identity_changed"
             elif not alsa and matches[0].get("direction_status") != "verified":
                 reason = "stream_direction_unverified"
             elif any(original.get(key) != matches[0].get(key) for key in ("capabilities", "stream_channels")):
                 status, reason = "changed", "stream_capabilities_changed"
+            elif (
+                discovery == "iio"
+                and "rf_capabilities" in original
+                and original.get("rf_capabilities") != matches[0].get("rf_capabilities")
+            ):
+                status, reason = "changed", "rf_capabilities_changed"
             else:
                 status, reason = "unchanged", "matched"
-        results.append({"device_id": device_id, "status": status, "reason": reason})
+        entry = {"device_id": device_id, "status": status, "reason": reason}
+        if (
+            original
+            and original.get("discovery_backend") == "iio"
+            and len(matches) == 1
+            and matches[0].get("rf_capabilities")
+        ):
+            entry["rf_capabilities"] = matches[0]["rf_capabilities"]
+        results.append(entry)
     return results
 
 
@@ -196,7 +233,8 @@ def compare_environment(state: Path, index: Path, environment: Path, context_id:
 
     content = current()
     frozen = content["environment"]
-    observed = EnvironmentScanner().scan(state_dir=state)
+    iio_uris = [d["address"] for d in frozen["devices"] if d.get("discovery_backend") == "iio"]
+    observed = EnvironmentScanner().scan(state_dir=state, iio_uris=iio_uris)
     current()
     return {
         "context_id": context_id,

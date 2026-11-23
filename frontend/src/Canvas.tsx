@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ReactFlow,
   Background,
@@ -8,6 +8,8 @@ import {
   Position,
   applyNodeChanges,
   useUpdateNodeInternals,
+  useNodesInitialized,
+  useReactFlow,
   type NodeProps,
   type Connection,
   type Edge,
@@ -31,7 +33,9 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
         <div>
           <strong>{node.id}</strong>
           <small title={node.block_id}>
-            {node.embedded_python ? registry?.label ?? node.block_id : node.block_id}
+            {node.embedded_python
+              ? (registry?.label ?? node.block_id)
+              : node.block_id}
           </small>
         </div>
       </div>
@@ -63,7 +67,8 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
                 style={{ top: 12 + index * 24 }}
               />
               <span>
-                in {p.label && p.label !== p.id ? p.label : p.id} · {portType(p)}
+                in {p.label && p.label !== p.id ? p.label : p.id} ·{" "}
+                {portType(p)}
               </span>
             </div>
           ))}
@@ -76,7 +81,8 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
               title={`${p.domain} · ${portType(p)}`}
             >
               <span>
-                {portType(p)} · out {p.label && p.label !== p.id ? p.label : p.id}
+                {portType(p)} · out{" "}
+                {p.label && p.label !== p.id ? p.label : p.id}
               </span>
               <Handle
                 type="source"
@@ -93,6 +99,19 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
   );
 }
 const nodeTypes = { block: BlockNode };
+
+function InitialViewport({ restore }: { restore: boolean }) {
+  const initialized = useNodesInitialized();
+  const { fitView } = useReactFlow();
+  const applied = useRef(restore);
+  useEffect(() => {
+    if (!initialized || applied.current) return;
+    applied.current = true;
+    void fitView({ padding: 0.15, maxZoom: 1 });
+  }, [initialized, fitView]);
+  return null;
+}
+
 export function Canvas({
   ir,
   registry,
@@ -205,14 +224,17 @@ export function Canvas({
           if (ops.length) mutate?.(ops);
           return Promise.resolve(false);
         }}
-        fitView={!layout?.workspace.viewport}
         minZoom={0.15}
         maxZoom={2}
         deleteKeyCode={readOnly ? null : ["Backspace", "Delete"]}
       >
+        <InitialViewport
+          key={ir.artifact.ir_id}
+          restore={Boolean(layout?.workspace.viewport)}
+        />
         <Background gap={24} size={1} />
         <Controls showInteractive={!readOnly} />
-        <MiniMap nodeColor="#80b9b4" />
+        <MiniMap nodeColor="#999999" />
         <div className="canvas-caption">
           {readOnly && "Read only · "}
           {ir.nodes.length} blocks · {ir.connections.length} connections

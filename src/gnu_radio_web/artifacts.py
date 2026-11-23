@@ -3,6 +3,8 @@ import json
 import re
 from pathlib import Path
 
+from gnu_radio_validation import depend
+
 from .errors import WebError
 
 TASK_PATTERN = re.compile(r"task-[0-9a-f]{16}\Z")
@@ -41,6 +43,7 @@ class Artifacts:
 
     def read(self, task_id, name):
         path = self.path(task_id, name)
+        depend(path)
         if path.stat().st_size > 2_000_000:
             raise WebError("ARTIFACT_TOO_LARGE", "Artifact exceeds preview limit")
         data = path.read_bytes()

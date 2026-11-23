@@ -67,6 +67,7 @@ export type IR = {
 };
 export type Stage = { status: string; artifact_id: string | null };
 export type Project = {
+  conversation_title?: string;
   task_id: string;
   session_id: string;
   title: string;
@@ -89,6 +90,8 @@ export type State = {
   };
   artifact_diagnostics?: Array<{ path: string; error: string }>;
   snapshot_stale?: boolean;
+  snapshot_loading?: boolean;
+  agent_available?: boolean | null;
   project: Project;
   status: string;
   agent_running?: boolean;
@@ -112,7 +115,10 @@ export type State = {
   simulation_log?: string | null;
   delivery: unknown;
   context: {
-    experiment?: { artifact: { experiment_id: string }; simulation_flowgraph?: IR };
+    experiment?: {
+      artifact: { experiment_id: string };
+      simulation_flowgraph?: IR;
+    };
     simulation_ports?: InstancePorts;
     review?: { review_id: string };
     [key: string]: unknown;
@@ -140,7 +146,13 @@ export type ModelActivity = {
 };
 
 export type AgentMessage = {
-  info: { id: string; role: string; agent?: string; error?: unknown; model_activity?: ModelActivity };
+  info: {
+    id: string;
+    role: string;
+    agent?: string;
+    error?: unknown;
+    model_activity?: ModelActivity;
+  };
   parts: {
     id: string;
     type: string;
