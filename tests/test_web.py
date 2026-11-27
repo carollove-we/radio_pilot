@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-
 import asyncio
 import copy
 import json
@@ -15,6 +14,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.current import (
     CURRENT_POINTERS,
@@ -22,8 +22,12 @@ from gnu_radio_flowgraph_ir.current import (
     task_state_lock,
     write_pointer,
 )
+from gnu_radio_review import (
+    DspReviewRecorder,
+    ReviewArtifactStore,
+    ReviewContextBuilder,
+)
 from gnu_radio_review.task_spec import TaskSpecStore
-from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 from gnu_radio_web.app import create_app
 from gnu_radio_web.errors import WebError
 from gnu_radio_web.events import Events
@@ -37,6 +41,7 @@ from .test_flowgraph_ir import (
     flowgraph_document,
     source_review,
 )
+from .test_review import review_document
 
 
 class FakeOpenCode:
@@ -239,9 +244,98 @@ class WebApiTests(unittest.TestCase):
             "value": value,
         }
 
+    def save_original_review(self, verdict="revise"):
+        tasks = self.app.state.tasks
+        ir = tasks.artifacts.object(self.task, "flowgraph-ir.json")
+        index, environment = tasks.graph.facts(ir)
+        spec = TaskSpecStore().load(self.state)
+        active = json.loads((self.state / "active-ir.json").read_text())
+        context = ReviewContextBuilder().build(ir, index, environment, spec, active)
+        document = review_document(ir["artifact"]["ir_id"])
+        document.update(
+            {
+                key: context[key]
+                for key in (
+                    "task_spec_id",
+                    "active_ir_epoch",
+                    "review_state_id",
+                )
+            }
+        )
+        document["verdict"] = verdict
+        review = DspReviewRecorder().record(
+            document, ir, index, environment, spec, active
+        )
+        ReviewArtifactStore(
+            self.state / "dsp-review.json", self.state / "reviews"
+        ).save(review)
+        return review
+
+    def assert_downstream_pending(self, snapshot, *, include_review=False):
+        stages = ["experiment", "experiment_review", "simulation", "delivery"]
+        if include_review:
+            stages.insert(0, "original_review")
+        for stage in stages:
+            with self.subTest(stage=stage):
+                self.assertEqual("pending", snapshot["stages"][stage]["status"])
+                self.assertIsNone(snapshot["stages"][stage]["artifact_id"])
+
+    def test_revising_unreviewed_ir_keeps_unstarted_stages_pending(self):
+        # A fixture staging directory is not a submitted experiment.
+        (
+            self.state / "dsp-experiments" / "dsp-experiment-unsubmitted" / "fixtures"
+        ).mkdir(parents=True)
+        response = self.operation([self.set_rate(24000)])
+        self.assertEqual(200, response.status_code, response.text)
+        snapshot = self.client.get(self.url).json()
+        self.assertEqual(2, snapshot["active_ir"]["epoch"])
+        self.assert_downstream_pending(snapshot, include_review=True)
+
+    def test_first_review_rejection_keeps_unstarted_stages_pending(self):
+        response = self.operation([self.set_rate(24000)])
+        self.assertEqual(200, response.status_code, response.text)
+        for verdict, status in (("revise", "rejected"), ("blocked", "blocked")):
+            with self.subTest(verdict=verdict):
+                review = self.save_original_review(verdict)
+                snapshot = self.client.get(self.url).json()
+                self.assertIsNone(snapshot["integrity_error"])
+                self.assertEqual(status, snapshot["status"])
+                self.assertEqual(
+                    status, snapshot["stages"]["original_review"]["status"]
+                )
+                self.assertEqual(
+                    review["artifact"]["review_id"],
+                    snapshot["stages"]["original_review"]["artifact_id"],
+                )
+                self.assert_downstream_pending(snapshot)
+
+    def test_repairing_rejected_ir_only_invalidates_existing_review(self):
+        self.save_original_review()
+        # Populate the display cache with the rejection before editing.
+        self.assertEqual(
+            "rejected",
+            self.client.get(self.url).json()["stages"]["original_review"]["status"],
+        )
+        response = self.operation([self.set_rate(24000)])
+        self.assertEqual(200, response.status_code, response.text)
+        with TestClient(create_app(self.settings, FakeOpenCode)) as restarted:
+            for client in (self.client, restarted):
+                with self.subTest(restarted=client is restarted):
+                    snapshot = client.get(self.url).json()
+                    self.assertIsNone(snapshot["integrity_error"])
+                    self.assertEqual(
+                        "invalidated", snapshot["stages"]["original_review"]["status"]
+                    )
+                    self.assert_downstream_pending(snapshot)
+        self.save_original_review("plausible")
+        snapshot = self.client.get(self.url).json()
+        self.assertEqual("approved", snapshot["stages"]["original_review"]["status"])
+        self.assert_downstream_pending(snapshot)
+
     def test_create_load_edit_versions_invalidation_and_history(self):
         # Complete API integration path: create -> host generation -> load -> edit.
         before = (self.state / "flowgraphs" / f"{self.ir}.json").read_bytes()
+        self.save_original_review()
         for name in CURRENT_POINTERS:
             write_pointer(self.state / name, {"old": True})
         edited = self.operation(
@@ -461,6 +555,8 @@ class WebApiTests(unittest.TestCase):
         state = self.client.get(self.url).json()
         self.assertEqual("blocked", state["status"])
         self.assertEqual("blocked", state["hardware"]["status"])
+        self.assertEqual("blocked", state["stages"]["original_ir"]["status"])
+        self.assertEqual("pending", state["stages"]["simulation"]["status"])
         response = self.client.post(
             self.url + "/execute",
             json={
@@ -471,6 +567,68 @@ class WebApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(409, response.status_code)
+
+    def test_revisable_hardware_configuration_rejects_design_without_blocking_simulation(
+        self,
+    ):
+        from .test_iio import Context, URI, describe
+
+        index = copy.deepcopy(BLOCK_INDEX)
+        index["blocks"][0].update(
+            id="iio_fmcomms2_source",
+            semantics={"hardware_related": True},
+            parameters=[
+                {"id": "uri", "default": "local:", "dtype": "string", "has_default": True},
+                {"id": "samplerate", "default": "3000000", "dtype": "int", "has_default": True},
+                {"id": "frequency", "default": "430000000", "dtype": "int", "has_default": True},
+                {"id": "type", "default": "fc32", "dtype": "enum", "has_default": True, "options": ["fc32"]},
+                {"id": "rx1_en", "default": "True", "dtype": "bool", "has_default": True},
+                {"id": "rx2_en", "default": "False", "dtype": "bool", "has_default": True},
+            ],
+        )
+        device = {"device_id": "iio-test", **describe(Context(), URI)}
+        device["rf_capabilities"]["rx"]["sampling_frequency_available"] = "[2083333 1 30720000]"
+        device["rf_capabilities"]["rx"].pop("sample_rate_ranges", None)
+        env = {**ENVIRONMENT, "devices": [device]}
+        self.settings.index.write_text(json.dumps(index))
+        self.settings.environment.write_text(json.dumps(env))
+
+        doc = flowgraph_document()
+        doc["hardware_binding"] = {"required": True, "devices": [{"device_id": "iio-test"}]}
+        doc["nodes"][0] = {
+            "id": "source",
+            "block_id": "iio_fmcomms2_source",
+            "description": "Out-of-range E316 rate",
+            "parameters": {
+                "uri": {"kind": "literal", "value_type": "string", "value": URI},
+                "samplerate": {"kind": "literal", "value_type": "integer", "value": 40_000_000},
+                "frequency": {"kind": "literal", "value_type": "integer", "value": 430_000_000},
+            },
+        }
+        artifact = FlowgraphIrRecorder().record(doc, index, env)
+        write_pointer(self.state / "flowgraph-ir.json", artifact)
+        advance_active_ir(
+            self.state,
+            artifact["artifact"]["ir_id"],
+            changed=True,
+            previous={"flowgraph_ir_id": self.ir, "epoch": 1},
+        )
+
+        # While the Agent is running, overall status stays running and Simulation stays pending.
+        self.app.state.tasks.bridge.statuses[self.task] = "running"
+        running_state = self.client.get(self.url).json()
+        self.assertEqual("running", running_state["status"])
+        self.assertEqual("invalid", running_state["hardware"]["status"])
+        self.assertEqual("rejected", running_state["stages"]["original_ir"]["status"])
+        self.assertEqual("pending", running_state["stages"]["simulation"]["status"])
+
+        # Once idle, overall status reflects rejected Design rather than blocked Simulation.
+        self.app.state.tasks.bridge.statuses[self.task] = "idle"
+        idle_state = self.client.get(self.url).json()
+        self.assertEqual("rejected", idle_state["status"])
+        self.assertEqual("invalid", idle_state["hardware"]["status"])
+        self.assertEqual("rejected", idle_state["stages"]["original_ir"]["status"])
+        self.assertEqual("pending", idle_state["stages"]["simulation"]["status"])
 
     def test_artifact_read_only_hash_and_path_guards(self):
         response = self.client.get(

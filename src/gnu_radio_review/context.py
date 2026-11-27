@@ -11,7 +11,7 @@ from gnu_radio_flowgraph_ir.embedded import EPB_ID
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_hardware.capabilities import plan
 
-from .hardware import hardware_review_issues
+from .hardware import hardware_review_advisories, hardware_review_issues
 
 
 class ReviewContextBuilder:
@@ -143,6 +143,9 @@ class ReviewContextBuilder:
             "hardware_preflight": (plan(flowgraph_ir, block_index, environment)
                                    if flowgraph_ir["hardware_binding"]["required"] else None),
             "hardware_review_issues": hardware_review_issues(
+                flowgraph_ir, block_index, environment,
+            ),
+            "hardware_advisories": hardware_review_advisories(
                 flowgraph_ir, block_index, environment,
             ),
         }

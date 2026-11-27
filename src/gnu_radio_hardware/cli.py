@@ -63,5 +63,5 @@ def main():
             else 1
         )
     except (OSError, ValueError, RuntimeError) as error:
-        print(json.dumps({"error": type(error).__name__, "message": str(error)}))
+        print(json.dumps({"error": getattr(error, "code", type(error).__name__), "message": str(error)}))
         return 2

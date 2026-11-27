@@ -1,0 +1,39 @@
+{
+  "async_events": {
+    "message_ports": [],
+    "note": "The IIO fmcomms2 sink exposes no async message port in this flowgraph; device underrun/overflow markers and runner lifecycle messages are captured in the runner stdout/stderr logs."
+  },
+  "declared_match": true,
+  "declared_samples": 1000000,
+  "encoding": "cf32_le",
+  "eof_reached": true,
+  "input_path": "/home/kurumi/codex/GNU_Agent/tasks/L3/data/E02/tx-input.cf32",
+  "input_sha256": "e64cedf01eef15dfe168da7990f6404fb091eef725263b5298be517bfc6c1886",
+  "input_size_bytes": 8000000,
+  "input_total_samples": 1000000,
+  "peak_amplitude_sample_index": 151007,
+  "peak_amplitude_within_limit": true,
+  "peak_complex_amplitude": 0.4104255437850952,
+  "samples_read": 1000000,
+  "samples_submitted": 1000000,
+  "single_pass_complete": true,
+  "stop_log": {
+    "elapsed_seconds": 0.965198278427124,
+    "started_unix": 1795761052.7216249,
+    "stopped_unix": 1795761053.6868231
+  },
+  "tx": {
+    "attenuation_db": 10.0,
+    "channel_index_0based": 1,
+    "channel_label": "TX2",
+    "cyclic": false,
+    "device_model": "Analog Devices ANTSDR Rev.C (Z7020-AD9361)",
+    "device_serial": "db6454314f22452a",
+    "device_uri": "ip:ant.local",
+    "filter_source": "Auto",
+    "frequency_hz": 430000000,
+    "mode": "single_pass_finite",
+    "repeat": false,
+    "sample_rate_hz": 1000000
+  }
+}

@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, taskPath } from "./api";
 import type { State } from "./types";
 import { Badge } from "./Status";
+import { OutputTargets, type OutputTarget } from "./OutputTargets";
 import { RunDuration } from "./RunDuration";
 import { RunCompletion, type CompletionPolicy } from "./RunCompletion";
 
@@ -18,6 +19,7 @@ type Preflight = {
     termination: string;
     completion_policy?: string;
     devices: unknown[];
+    outputs?: OutputTarget[];
     hardware_configuration?: unknown;
   };
 };
@@ -31,6 +33,8 @@ type HardwareStatus = {
     run_id: string;
     flowgraph_ir_id: string;
     outcome: string;
+    process_outcome?: string;
+    output_status?: string;
     duration_seconds?: number | null;
     error: string | null;
     lifecycle: unknown;
@@ -198,6 +202,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
                 : "Run preflight again for the selected run settings."}
             </p>
           )}
+          <OutputTargets outputs={preflight.binding.outputs ?? []} />
           <h3>Explicit Hardware Execution Approval</h3>
           <p>
             Approval is valid for one run. Permission to start expires with
@@ -256,6 +261,7 @@ export function HardwareExecution({ id, state }: { id: string; state: State }) {
         <>
           <h3>Hardware Runtime Report</h3>
           <p>Report run: <code>{report.run_id}</code></p>
+          <p>Process: {report.process_outcome ?? report.outcome} · Outputs: {report.output_status ?? "unknown"}</p>
           {report.flowgraph_ir_id !== state.active_ir?.flowgraph_ir_id && (
             <p className="warning">This report belongs to an earlier IR.</p>
           )}

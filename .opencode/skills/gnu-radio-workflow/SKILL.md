@@ -106,9 +106,13 @@ preflight and a separate runner. Offline success proves no hardware behavior.
 Original review, compilation and the offline experiment read the frozen environment
 snapshot and verify that the block catalog matches the current IR. Validate the
 static hardware binding, configuration and scanned IIO `rf_capabilities`
-(`frequency_available`, `sampling_frequency_available`) as part of planning and
-original review so unsupported or FIR-unverified rates are caught before offline
-experiments run. For hardware designs or explicit environment checks the Original Reviewer calls
+(`frequency_available` and mode-aware `sample_rate_ranges` for `Off`/`Auto`/`Design`)
+as part of planning and original review: `flowgraph-ir_emit` rejects deterministic
+hardware range/configuration violations upfront before recording the IR, while
+valid `Auto` rates down to the 4x FIR floor pass with `hardware_advisories`
+reporting the expected hardware FIR taps and group delay. Prefer `>= 2.084 MSPS`
+with `filter_source='Off'` when resampling freely, and use `filter_source='Auto'`
+within `sample_rate_ranges.auto` when lower sample rates are requested. For hardware designs or explicit environment checks the Original Reviewer calls
 compare_environment with the assigned context. Temporary observations explain
 current availability. The IR retains its frozen snapshot. Use environment
 discovery to plan new bindings and revise the IR explicitly to adopt them.
@@ -124,13 +128,18 @@ finite graphs and timed runs; other runs return starting/running and run_id.
 Set wait_policy=wait or background during preflight when intent requires it.
 completion_policy controls EOF versus keeping a Qt window open. A time limit is
 independent of waiting. Unknown/custom graph completion uses background by default.
-Use runner_get to discover the active/latest run or query a specific run_id;
+Use runner_get to discover the active/latest run or query its current run_id;
 query completed results instead of rerunning. No output files is a valid result.
 Preflight lists inputs, destinations, lifecycle and project Python. Report blocked
 preflight or declined approval and stop. On an explicit stop request use runner_stop
 with task_id and run_id; it waits for cleanup and returns that run's logs. Stopping
-an already finished run returns its stored result and never stops a newer run.
-Check output_status and missing_outputs separately from the
+the latest finished run returns its stored result. After a new run starts, old IDs
+return RUN_EXPIRED. Outputs are written directly to the IR paths using the graph’s
+overwrite/append settings; starting replaces this task’s previous logs/report.
+Partial files are kept on failure.
+Declare output asset metadata.allow_empty=true when an empty result is valid;
+expected_bytes or expected_frames can express a known finite output length.
+Check output_status, missing_outputs and incomplete_outputs separately from the
 process outcome. Runs and manual stop controls also appear under Execution. Use
 the Runner report for requested hardware acceptance criteria.
 

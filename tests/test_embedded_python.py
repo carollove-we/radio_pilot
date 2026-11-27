@@ -226,14 +226,14 @@ class EmbeddedPythonTests(unittest.TestCase):
                 report = executor.run()
             self.assertEqual(report["outcome"], "executed", report)
             self.assertEqual(python, report["runtime"]["python_executable"])
-            self.assertEqual("published", report["output_status"])
+            self.assertEqual("valid", report["output_status"])
             trace = next(item for item in report["outputs"] if item["asset_id"] == "trace")
-            self.assertEqual("9600", absolute_path(trace["capture_path"]).read_text())
+            self.assertNotIn("capture_path", trace)
             self.assertEqual("9600", absolute_path(trace["path"]).read_text())
             self.assertEqual(report, FinalFlowgraphExecutor.read(workflow.state_dir, report["run_id"]))
 
             # The same approved program exits cleanly on a shorter input but omits
-            # its trace. Neither of the original delivery files should be replaced.
+            # its trace. The prior trace is unchanged and is not a new output.
             input_file = absolute_path(report["inputs"][0]["path"])
             input_file.write_bytes(input_file.read_bytes()[:32 * 8])
             failed = executor.run()
@@ -241,9 +241,10 @@ class EmbeddedPythonTests(unittest.TestCase):
             self.assertEqual("output_missing", failed["outcome"])
             self.assertEqual(["trace"], failed["missing_outputs"])
             self.assertEqual("9600", absolute_path(trace["path"]).read_text())
-            self.assertTrue(all(not item["published"] for item in failed["outputs"]))
+            self.assertTrue(all("published" not in item for item in failed["outputs"]))
             self.assertNotEqual(failed["run_id"], report["run_id"])
-            self.assertEqual(report, FinalFlowgraphExecutor.read(workflow.state_dir, report["run_id"]))
+            with self.assertRaisesRegex(ValueError, "RUN_EXPIRED"):
+                FinalFlowgraphExecutor.read(workflow.state_dir, report["run_id"])
 
             plan["fixtures"][0]["sample_count"] = 32
             failed_receipt = workflow.submit(

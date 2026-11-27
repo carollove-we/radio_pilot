@@ -4,11 +4,14 @@ import math
 import re
 from datetime import datetime, timezone
 
-from gnu_radio_artifact_schema.validator import validate_document, validate_dsp_experiment
-from gnu_radio_compile.compiler import compile_report_id
-from gnu_radio_artifacts.reports import validate_report
-from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
+from gnu_radio_artifact_schema.validator import (
+    validate_document,
+    validate_dsp_experiment,
+)
 from gnu_radio_artifacts import content_id as _id
+from gnu_radio_artifacts.reports import validate_report
+from gnu_radio_compile.compiler import compile_report_id
+from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_review.clearance import ReviewerClearanceRecorder
 from gnu_radio_review.task_spec import TaskSpecStore
@@ -26,10 +29,9 @@ _POINTERS = {
     "dsp-experiment.json": "experiment",
     "dsp-experiment-review.json": "experiment_review",
     "dsp-analysis.json": "analysis",
-    "execution.json": "execution",
+    "runner/report.json": "execution",
     "hardware-preflight.json": "hardware_preflight",
     "hardware-approval.json": "hardware_approval",
-    "hardware-runtime.json": "hardware_runtime",
 }
 _HISTORY = {
     "ir": rf"flowgraphs/flowgraph-ir-{_HEX}\.json",
@@ -41,10 +43,10 @@ _HISTORY = {
     "compile": rf"compilations/flowgraph-ir-{_HEX}/compile-{_HEX}/{_ATTEMPT}report\.json",
     "dsp_compile": rf"dsp-experiments/dsp-experiment-{_HEX}/compilation/{_ATTEMPT}report\.json",
     "dsp_simulation": rf"dsp-experiments/dsp-experiment-{_HEX}/simulation/{_ATTEMPT}report\.json",
-    "execution": rf"executions/execution-{_HEX}/report\.json",
+    "execution": r"runner/report\.json",
     "hardware_preflight": rf"hardware-preflights/preflight-{_HEX}/report\.json",
     "hardware_approval": rf"hardware-approvals/approval-{_HEX}\.json",
-    "hardware_runtime": rf"hardware-runs/hardware-run-{_HEX}/report\.json",
+    "hardware_runtime": r"runner/report\.json",
     "graph_operation": rf"graph-operations/[1-9][0-9]*-flowgraph-ir-{_HEX}\.json",
 }
 _PATTERNS = {kind: re.compile(pattern) for kind, pattern in _HISTORY.items()}
@@ -58,10 +60,8 @@ _GLOBS = (
     "dsp-experiments/*/compilation/report.json",
     "dsp-experiments/*/simulation/report.json",
     "compilations/*/*/report.json",
-    "executions/*/report.json",
     "hardware-preflights/*/report.json",
     "hardware-approvals/*.json",
-    "hardware-runs/*/report.json",
     "graph-operations/*.json",
     "dsp-experiments/*/compilation/attempts/*/report.json",
     "dsp-experiments/*/simulation/attempts/*/report.json",
@@ -146,6 +146,12 @@ class ActivityEvidence:
                         paths.add(self.artifacts.path(task_id, name))
                     except (OSError, ValueError, WebError):
                         continue
+        try:
+            self.artifacts.path(task_id, "runner/report.json")
+        except (OSError, ValueError, WebError):
+            pass
+        else:
+            paths.add(state / "runner/report.json")
         return state, sorted(paths)
 
     def signature(self, task_id):
@@ -154,7 +160,9 @@ class ActivityEvidence:
         signature = []
         for path in paths:
             try:
-                stat = path.stat()
+                stat = self.artifacts.path(
+                    task_id, path.relative_to(state).as_posix()
+                ).stat()
                 signature.append(
                     (path.relative_to(state).as_posix(), stat.st_mtime_ns, stat.st_size)
                 )
@@ -176,7 +184,11 @@ class ActivityEvidence:
             name = path.relative_to(state).as_posix()
             try:
                 value = read(name)
-                kind = self._kind(name)
+                kind = (
+                    "hardware_runtime"
+                    if name == "runner/report.json" and value.get("mode") == "hardware"
+                    else self._kind(name)
+                )
                 if kind == "graph_operation":
                     if value.get("schema_version") != "graph-operations/v1":
                         continue
@@ -224,7 +236,8 @@ class ActivityEvidence:
         except (OSError, WebError):
             spec = read("task-spec.json")
         if (
-            spec.get("schema_version") not in {"task-spec/v1", "task-spec/v2", "task-spec/v3", "task-spec/v4"}
+            spec.get("schema_version")
+            not in {"task-spec/v1", "task-spec/v2", "task-spec/v3", "task-spec/v4"}
             or spec.get("task_id") != task_id
             or TaskSpecStore.task_id_for_session(spec.get("source_session_id"))
             != spec.get("conversation_id", task_id)
@@ -255,7 +268,9 @@ class ActivityEvidence:
             else:
                 draft = {k: v for k, v in value.items() if k != "artifact"}
                 prefix = "flowgraph-ir" if kind == "ir" else "dsp-review"
-                validate_document(draft, prefix + "-v1.schema.json", "activity artifact")
+                validate_document(
+                    draft, prefix + "-v1.schema.json", "activity artifact"
+                )
                 identity = metadata["ir_id" if kind == "ir" else "review_id"]
                 expected = FlowgraphIrRecorder.content_id(value, prefix)
                 history = (
@@ -274,8 +289,14 @@ class ActivityEvidence:
                     "capture_layout": DspExperimentWorkflow.CAPTURE_LAYOUT,
                 },
             )
-            expected = _id("dsp-experiment", {"content_id": expected,
-                "task_binding": metadata["task_binding"], "experiment_epoch": metadata["experiment_epoch"]})
+            expected = _id(
+                "dsp-experiment",
+                {
+                    "content_id": expected,
+                    "task_binding": metadata["task_binding"],
+                    "experiment_epoch": metadata["experiment_epoch"],
+                },
+            )
             source_time, history = metadata.get("recorded_at"), "dsp-experiment.json"
         elif kind in _DOCUMENTS:
             prefix, field, parent_field, directory, subdirectory = _DOCUMENTS[kind]
@@ -299,9 +320,7 @@ class ActivityEvidence:
             identity = value["report_id"]
             content = {k: v for k, v in value.items() if k != "report_id"}
             expected = (
-                compile_report_id(value)
-                if kind == "compile"
-                else _id(prefix, content)
+                compile_report_id(value) if kind == "compile" else _id(prefix, content)
             )
             source_time = value.get(
                 "approved_at" if kind == "hardware_approval" else "recorded_at"
@@ -315,24 +334,22 @@ class ActivityEvidence:
                 )
             elif kind == "hardware_approval":
                 history = f"hardware-approvals/{value['approval_id']}.json"
+            elif kind in {"execution", "hardware_runtime"}:
+                history = "runner/report.json"
             else:
-                directory, field = (
-                    ("executions", "run_id")
-                    if kind == "execution"
-                    else (
-                        ("hardware-preflights", "preflight_id")
-                        if kind == "hardware_preflight"
-                        else ("hardware-runs", "run_id")
-                    )
-                )
+                directory, field = ("hardware-preflights", "preflight_id")
                 history = f"{directory}/{value[field]}/report.json"
         else:
             raise ValueError("unrecognized activity source")
-        if kind in {"compile", "dsp_compile", "dsp_simulation"} and value.get("attempt_id"):
+        if kind in {"compile", "dsp_compile", "dsp_simulation"} and value.get(
+            "attempt_id"
+        ):
             attempt = value["attempt_id"]
             if not re.fullmatch(r"attempt-[0-9a-f]{32}", attempt):
                 raise ValueError("invalid attempt identity")
-            history = history.removesuffix("report.json") + f"attempts/{attempt}/report.json"
+            history = (
+                history.removesuffix("report.json") + f"attempts/{attempt}/report.json"
+            )
 
         timestamp = activity_time(source_time)
         if (
@@ -364,9 +381,10 @@ class ActivityEvidence:
             ):
                 raise ValueError("invalid hardware preflight evidence")
         else:
-            if not isinstance(value.get("runtime"), dict) or not isinstance(
-                value.get("outputs"), list
-            ):
+            if (
+                value.get("runtime") is not None
+                and not isinstance(value.get("runtime"), dict)
+            ) or not isinstance(value.get("outputs"), list):
                 raise ValueError("invalid runtime report")
             if not isinstance(value.get("outcome"), str) or not value["outcome"]:
                 raise ValueError("invalid runtime outcome")

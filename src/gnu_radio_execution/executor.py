@@ -1,22 +1,21 @@
 """Execute the exact delivered original graph after all DSP gates have passed."""
 
-from gnu_radio_artifacts.attempts import execution_exclusive
-from gnu_radio_artifacts.process import launch, finish
-
 import codecs
 import os
-import re
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import traceback
 import uuid
 from pathlib import Path
 
-from gnu_radio_artifacts import content_id as _id
 from gnu_radio_artifacts import read_object as _json
-from gnu_radio_artifacts import utc_now as _now
+from gnu_radio_artifacts.attempts import execution_exclusive
+from gnu_radio_artifacts.process import finish, launch
+from gnu_radio_compile.bundle import module_path
 from gnu_radio_compile.compiler import GrcCompiler
 from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
 from gnu_radio_flowgraph_ir.assets import bound_asset_ids
@@ -26,21 +25,34 @@ from gnu_radio_flowgraph_ir.current import (
     task_state_lock,
     write_pointer,
 )
-from gnu_radio_flowgraph_ir.paths import absolute_path, project_python, project_root, relative_path
-from gnu_radio_grc.emitter import GrcEmitter
-from gnu_radio_grc.templates import semantic_grc
+from gnu_radio_flowgraph_ir.paths import (
+    absolute_path,
+    project_python,
+    project_root,
+    relative_path,
+)
 from gnu_radio_review.stages import release_ready
 from gnu_radio_validation import file_digest as _sha256
 from gnu_radio_validation import validated
 
-from .outputs import RunOutputs
 from .lifecycle import completion_policy, graph_lifecycle
-
+from .outputs import RunOutputs, output_contracts
+from .records import RunRecord
 
 COMPLETED_OUTCOMES = {"executed", "duration_reached"}
 
 
-def host_process(command, cwd, timeout, stop, callback=None, *, duration_seconds=None):
+def host_process(
+    command,
+    cwd,
+    timeout,
+    stop,
+    callback=None,
+    *,
+    duration_seconds=None,
+    log_directory=None,
+    lifecycle_callback=None,
+):
     """Supervise a host command, optionally timing a flowgraph from activation."""
     env = {
         name: os.environ[name]
@@ -58,6 +70,7 @@ def host_process(command, cwd, timeout, stop, callback=None, *, duration_seconds
     }
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["GRA_ROOT"] = str(project_root())
+    logs = log_directory or cwd
     started = time.monotonic()
     timeout_at = started + timeout if timeout is not None else float("inf")
     duration_at = float("inf")
@@ -65,19 +78,25 @@ def host_process(command, cwd, timeout, stop, callback=None, *, duration_seconds
     decoders = [codecs.getincrementaldecoder("utf-8")("replace") for _ in range(2)]
     reason = None
     with (
-        (cwd / "stdout.log").open("w+b") as out,
-        (cwd / "stderr.log").open("w+b") as err,
+        (logs / "stdout.log").open("w+b") as out,
+        (logs / "stderr.log").open("w+b") as err,
     ):
         try:
             process = launch(command, cwd=cwd, env=env, stdout=out, stderr=err)
         except (OSError, subprocess.SubprocessError) as error:
             err.write(f"{type(error).__name__}: {error}".encode())
-            return {"exit_code": None, "timed_out": False, "stopped": False,
-                    "duration_reached": False,
-                    "failure_kind": "startup_failed", "elapsed_seconds": time.monotonic() - started,
-                    "execution_mode": "host_direct", "python_executable": command[0],
-                    "stdout_log": str(cwd / "stdout.log"), "stderr_log": str(cwd / "stderr.log")}
-
+            return {
+                "exit_code": None,
+                "timed_out": False,
+                "stopped": False,
+                "duration_reached": False,
+                "failure_kind": "startup_failed",
+                "elapsed_seconds": time.monotonic() - started,
+                "execution_mode": "host_direct",
+                "python_executable": command[0],
+                "stdout_log": str(logs / "stdout.log"),
+                "stderr_log": str(logs / "stderr.log"),
+            }
 
         def publish(final=False):
             if not callback:
@@ -94,19 +113,25 @@ def host_process(command, cwd, timeout, stop, callback=None, *, duration_seconds
         try:
             while process.poll() is None:
                 publish()
+                if lifecycle_callback:
+                    lifecycle_callback()
                 if stop.is_set():
                     reason = "stopped"
                     break
                 if duration_seconds is not None and duration_at == float("inf"):
                     try:
-                        activation = _json(cwd / "lifecycle.json").get("activation_monotonic")
+                        activation = _json(cwd / "lifecycle.json").get(
+                            "activation_monotonic"
+                        )
                     except FileNotFoundError:
                         activation = None
                     if activation is not None:
                         duration_at = activation + duration_seconds
                 remaining = min(timeout_at, duration_at) - time.monotonic()
                 if remaining <= 0:
-                    reason = "duration_reached" if duration_at < timeout_at else "timed_out"
+                    reason = (
+                        "duration_reached" if duration_at < timeout_at else "timed_out"
+                    )
                     break
                 stop.wait(min(remaining, 0.05 if duration_seconds is not None else 0.1))
         finally:
@@ -122,8 +147,8 @@ def host_process(command, cwd, timeout, stop, callback=None, *, duration_seconds
         "elapsed_seconds": time.monotonic() - started,
         "execution_mode": "host_direct",
         "python_executable": command[0],
-        "stdout_log": str(cwd / "stdout.log"),
-        "stderr_log": str(cwd / "stderr.log"),
+        "stdout_log": str(logs / "stdout.log"),
+        "stderr_log": str(logs / "stderr.log"),
     }
 
 
@@ -136,25 +161,22 @@ def execution_outcome(runtime, lifecycle):
         return "runtime_failed"
     if runtime.get("duration_reached"):
         # The supervisor returns 130 when it stops a process tree with SIGTERM.
-        if runtime["exit_code"] in (0, 130) and lifecycle["stop_called"] and "error" not in lifecycle:
+        if (
+            runtime["exit_code"] in (0, 130)
+            and lifecycle["stop_called"]
+            and "error" not in lifecycle
+        ):
             return "duration_reached"
         return "runtime_failed"
     return "executed" if runtime["exit_code"] == 0 else "runtime_failed"
 
 
-def can_publish_outputs(outcome, runtime, lifecycle):
-    return outcome in COMPLETED_OUTCOMES or bool(
-        outcome == "stopped" and runtime and runtime["exit_code"] in (0, 130)
-        and lifecycle and lifecycle["started"] and lifecycle["stop_called"]
-        and lifecycle["wait_completed"] and "error" not in lifecycle
-    )
-
-
 def with_output_outcome(outcome, evidence):
-    if evidence["output_status"] == "publish_failed":
-        return "output_publish_failed"
-    if outcome in COMPLETED_OUTCOMES and evidence["missing_outputs"]:
-        return "output_missing"
+    if outcome in COMPLETED_OUTCOMES:
+        if evidence["output_status"] == "incomplete":
+            return "output_incomplete"
+        if evidence["missing_outputs"]:
+            return "output_missing"
     return outcome
 
 
@@ -195,7 +217,9 @@ class FinalFlowgraphExecutor:
             raise ValueError("Invalid completion policy")
         self.completion_policy = completion_policy
         self.expected_epoch = expected_epoch
-        self.duration_seconds = None if duration_seconds is None else float(duration_seconds)
+        self.duration_seconds = (
+            None if duration_seconds is None else float(duration_seconds)
+        )
         self.state = self.workflow.state_dir
         self.task_id = task_id
         self.callback = output_callback
@@ -211,8 +235,13 @@ class FinalFlowgraphExecutor:
             raise ValueError(
                 "hardware requires Hardware Preflight and explicit execution approval"
             )
-        if self.expected_plan is not None and self.run_plan(context) != self.expected_plan:
-            raise ValueError("runtime files or delivery changed after preflight; request a new confirmation")
+        if (
+            self.expected_plan is not None
+            and self.run_plan(context) != self.expected_plan
+        ):
+            raise ValueError(
+                "runtime files or delivery changed after preflight; request a new confirmation"
+            )
         return context
 
     def run_plan(self, context):
@@ -221,9 +250,14 @@ class FinalFlowgraphExecutor:
             "completion_policy": completion_policy(context, self.completion_policy),
             "python_executable": context.get("python_executable") or project_python(),
             "compile_report_id": context.get("compiled", {}).get("report_id"),
-            "inputs": [{**item, "path": str(absolute_path(item["path"]))} for item in context.get("inputs", [])],
-            "outputs": [{**item, "path": str(absolute_path(item["path"]))} for item in context.get("outputs", [])],
-            "run_scoped_outputs": sorted(context.get("output_parameters", {})),
+            "inputs": [
+                {**item, "path": str(absolute_path(item["path"]))}
+                for item in context.get("inputs", [])
+            ],
+            "outputs": [
+                {**item, "path": str(absolute_path(item["path"]))}
+                for item in output_contracts(context)
+            ],
         }
 
     @validated
@@ -243,7 +277,9 @@ class FinalFlowgraphExecutor:
             self.workflow.block_index,
             self.workflow.environment,
         ).get()
-        delivery = _json(self.workflow.experiment_directory(experiment) / "delivery.json")
+        delivery = _json(
+            self.workflow.experiment_directory(experiment) / "delivery.json"
+        )
         expected = {
             "task_id": self.task_id,
             "flowgraph_ir_id": compiled["flowgraph_ir_id"],
@@ -255,11 +291,17 @@ class FinalFlowgraphExecutor:
             "compile_outcome": "compiled",
             "python_path": compiled["python_path"],
             "python_sha256": compiled["python_sha256"],
-            **({"python_modules": compiled["python_modules"]} if compiled.get("python_modules") else {}),
+            **(
+                {"python_modules": compiled["python_modules"]}
+                if compiled.get("python_modules")
+                else {}
+            ),
             "grc_path": compiled["grc_path"],
             "grc_sha256": compiled["grc_sha256"],
         }
-        if not release_ready(delivery, analysis) or any(delivery.get(k) != v for k, v in expected.items()):
+        if not release_ready(delivery, analysis) or any(
+            delivery.get(k) != v for k, v in expected.items()
+        ):
             raise ValueError(
                 "delivery differs from current verified compilation and experiment"
             )
@@ -290,7 +332,9 @@ class FinalFlowgraphExecutor:
             item = {"asset_id": asset["id"], "path": relative_path(path)}
             if asset["direction"] == "input":
                 if not path.is_file() or not os.access(path, os.R_OK):
-                    raise ValueError(f"final execution input is missing or unreadable: {path}")
+                    raise ValueError(
+                        f"final execution input is missing or unreadable: {path}"
+                    )
                 item.update(bytes=path.stat().st_size, sha256=_sha256(path))
                 if asset.get("sha256") and asset["sha256"] != item["sha256"]:
                     raise ValueError(
@@ -299,8 +343,15 @@ class FinalFlowgraphExecutor:
                 inputs.append(item)
             else:
                 if (
-                    not path.parent.is_dir() or not os.access(path.parent, os.W_OK | os.X_OK)
-                    or (path.exists() and not stat.S_ISREG(path.stat().st_mode))
+                    not path.parent.is_dir()
+                    or not os.access(path.parent, os.W_OK | os.X_OK)
+                    or (
+                        path.exists()
+                        and (
+                            not stat.S_ISREG(path.stat().st_mode)
+                            or not os.access(path, os.W_OK)
+                        )
+                    )
                 ):
                     raise ValueError(
                         f"final output requires a writable parent and regular file destination: {path}"
@@ -318,138 +369,258 @@ class FinalFlowgraphExecutor:
             "outputs": outputs,
             "hardware": hardware,
             "python_executable": project_python(),
-            "output_parameters": GrcEmitter.recorded_output_parameters(
-                ir, semantic_grc(absolute_path(compiled["grc_path"]))
-            ),
         }
 
     @execution_exclusive
     def run(self, *, run_id=None):
         with task_state_lock(self.state):
             context = self.prepare()
-        run_id = run_id or self.RUN_ID_PREFIX + uuid.uuid4().hex[:16]
-        directory = self.state / "executions" / run_id
-        directory.mkdir(parents=True, exist_ok=False)
-        capture = RunOutputs(directory, context)
+        return self._run_context(
+            context,
+            run_id=run_id or self.RUN_ID_PREFIX + uuid.uuid4().hex[:16],
+            mode="software",
+            before_start=self.prepare,
+            verify_after=lambda: self.workflow.approved(),
+        )
+
+    def _run_context(
+        self,
+        context,
+        *,
+        run_id,
+        mode,
+        before_start,
+        verify_after,
+        before_launch=None,
+        fields=None,
+        stop_event=None,
+        callback=None,
+    ):
+        """Shared software/hardware execution. Locks cover cleanup and inspection."""
+        record = RunRecord(self.state)
         compiled = context["compiled"]
-        source = absolute_path(compiled["python_path"])
-        write_pointer(
-            directory / "request.json",
-            {
-                "python_path": str(source),
-                "python_sha256": compiled["python_sha256"],
-                "python_modules": compiled.get("python_modules", {}),
-                "task_id": self.task_id,
-                "output": str(directory),
-                "gui": context["gui"],
-                "inputs": context["inputs"],
-                "devices": [],
-                "duration_seconds": self.duration_seconds,
-                "completion_policy": completion_policy(context, self.completion_policy),
-                "parameters": capture.arguments,
-            },
-        )
-        runtime = host_process(
-            [
-                context.get("python_executable") or project_python(),
-                "-m",
-                "gnu_radio_execution.worker",
-                "--request",
-                str(directory / "request.json"),
-            ],
-            directory,
-            None,
-            self.stop_event,
-            self.callback,
-            duration_seconds=self.duration_seconds,
-        )
-        lifecycle = (
-            _json(directory / "lifecycle.json")
-            if (directory / "lifecycle.json").is_file()
-            else None
-        )
-        outcome = process_outcome = execution_outcome(runtime, lifecycle)
-        for item in context["inputs"]:
-            path = absolute_path(item["path"])
-            if not path.is_file() or _sha256(path) != item["sha256"]:
-                outcome = "input_changed"
-        if not source.is_file() or _sha256(source) != compiled["python_sha256"]:
-            outcome = "artifact_changed"
-        with task_state_lock(self.state):
+        ir_id = compiled.get("flowgraph_ir_id") or context["binding"]["flowgraph_ir_id"]
+        stop = stop_event if stop_event is not None else self.stop_event
+        output = callback if callback is not None else self.callback
+        with (
+            record.lease(context["outputs"], context["inputs"]),
+            tempfile.TemporaryDirectory(prefix="gra-runner-") as temporary,
+        ):
+            with task_state_lock(self.state):
+                before_start()
+                capture = RunOutputs(context)
+                report = record.start(
+                    run_id=run_id,
+                    mode=mode,
+                    flowgraph_ir_id=ir_id,
+                    duration_seconds=self.duration_seconds,
+                    inputs=context["inputs"],
+                    compile_report_id=compiled.get("report_id"),
+                    experiment_id=context.get("delivery", {}).get("experiment_id"),
+                    python_sha256=compiled["python_sha256"],
+                    python_modules=compiled.get("python_modules", {}),
+                    completion_policy=completion_policy(
+                        context, self.completion_policy
+                    ),
+                    outputs_before=capture.before,
+                    **(fields or {}),
+                )
+            # Only these three files persist. Requests, code snapshots, probes
+            # and lifecycle transport are temporary and are embedded in report.
+            directory = Path(temporary)
+            self.workspace = directory
+            runtime, lifecycle, error = None, None, None
+            outcome = "blocked"
             try:
-                require_current_ir(self.state, compiled["flowgraph_ir_id"])
-                require_task_epoch(self.state, self.expected_epoch)
-                # Verify the user request and approvals also stayed current while running.
-                self.workflow.approved()
-            except (ValueError, OSError):
+                record.discard_legacy()
+                if before_launch:
+                    before_launch(directory, report)
+                if stop.is_set():
+                    raise ValueError("stopped before flowgraph launch")
+                entry = absolute_path(compiled["python_path"])
+                source = directory / "approved.py"
+                source.write_bytes(entry.read_bytes())
+                if _sha256(source) != compiled["python_sha256"]:
+                    raise ValueError("approved Python changed")
+                for name, digest in compiled.get("python_modules", {}).items():
+                    target = directory / name
+                    target.write_bytes(module_path(entry, name).read_bytes())
+                    if _sha256(target) != digest:
+                        raise ValueError(f"approved Python module changed: {name}")
+                write_pointer(
+                    directory / "request.json",
+                    {
+                        "python_path": str(source),
+                        "python_sha256": compiled["python_sha256"],
+                        "python_modules": compiled.get("python_modules", {}),
+                        "task_id": self.task_id,
+                        "output": str(directory),
+                        "gui": context["gui"],
+                        "inputs": context["inputs"],
+                        "devices": context.get("devices", []),
+                        "duration_seconds": self.duration_seconds,
+                        "completion_policy": completion_policy(
+                            context, self.completion_policy
+                        ),
+                    },
+                )
+
+                def progress():
+                    path = directory / "lifecycle.json"
+                    if path.is_file():
+                        value = _json(path)
+                        if value != report.get("lifecycle"):
+                            report.update(
+                                lifecycle=value,
+                                status=(
+                                    "awaiting_window_close"
+                                    if value.get("wait_completed")
+                                    and value.get("window_opened")
+                                    else "running"
+                                    if value.get("started")
+                                    else "starting"
+                                ),
+                            )
+                            record.save(report)
+
+                runtime = host_process(
+                    [
+                        context.get("python_executable") or project_python(),
+                        "-m",
+                        "gnu_radio_execution.worker",
+                        "--request",
+                        str(directory / "request.json"),
+                    ],
+                    directory,
+                    None,
+                    stop,
+                    output,
+                    duration_seconds=self.duration_seconds,
+                    log_directory=record.directory,
+                    lifecycle_callback=progress,
+                )
+                lifecycle = (
+                    _json(directory / "lifecycle.json")
+                    if (directory / "lifecycle.json").is_file()
+                    else None
+                )
+                outcome = execution_outcome(runtime, lifecycle)
+            except Exception as exception:  # noqa: BLE001 - persist all unexpected startup/supervisor failures
+                error = f"{type(exception).__name__}: {exception}"
+                outcome = (
+                    "stopped"
+                    if stop.is_set()
+                    else "blocked"
+                    if mode == "hardware" and not (directory / "request.json").exists()
+                    else "runtime_failed"
+                )
+                with (record.directory / "stderr.log").open("a") as stream:
+                    stream.write(traceback.format_exc())
+                if (directory / "lifecycle.json").is_file():
+                    lifecycle = _json(directory / "lifecycle.json")
+            process_outcome = outcome
+            try:
+                for item in context["inputs"]:
+                    path = absolute_path(item["path"])
+                    if not path.is_file() or _sha256(path) != item["sha256"]:
+                        outcome = "input_changed"
+                entry = absolute_path(compiled["python_path"])
+                if not entry.is_file() or _sha256(entry) != compiled["python_sha256"]:
+                    outcome = "artifact_changed"
+                for name, digest in compiled.get("python_modules", {}).items():
+                    path = module_path(entry, name)
+                    if not path.is_file() or _sha256(path) != digest:
+                        outcome = "artifact_changed"
+                with task_state_lock(self.state):
+                    require_current_ir(self.state, ir_id)
+                    require_task_epoch(self.state, self.expected_epoch)
+                    verify_after()
+            except (OSError, ValueError):
                 outcome = "stale_evidence"
-            evidence = capture.collect(publish=can_publish_outputs(outcome, runtime, lifecycle))
-            report = {
-                "schema_version": "final-execution/v1",
-                "run_id": run_id,
-                "task_id": self.task_id,
-                "flowgraph_ir_id": compiled["flowgraph_ir_id"],
-                "experiment_id": context["delivery"]["experiment_id"],
-                "compile_report_id": compiled["report_id"],
-                "python_sha256": compiled["python_sha256"],
-                "duration_seconds": self.duration_seconds,
-                "inputs": context["inputs"],
+            try:
+                evidence = capture.collect()
+                clean_stop = (
+                    process_outcome == "stopped"
+                    and runtime
+                    and runtime["exit_code"] in (0, 130)
+                    and lifecycle
+                    and lifecycle.get("stop_called")
+                    and lifecycle.get("wait_completed")
+                    and not lifecycle.get("error")
+                )
+                if process_outcome not in COMPLETED_OUTCOMES and not clean_stop:
+                    for item in evidence["outputs"]:
+                        if item["status"] == "valid":
+                            item.update(
+                                status="incomplete",
+                                issues=[
+                                    "process did not finish cleanly; output completeness is unverified"
+                                ],
+                            )
+                            evidence["incomplete_outputs"].append(item["asset_id"])
+                    if evidence["incomplete_outputs"]:
+                        evidence["output_status"] = "incomplete"
+            except Exception as exception:  # noqa: BLE001 - failed measurements must still produce a report
+                evidence = {
+                    "outputs": [],
+                    "missing_outputs": [],
+                    "incomplete_outputs": [],
+                    "output_status": "incomplete",
+                    "output_error": str(exception),
+                }
+            # Probe stdout/stderr is diagnostic evidence; retain it before
+            # removing its temporary workspace, including on exceptions.
+            for path in sorted(directory.glob("probe-*/*.log")):
+                with (
+                    record.directory
+                    / ("stderr.log" if "stderr" in path.name else "stdout.log")
+                ).open("ab") as stream:
+                    stream.write(
+                        ("\n[" + str(path.relative_to(directory)) + "]\n").encode()
+                    )
+                    stream.write(path.read_bytes())
+            diagnostics = []
+            for name in ("stdout.log", "stderr.log"):
+                with (record.directory / name).open("rb") as stream:
+                    diagnostics.extend(
+                        line
+                        for line in stream.read(1_000_000)
+                        .decode("utf-8", "replace")
+                        .splitlines()
+                        if any(
+                            word in line.lower()
+                            for word in (
+                                "overflow",
+                                "underflow",
+                                "overrun",
+                                "underrun",
+                                "late command",
+                                "out of sequence",
+                                "disconnect",
+                            )
+                        )
+                    )
+            report.update(
+                status="finished",
+                outcome=with_output_outcome(outcome, evidence),
+                process_outcome=process_outcome,
+                runtime=runtime,
+                lifecycle=lifecycle,
+                error=error,
                 **evidence,
-                "runtime": runtime,
-                "lifecycle": lifecycle,
-                "process_outcome": process_outcome,
-                "outcome": with_output_outcome(outcome, evidence),
-                "recorded_at": _now(),
-            }
-            for key in ("stdout_log", "stderr_log"):
-                report["runtime"][key + "_sha256"] = _sha256(Path(runtime[key]))
-            report["report_id"] = _id("execution-report", report)
-            write_pointer(directory / "report.json", report)
-            write_pointer(self.state / "execution.json", report)
-        return report
+                driver_diagnostics=diagnostics[:100],
+                log_sha256={
+                    name: _sha256(record.directory / name)
+                    for name in ("stdout.log", "stderr.log")
+                },
+            )
+            record.save(report)
+            self.workspace = None
+            return report
 
     @staticmethod
     def read(state, run_id=None):
-        state = Path(state).resolve()
-        if run_id is not None:
-            if not re.fullmatch(r"execution-[0-9a-f]{16}", run_id):
-                raise ValueError("invalid execution ID")
-            path = state / "executions" / run_id / "report.json"
-        else:
-            path = state / "execution.json"
-        report = _json(path)
-        if (
-            not re.fullmatch(r"execution-[0-9a-f]{16}", report.get("run_id", ""))
-            or report.get("task_id") != state.name
-        ):
-            raise ValueError("final execution identity is invalid")
-        content = {k: v for k, v in report.items() if k != "report_id"}
-        if report["report_id"] != _id("execution-report", content):
-            raise ValueError("final execution report was modified")
-        directory = state / "executions" / report["run_id"]
-        if _json(directory / "report.json") != report:
-            raise ValueError("final execution differs from immutable history")
-        for key in ("stdout_log", "stderr_log"):
-            expected = directory / (
-                "stdout.log" if key == "stdout_log" else "stderr.log"
-            )
-            if (
-                report["runtime"][key] != str(expected)
-                or _sha256(expected) != report["runtime"][key + "_sha256"]
-            ):
-                raise ValueError("final execution log was modified")
-        for item in report["outputs"]:
-            if item.get("exists") and item.get("capture_path"):
-                path = absolute_path(item["capture_path"])
-                if (
-                    path.parent != directory / "outputs" or path.resolve() != path
-                    or not path.is_file() or path.stat().st_size != item["bytes"]
-                    or _sha256(path) != item["sha256"]
-                ):
-                    raise ValueError("final execution capture was modified")
-        if report.get("screenshot") and (
-            report["screenshot"] != str(directory / "screenshot.png")
-            or _sha256(directory / "screenshot.png") != report["screenshot_sha256"]
-        ):
-            raise ValueError("final execution screenshot was modified")
+        report = RunRecord(state).read(run_id)
+        if report["mode"] != "software":
+            raise FileNotFoundError("The latest Runner record is a hardware run")
         return report

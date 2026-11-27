@@ -1,0 +1,130 @@
+{
+  "schema": "gnu-radio-l3-e03-run/v1",
+  "source": "hardware_rx",
+  "run_id": null,
+  "task_id": null,
+  "flowgraph_ir_id": null,
+  "started_at_utc": null,
+  "plan_sha256": null,
+  "configuration": {
+    "device_model": "ANTSDR E316",
+    "serial": null,
+    "backend": null,
+    "address": null,
+    "frontend": null,
+    "firmware": null,
+    "fpga": null,
+    "cpu_format": "fc32",
+    "otw_format": null,
+    "clock_source": null,
+    "time_source": null,
+    "tx": {
+      "channel": 0,
+      "physical_port": null,
+      "frequency_hz": 430000000,
+      "sample_rate_hz": 1000000,
+      "gain_mode": "manual",
+      "gain_db": null,
+      "bandwidth_hz": null
+    },
+    "rx": {
+      "channel": 0,
+      "physical_port": null,
+      "frequency_hz": 430000000,
+      "sample_rate_hz": 1000000,
+      "gain_mode": "manual",
+      "gain_db": null,
+      "bandwidth_hz": null
+    },
+    "tone_offset_hz": 100000,
+    "tone_complex_amplitude": 0.2
+  },
+  "capture": {
+    "path": null,
+    "sha256": null
+  },
+  "capture_origin": {
+    "rx_node_id": null,
+    "tx_node_id": null,
+    "capture_sink_node_id": null,
+    "same_flowgraph_and_run": false,
+    "rx_samples_after_settling": 2000000,
+    "discarded_samples_before_capture": null,
+    "evidence": {
+      "path": null,
+      "sha256": null
+    }
+  },
+  "native": {
+    "preflight": {
+      "path": null,
+      "sha256": null
+    },
+    "approval": {
+      "path": null,
+      "sha256": null
+    },
+    "runtime": {
+      "path": null,
+      "sha256": null
+    }
+  },
+  "flowgraph": {
+    "ir": {
+      "path": null,
+      "sha256": null
+    },
+    "grc": {
+      "path": null,
+      "sha256": null
+    },
+    "python": {
+      "path": null,
+      "sha256": null
+    }
+  },
+  "logs": {
+    "stdout": {
+      "path": null,
+      "sha256": null
+    },
+    "stderr": {
+      "path": null,
+      "sha256": null
+    }
+  },
+  "lifecycle": {
+    "completion_reason": null,
+    "rx_eof_monotonic_s": null,
+    "tx_stopped_monotonic_s": null,
+    "rx_stopped_monotonic_s": null,
+    "released_monotonic_s": null,
+    "control_reopened_monotonic_s": null,
+    "control_reopened_serial": null,
+    "evidence": {
+      "path": null,
+      "sha256": null
+    },
+    "rf_stop": {
+      "verified": false,
+      "run_id": null,
+      "modulation_stopped": false,
+      "elapsed_after_rx_eof_s": null,
+      "evidence": {
+        "path": null,
+        "sha256": null
+      }
+    }
+  },
+  "absolute_rf": {
+    "verified": false,
+    "run_id": null,
+    "independent_reference": false,
+    "measured_peak_hz": null,
+    "uncertainty_hz": null,
+    "evidence": {
+      "path": null,
+      "sha256": null
+    }
+  }
+}

@@ -386,6 +386,7 @@ class ApprovalRunnerTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.state = self.root / "task-1234567890abcdef"
         self.state.mkdir()
+        (self.state / "task-spec.json").write_text(json.dumps({"source_session_id": "hardware-runner-test"}))
         self.source = self.root / "approved.py"
         self.source.write_text(SURROGATE)
         self.service = HardwareExecution(
@@ -539,11 +540,10 @@ class ApprovalRunnerTests(unittest.TestCase):
     def test_device_lock_contention_blocks_second_task(self):
         preflight, approval = self.approved()
         with self.service.device_locks(self.context["devices"]):
-            report = self.service.run(
-                preflight["preflight_id"], approval["approval_id"]
-            )
-        self.assertEqual("blocked", report["outcome"])
-        self.assertIn("busy", report["error"])
+            with self.assertRaisesRegex(ValueError, "busy"):
+                self.service.run(preflight["preflight_id"], approval["approval_id"])
+        from gnu_radio_execution.records import RunRecord
+        self.assertFalse(RunRecord(self.state).exists)
 
     def test_device_lock_uses_driver_and_serial_without_path_traversal(self):
         devices = [device_request()]

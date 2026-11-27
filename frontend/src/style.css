@@ -171,6 +171,7 @@ td small {
 }
 .badge.approved,
 .badge.passed,
+.badge.executed,
 .badge.duration_reached,
 .badge.completed {
   background: #e3f2ea;
@@ -178,6 +179,9 @@ td small {
 }
 .badge.blocked,
 .badge.failed,
+.badge.runtime_failed,
+.badge.output_missing,
+.badge.output_incomplete,
 .badge.rejected {
   background: #fbe9e8;
   color: #b75b52;

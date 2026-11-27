@@ -1,4 +1,3 @@
-
 from .current_workflow import submit_current
 import copy
 import json
@@ -13,6 +12,7 @@ from unittest.mock import patch
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_artifacts import content_id as _id
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
+from gnu_radio_execution.records import RunRecord
 from gnu_radio_web.activity import ActivityEvidence, message_activity
 from gnu_radio_web.artifacts import Artifacts
 
@@ -31,6 +31,9 @@ class ActivityEvidenceTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.state = self.root / TASK
         self.state.mkdir()
+        (self.state / "task-spec.json").write_text(
+            json.dumps({"source_session_id": "activity-test"})
+        )
         self.artifacts = Artifacts(SimpleNamespace(runs=self.root))
         self.evidence = ActivityEvidence(self.artifacts)
 
@@ -127,7 +130,16 @@ class ActivityEvidenceTests(unittest.TestCase):
         (self.state / "runtime.log").write_text("not activity")
         self.assertEqual(before, self.evidence.signature(TASK))
         report = self.hardware_report()
-        self.write(f"hardware-runs/{report['run_id']}/report.json", report)
+        record = RunRecord(self.state)
+        record.directory.mkdir()
+        (record.directory / "report.json").write_text(
+            json.dumps({**report, "mode": "hardware"})
+        )
+        report["mode"] = "hardware"
+        report["report_id"] = _id(
+            "hardware-runtime", {k: v for k, v in report.items() if k != "report_id"}
+        )
+        (record.directory / "report.json").write_text(json.dumps(report))
         self.assertNotEqual(before, self.evidence.signature(TASK))
         with patch.object(self.artifacts, "read", wraps=self.artifacts.read) as reads:
             self.assertEqual(
@@ -212,7 +224,10 @@ class ActivityEvidenceTests(unittest.TestCase):
         workflow = DspExperimentWorkflow(
             runner.state_dir, runner.task_id, runner.block_index, runner.environment
         )
-        with patch("gnu_radio_dsp_experiment.workflow._now", return_value=WHEN), patch("gnu_radio_dsp_experiment.complete.utc_now", return_value=WHEN):
+        with (
+            patch("gnu_radio_dsp_experiment.workflow._now", return_value=WHEN),
+            patch("gnu_radio_dsp_experiment.complete.utc_now", return_value=WHEN),
+        ):
             _ready_original(workflow)
             document = _document(workflow)
             receipt = submit_current(workflow, document)

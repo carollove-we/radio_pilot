@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from gnu_radio_compile.compiler import _sha256
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_execution import FinalFlowgraphExecutor
+from gnu_radio_execution.records import RunRecord
 from gnu_radio_hardware import HardwareExecution
 from tests import test_web
 from tests.test_hardware import SURROGATE, device_request, observations
@@ -162,7 +163,7 @@ class HardwareApiTests(unittest.TestCase):
             self.assertEqual("duration_reached", result["outcome"])
             self.assertEqual("duration_reached", result["process_outcome"])
             self.assertEqual(
-                f"hardware-runs/{result['run_id']}/stdout.log", result["logs"]["stdout"]["path"]
+                "runner/stdout.log", result["logs"]["stdout"]["path"]
             )
             self.assertEqual(409, call("run", confirmation_id=fresh["confirmation_id"]).status_code)
             status = self.client.get(self.url + "/hardware").json()
@@ -302,7 +303,7 @@ class HardwareApiTests(unittest.TestCase):
                 "experiment_review_id": "review-test",
             },
         }
-        for mode, history in (("hardware", "hardware-runs"), ("software", "executions")):
+        for mode in ("hardware", "software"):
             with self.subTest(mode=mode):
                 bridge.statuses[self.task] = "running"
                 stop_request.pop("run_id", None)
@@ -361,7 +362,7 @@ class HardwareApiTests(unittest.TestCase):
                         while time.monotonic() < until:
                             if any(
                                 f"{mode} stream ready" in path.read_text()
-                                for path in (self.state / history).glob("*/stdout.log")
+                                for path in [RunRecord(self.state).directory / "stdout.log"] if path.exists()
                             ):
                                 break
                             time.sleep(0.03)
@@ -393,14 +394,14 @@ class HardwareApiTests(unittest.TestCase):
                     self.assertEqual("stopped", result["outcome"], result)
                     self.assertEqual(mode, result["mode"])
                     self.assertEqual("stopped", result["process_outcome"])
-                    self.assertEqual(f"{history}/{result['run_id']}/report.json", result["report_path"])
+                    self.assertEqual("runner/report.json", result["report_path"])
                     if mode == "hardware":
                         self.assertEqual(started["run_id"], result["run_id"])
                     stdout, stderr = (result["logs"][name] for name in ("stdout", "stderr"))
                     self.assertTrue(stdout["truncated"])
                     self.assertIn(f"{mode} cleanup complete", stdout["content"])
                     self.assertEqual(f"{mode} diagnostic\n", stderr["content"])
-                    self.assertEqual(f"{history}/{result['run_id']}/stdout.log", stdout["path"])
+                    self.assertEqual("runner/stdout.log", stdout["path"])
                     idle = self.client.post(stop_path, json={**stop_request, "run_id": result["run_id"]})
                     self.assertEqual(result, idle.json(), idle.text)
 

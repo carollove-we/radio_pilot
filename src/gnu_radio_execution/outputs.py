@@ -1,103 +1,248 @@
-"""Collect and publish the bound file assets of one final run."""
+"""Observe IR destinations in place; never redirect, copy or publish outputs."""
 
-import os
-import shutil
+import json
 import stat
-import tempfile
-from pathlib import Path
+import wave
 
 from gnu_radio_dsp_experiment.observations import measure
-from gnu_radio_flowgraph_ir.paths import absolute_path, relative_path
+from gnu_radio_flowgraph_ir.file_formats import encodings
+from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_validation import file_digest
 
 
 def _file_state(path):
+    if path.resolve() != path:
+        raise ValueError(f"run output must not be symlinked: {path}")
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
-    if path.resolve() != path or not stat.S_ISREG(info.st_mode):
+    if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"run output is not a regular, non-symlinked file: {path}")
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    digest = file_digest(path)
+    after = path.stat()
+    if (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
+        after.st_ino,
+        after.st_size,
+        after.st_mtime_ns,
+        after.st_ctime_ns,
+    ):
+        raise ValueError(f"output changed during verification: {path}")
+    return {
+        "device": info.st_dev,
+        "inode": info.st_ino,
+        "bytes": info.st_size,
+        "mtime_ns": info.st_mtime_ns,
+        "ctime_ns": info.st_ctime_ns,
+        "sha256": digest,
+    }
+
+
+def output_contracts(context):
+    """Expose the declared contract and graph writer mode in confirmation."""
+    ir = context.get("ir", {})
+    assets = {asset["id"]: asset for asset in ir.get("assets", [])}
+    variables = {v["id"]: v["value"] for v in ir.get("variables", [])}
+    definitions = {b["id"]: b for b in context.get("index", {}).get("blocks", [])}
+    result = []
+    for item in context.get("outputs", []):
+        asset = assets.get(item["asset_id"], {})
+        metadata = asset.get("metadata", {})
+        for key in ("min_bytes", "expected_bytes", "expected_frames", "channels"):
+            if key in metadata and (
+                type(metadata[key]) is not int
+                or metadata[key] < (1 if key == "channels" else 0)
+            ):
+                raise ValueError(
+                    f"output {item['asset_id']} {key} must be a nonnegative integer (channels must be positive)"
+                )
+        if "allow_empty" in metadata and type(metadata["allow_empty"]) is not bool:
+            raise ValueError("output allow_empty must be a boolean")
+        writers = []
+        for node in ir.get("nodes", []):
+            if not any(
+                b.get("kind") == "asset_ref" and b["asset_id"] == item["asset_id"]
+                for b in node.get("parameters", {}).values()
+            ):
+                continue
+            mode = "graph_defined"
+            if node["block_id"] in {"blocks_file_sink", "blocks_file_meta_sink"}:
+                binding = node.get("parameters", {}).get("append", {})
+                value = binding.get("value")
+                if binding.get("kind") == "variable_ref":
+                    value = variables.get(binding["variable_id"])
+                if not binding:
+                    value = next(
+                        (
+                            p.get("default")
+                            for p in definitions.get(node["block_id"], {}).get(
+                                "parameters", []
+                            )
+                            if p["id"] == "append"
+                        ),
+                        False,
+                    )
+                mode = (
+                    "append"
+                    if value in (True, "True")
+                    else "overwrite"
+                    if value in (False, "False")
+                    else "graph_defined"
+                )
+            elif node["block_id"] == "blocks_wavfile_sink":
+                mode = "overwrite"
+            writers.append({"node_id": node["id"], "mode": mode})
+        result.append(
+            {
+                **item,
+                **{key: asset[key] for key in ("format", "metadata") if key in asset},
+                "writers": writers,
+            }
+        )
+    return result
 
 
 class RunOutputs:
-    def __init__(self, directory, context):
-        self.paths, self.before, self.arguments = {}, {}, {}
-        self.outputs = context["outputs"]
-        parameters = context.get("output_parameters", {})
-        for item in self.outputs:
-            asset_id = item["asset_id"]
-            delivery = absolute_path(item["path"])
-            if parameter := parameters.get(asset_id):
-                capture = directory / "outputs" / (parameter + delivery.suffix)
-                capture.parent.mkdir(exist_ok=True)
-                self.arguments[parameter] = str(capture)
-                self.paths[asset_id] = capture
-            else:
-                # Previously delivered static GRC uses the destination directly.
-                self.before[asset_id] = _file_state(delivery)
-                self.paths[asset_id] = delivery
+    def __init__(self, context):
+        self.outputs = output_contracts(context)
+        self.before = {
+            item["asset_id"]: _file_state(absolute_path(item["path"]))
+            for item in self.outputs
+        }
 
-    def collect(self, *, publish):
-        observed, missing = [], []
+    def collect(self):
+        observed = []
         for item in self.outputs:
-            asset_id = item["asset_id"]
-            path = self.paths[asset_id]
-            staged = asset_id not in self.before
-            observation = {**item, "exists": False, "published": False}
-            if staged:
-                observation["capture_path"] = relative_path(path)
+            path = absolute_path(item["path"])
+            before = self.before[item["asset_id"]]
+            value = {
+                **item,
+                "before": before,
+                "exists": False,
+                "updated": False,
+                "status": "missing",
+            }
             try:
                 state = _file_state(path)
-                if state is not None and (staged or state != self.before[asset_id]):
+                if state is not None:
+                    value.update(
+                        exists=True,
+                        bytes=state["bytes"],
+                        sha256=state["sha256"],
+                        updated=state != before,
+                    )
                     metrics, error = measure(path)
-                    observation.update(exists=True, bytes=state[2], sha256=file_digest(path), metrics=metrics)
+                    encoding = encodings(item.get("format")) or set()
+                    width = (
+                        8
+                        if "cf32_le" in encoding
+                        else 4
+                        if "f32_le" in encoding
+                        else None
+                    )
+                    if width:
+                        metrics["measured_frames"] = metrics.get("frames", 0)
+                        metrics["frames"] = state["bytes"] // (
+                            width * item.get("metadata", {}).get("channels", 1)
+                        )
+                    value["metrics"] = metrics
                     if error:
-                        observation["measurement_error"] = error
-                    if not staged and state[2] > 0:
-                        observation["published"] = True
+                        value["measurement_error"] = error
+                    value["status"] = "unchanged" if state == before else "valid"
+                    if state != before:
+                        reasons = self._incomplete(item, path, state, metrics, error)
+                        if reasons:
+                            value.update(status="incomplete", issues=reasons)
+                    after = path.stat()
+                    if (
+                        after.st_ino,
+                        after.st_size,
+                        after.st_mtime_ns,
+                        after.st_ctime_ns,
+                    ) != (
+                        state["inode"],
+                        state["bytes"],
+                        state["mtime_ns"],
+                        state["ctime_ns"],
+                    ):
+                        raise ValueError("output changed during measurement")
             except (OSError, ValueError) as error:
-                observation["error"] = str(error)
-            if not observation.get("bytes"):
-                missing.append(asset_id)
-            observed.append(observation)
-        result = {"outputs": observed, "missing_outputs": missing, "output_status": "none"}
-        if missing:
-            result["output_status"] = "missing"
-        elif observed:
-            result["output_status"] = "captured"
-            if publish:
-                try:
-                    self._publish(observed)
-                except (OSError, ValueError) as error:
-                    result.update(output_status="publish_failed", output_error=str(error))
-                else:
-                    result["output_status"] = "published"
-        return result
+                value.update(status="invalid", error=str(error))
+            observed.append(value)
+        statuses = {item["status"] for item in observed}
+        status = (
+            "none"
+            if not observed
+            else "valid"
+            if statuses == {"valid"}
+            else "incomplete"
+            if statuses & {"incomplete", "invalid"}
+            else "missing"
+        )
+        return {
+            "outputs": observed,
+            "output_status": status,
+            "missing_outputs": [
+                item["asset_id"]
+                for item in observed
+                if item["status"] in {"missing", "unchanged"}
+            ],
+            "incomplete_outputs": [
+                item["asset_id"]
+                for item in observed
+                if item["status"] in {"incomplete", "invalid"}
+            ],
+        }
 
-    def _publish(self, outputs):
-        staged = []
-        try:
-            # Prepare and verify all copies before replacing any delivery file.
-            for item in outputs:
-                if item["published"]:
-                    continue
-                destination = absolute_path(item["path"])
-                _file_state(destination)
-                if destination.parent.resolve() != destination.parent:
-                    raise ValueError(f"output parent was redirected: {destination.parent}")
-                with tempfile.NamedTemporaryFile(prefix=".gra-output-", dir=destination.parent, delete=False) as stream:
-                    temporary = Path(stream.name)
-                    staged.append((temporary, destination, item))
-                    with self.paths[item["asset_id"]].open("rb") as source:
-                        shutil.copyfileobj(source, stream)
-                if file_digest(temporary) != item["sha256"]:
-                    raise ValueError(f"captured output changed during publication: {item['asset_id']}")
-                shutil.copymode(self.paths[item["asset_id"]], temporary)
-            for temporary, destination, item in staged:
-                os.replace(temporary, destination)
-                item["published"] = True
-        finally:
-            for temporary, _, _ in staged:
-                temporary.unlink(missing_ok=True)
+    @staticmethod
+    def _incomplete(item, path, state, metrics, measurement_error):
+        metadata = item.get("metadata", {})
+        reasons = []
+        allow_empty = metadata.get(
+            "allow_empty",
+            metadata.get("expected_bytes") == 0 or metadata.get("expected_frames") == 0,
+        )
+        if (state["bytes"] == 0 or metrics.get("frames") == 0) and not allow_empty:
+            reasons.append("empty output is not allowed by the output contract")
+        if measurement_error:
+            reasons.append("file measurement failed: " + measurement_error)
+        for key, actual in (
+            ("expected_bytes", state["bytes"]),
+            ("expected_frames", metrics.get("frames")),
+        ):
+            if key in metadata and actual != metadata[key]:
+                reasons.append(f"{key}: expected {metadata[key]}, observed {actual}")
+        if state["bytes"] < metadata.get("min_bytes", 0):
+            reasons.append("file is shorter than min_bytes")
+        encoding = encodings(item.get("format")) or set()
+        width = 8 if "cf32_le" in encoding else 4 if "f32_le" in encoding else None
+        if width and state["bytes"] % (width * metadata.get("channels", 1)):
+            reasons.append("partial raw sample/frame at end of file")
+        if "json" in encoding:
+            try:
+                with path.open() as stream:
+                    json.load(stream)
+            except (ValueError, UnicodeError) as error:
+                reasons.append("invalid JSON: " + str(error))
+        if any(name.startswith("wav_") for name in encoding):
+            try:
+                with wave.open(str(path), "rb") as stream:
+                    expected = (
+                        stream.getnframes()
+                        * stream.getnchannels()
+                        * stream.getsampwidth()
+                    )
+                    size = 0
+                    while block := stream.readframes(65536):
+                        size += len(block)
+                    if size != expected:
+                        reasons.append("WAV payload is shorter than its header")
+                    for key, actual in (
+                        ("sample_rate_hz", stream.getframerate()),
+                        ("channels", stream.getnchannels()),
+                    ):
+                        if key in metadata and metadata[key] != actual:
+                            reasons.append(key + " differs from the output contract")
+            except (OSError, ValueError, EOFError, wave.Error) as error:
+                reasons.append("invalid WAV: " + str(error))
+        return reasons

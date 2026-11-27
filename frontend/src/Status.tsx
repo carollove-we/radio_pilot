@@ -93,8 +93,9 @@ export function GateNotice({
   const agentError = state.agent_error
     ? JSON.stringify(state.agent_error, null, 2)
     : null;
+  const hardwareBlocked = state.hardware.status === "blocked";
   const hardwareIssues =
-    state.hardware.status === "blocked"
+    hardwareBlocked || state.hardware.status === "invalid"
       ? JSON.stringify(state.hardware.issues)
       : null;
   return (
@@ -153,13 +154,15 @@ export function GateNotice({
       )}
       {hardwareIssues !== null && (
         <DismissibleNotice
-          key={`hardware:${revision}:${hardwareIssues}`}
+          key={`hardware:${revision}:${state.hardware.status}:${hardwareIssues}`}
           label="hardware binding"
-          tone="error"
+          tone={hardwareBlocked ? "error" : "warning"}
           role="alert"
         >
           <strong>
-            BLOCKED · Hardware binding is invalid for the design snapshot.
+            {hardwareBlocked
+              ? "BLOCKED · Hardware binding is invalid for the design snapshot."
+              : "Design hardware configuration requires revision."}
           </strong>
           <p>{hardwareIssues}</p>
         </DismissibleNotice>

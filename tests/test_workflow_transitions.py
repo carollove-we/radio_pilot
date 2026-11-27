@@ -1,5 +1,3 @@
-
-from .current_workflow import submit_current
 """State-transition regressions: current pointers never reuse superseded decisions."""
 
 import copy
@@ -18,15 +16,17 @@ from gnu_radio_artifacts.attempts import (
 )
 from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_compile import GrcCompiler
+from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 from gnu_radio_flowgraph_ir.current import task_binding, task_state_lock
 from gnu_radio_review.planner_stage import stage_context
 from gnu_radio_review.stages import release_ready
-from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 from gnu_radio_web.artifacts import Artifacts
 from gnu_radio_web.graph import GraphService
+from gnu_radio_web.models import GraphOperations
 from gnu_radio_web.tasks import Tasks
 
 from . import test_dsp_experiment as fixtures
+from .current_workflow import submit_current
 from .test_simulation import _installed_grc
 
 FAILED = {
@@ -248,6 +248,8 @@ class WorkflowTransitionsTests(unittest.TestCase):
         repository = SimpleNamespace(
             get=lambda _: {"task_id": self.workflow.task_id}, layout=lambda *_: None,
             view=lambda _: None, save_view=lambda *_: None,
+            copy_layout=lambda *_: None,
+            activity=lambda *_: None,
         )
         bridge = SimpleNamespace(statuses={}, errors={}, active_tools={})
         artifacts = Artifacts(settings)
@@ -312,6 +314,80 @@ class WorkflowTransitionsTests(unittest.TestCase):
             self.assertTrue(cold["snapshot_stale"])
             self.assertIsNone(cold["active_ir"])
         self.assertFalse(tasks.snapshot(self.workflow.task_id)["snapshot_stale"])
+
+    def test_ir_edit_invalidates_only_stages_that_have_results(self):
+        tasks = self.tasks()
+        before = tasks.snapshot(self.workflow.task_id)
+        self.assertEqual("approved", before["stages"]["experiment_review"]["status"])
+        tasks.graph.mutate(
+            self.workflow.task_id,
+            GraphOperations(
+                base_ir_id=before["active_ir"]["flowgraph_ir_id"],
+                expected_epoch=before["active_ir"]["epoch"],
+                operations=[
+                    {
+                        "op": "set_variable",
+                        "variable_id": "audio_rate",
+                        "value_type": "integer",
+                        "value": 96000,
+                    }
+                ],
+            ),
+        )
+        after = tasks.snapshot(self.workflow.task_id)
+        self.assertIsNone(after["integrity_error"])
+        for stage in ("original_review", "experiment", "experiment_review"):
+            self.assertEqual("invalidated", after["stages"][stage]["status"])
+        for stage in ("simulation", "delivery"):
+            self.assertEqual("pending", after["stages"][stage]["status"])
+
+    def test_ir_edit_still_invalidates_completed_simulation_and_delivery(self):
+        with (
+            patch.object(
+                GrcCompiler, "command", side_effect=fixtures._compiled_command
+            ),
+            patch.object(
+                ExperimentRunner, "command", side_effect=fixtures._runtime_command
+            ),
+        ):
+            self.workflow.execute()
+        self.analysis(
+            route="release",
+            stage="delivery",
+            compiled=self.workflow.compile_get()["report_id"],
+            simulation=self.workflow.run_get()["report_id"],
+            original=read_object(self.base / "delivery.json")["compile_report_id"],
+        )
+        tasks = self.tasks()
+        before = tasks.snapshot(self.workflow.task_id)
+        self.assertEqual("completed", before["status"])
+        tasks.graph.mutate(
+            self.workflow.task_id,
+            GraphOperations(
+                base_ir_id=before["active_ir"]["flowgraph_ir_id"],
+                expected_epoch=before["active_ir"]["epoch"],
+                operations=[
+                    {
+                        "op": "set_variable",
+                        "variable_id": "audio_rate",
+                        "value_type": "integer",
+                        "value": 96000,
+                    }
+                ],
+            ),
+        )
+        after = tasks.snapshot(self.workflow.task_id)
+        self.assertIsNone(after["integrity_error"])
+        self.assertIsNone(after["simulation"])
+        self.assertIsNone(after["delivery"])
+        for stage in (
+            "original_review",
+            "experiment",
+            "experiment_review",
+            "simulation",
+            "delivery",
+        ):
+            self.assertEqual("invalidated", after["stages"][stage]["status"])
 
 
 class AttemptTests(unittest.TestCase):

@@ -166,7 +166,7 @@ class DesignStore:
             }
             spec["task_spec_id"] = TaskSpecStore.content_id(spec)
             if current:
-                for name in ("flowgraph-ir.json", "active-ir.json", "execution.json"):
+                for name in ("flowgraph-ir.json", "active-ir.json"):
                     (state / name).unlink(missing_ok=True)
                 for name in ("flowgraphs", "reviews", "clearances", "generated", "compilations", "dsp-experiments"):
                     path = state / name

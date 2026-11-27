@@ -59,8 +59,14 @@ class PlannerRun:
             return questions
         # OpenCode's native question wire omits the choice-only flag.
         return [
-            {**request, "questions": [{**question, "custom": False} for question in pending.questions]}
-            if request["questions"] == pending.questions else request
+            {
+                **request,
+                "questions": [
+                    {**question, "custom": False} for question in pending.questions
+                ],
+            }
+            if request["questions"] == pending.questions
+            else request
             for request in questions
         ]
 
@@ -69,23 +75,40 @@ class PlannerRun:
         project = tasks.project(task_id)
         session = request.session_id
         if project["session_id"] != session:
-            raise WebError("RUN_SESSION_MISMATCH", "Run must belong to the Planner's conversation", 403)
+            raise WebError(
+                "RUN_SESSION_MISMATCH",
+                "Run must belong to the Planner's conversation",
+                403,
+            )
         state = tasks.artifacts.state(task_id)
         catalog = DesignStore(conversation_state(state)).catalog()
-        if request.action in {"preflight", "run"} and task_id != (catalog["active_design_id"] or catalog["conversation_id"]):
+        if request.action in {"preflight", "run"} and task_id != (
+            catalog["active_design_id"] or catalog["conversation_id"]
+        ):
             raise ValueError("Select the design before asking to run it")
         if request.action in {"preflight", "run"}:
             await self.runtime.hardware_idle(task_id, from_planner=True)
         if not await tasks.bridge.busy(catalog["conversation_id"], session):
-            raise WebError("PLANNER_IDLE", "Run requests require an active Planner turn", 409)
+            raise WebError(
+                "PLANNER_IDLE", "Run requests require an active Planner turn", 409
+            )
         messages = await tasks.bridge.messages(session)
         users = [item["info"] for item in messages if item["info"]["role"] == "user"]
-        turn = max(users, key=lambda info: (info["time"]["created"], info["id"]), default={})
+        turn = max(
+            users, key=lambda info: (info["time"]["created"], info["id"]), default={}
+        )
         if turn.get("agent") != PLANNER:
-            raise WebError("PLANNER_REQUIRED", "Run requests require a Planner turn", 403)
+            raise WebError(
+                "PLANNER_REQUIRED", "Run requests require a Planner turn", 403
+            )
 
         if request.action in {"stop", "get"}:
-            if {"confirmation_id", "duration_seconds", "wait_policy", "completion_policy"} & request.model_fields_set:
+            if {
+                "confirmation_id",
+                "duration_seconds",
+                "wait_policy",
+                "completion_policy",
+            } & request.model_fields_set:
                 raise ValueError("Query/Stop only accepts task, session and run ID")
             if request.action == "get":
                 return await self.runtime.get_run(task_id, request.run_id)
@@ -99,22 +122,59 @@ class PlannerRun:
             if request.confirmation_id is not None:
                 raise ValueError("Preflight generates a new confirmation ID")
             now = time.time()
-            self.pending = {key: run for key, run in self.pending.items() if run.expires_at > now and key != session}
+            self.pending = {
+                key: run
+                for key, run in self.pending.items()
+                if run.expires_at > now and key != session
+            }
             return await self.prepare(
-                task_id, session, turn["id"], project["title"], state, request.duration_seconds,
-                request.wait_policy, request.completion_policy
+                task_id,
+                session,
+                turn["id"],
+                project["title"],
+                state,
+                request.duration_seconds,
+                request.wait_policy,
+                request.completion_policy,
             )
-        if {"duration_seconds", "wait_policy", "completion_policy"} & request.model_fields_set:
-            raise ValueError("Set duration and lifecycle policies during preflight and confirm that preflight")
-        return await self.start(task_id, session, turn["id"], request.confirmation_id, messages)
+        if {
+            "duration_seconds",
+            "wait_policy",
+            "completion_policy",
+        } & request.model_fields_set:
+            raise ValueError(
+                "Set duration and lifecycle policies during preflight and confirm that preflight"
+            )
+        return await self.start(
+            task_id, session, turn["id"], request.confirmation_id, messages
+        )
 
-    async def prepare(self, task_id, session, turn_id, title, state, duration_seconds, wait_policy="auto", completion_policy="auto"):
+    async def prepare(
+        self,
+        task_id,
+        session,
+        turn_id,
+        title,
+        state,
+        duration_seconds,
+        wait_policy="auto",
+        completion_policy="auto",
+    ):
         def check_delivery():
             with task_state_lock(state):
                 stage = stage_context(state)
                 refs = stage["artifact_refs"]
-                if not all(refs.get(key) for key in ("flowgraph_ir_id", "experiment_id", "experiment_review_id")):
-                    raise ValueError("Run requires a delivered design and its approved experiment")
+                if not all(
+                    refs.get(key)
+                    for key in (
+                        "flowgraph_ir_id",
+                        "experiment_id",
+                        "experiment_review_id",
+                    )
+                ):
+                    raise ValueError(
+                        "Run requires a delivered design and its approved experiment"
+                    )
                 target = FinalExecute(
                     expected_epoch=(stage["task_binding"] or {}).get("epoch"),
                     base_ir_id=refs["flowgraph_ir_id"],
@@ -130,8 +190,10 @@ class PlannerRun:
         target, hardware, plan = await self.runtime.validate(check_delivery)
         wait_policy = waiting_policy(plan, duration_seconds, wait_policy)
         scope = {
-            "task_id": task_id, "epoch": target.expected_epoch,
-            "flowgraph_ir_id": target.base_ir_id, "experiment_id": target.experiment_id,
+            "task_id": task_id,
+            "epoch": target.expected_epoch,
+            "flowgraph_ir_id": target.base_ir_id,
+            "experiment_id": target.experiment_id,
             **plan,
         }
         preflight_id, transmit = None, False
@@ -148,32 +210,61 @@ class PlannerRun:
                     "preflight_id": preflight_id,
                     "duration_seconds": duration_seconds,
                     "preflight": scope,
-                    "failed_checks": [check["name"] for check in report["checks"] if check["status"] != "passed"],
+                    "failed_checks": [
+                        check["name"]
+                        for check in report["checks"]
+                        if check["status"] != "passed"
+                    ],
                 }
             transmit, preflight_expires_at = report["contains_tx"], report["expires_at"]
         confirmation_id = "run-" + uuid4().hex
         subject = f"“{title}” ({task_id}, IR {target.base_ir_id})"
         limit = (
             f"for up to {duration_seconds} seconds"
-            if duration_seconds is not None else "until completion, window close or Stop"
+            if duration_seconds is not None
+            else "until completion, window close or Stop"
+        )
+        output_notice = (
+            "; ".join(
+                item["path"]
+                + " ("
+                + (
+                    ", ".join(writer["mode"] for writer in item["writers"])
+                    or "graph_defined"
+                )
+                + ")"
+                for item in plan.get("outputs", [])
+            )
+            or "no file outputs"
         )
         questions = [
             _question(
                 "Run flowgraph",
-                f"Start the {mode} flowgraph {subject} {limit}? Waiting: {wait_policy}; completion: {plan['completion_policy']}. Confirmation {confirmation_id}.",
+                f"Start the {mode} flowgraph {subject} {limit}? Waiting: {wait_policy}; completion: {plan['completion_policy']}. Outputs written directly: {output_notice}. The previous run logs/report will be replaced. Confirmation {confirmation_id}.",
                 "Approve run",
                 f"Launch this {mode} flowgraph on the host.",
             )
         ]
         if transmit:
-            questions.append(_question(
-                "RF transmission",
-                f"Authorize RF transmission from {subject} {limit}? Confirmation {confirmation_id}.",
-                "Approve RF transmit",
-                "Allow transmission using the configuration in this preflight.",
-            ))
+            questions.append(
+                _question(
+                    "RF transmission",
+                    f"Authorize RF transmission from {subject} {limit}? Confirmation {confirmation_id}.",
+                    "Approve RF transmit",
+                    "Allow transmission using the configuration in this preflight.",
+                )
+            )
         self.pending[session] = PendingRun(
-            task_id, turn_id, confirmation_id, target, expires_at, questions, preflight_id, plan, preflight_expires_at, wait_policy
+            task_id,
+            turn_id,
+            confirmation_id,
+            target,
+            expires_at,
+            questions,
+            preflight_id,
+            plan,
+            preflight_expires_at,
+            wait_policy,
         )
         return {
             "status": "awaiting_confirmation",
@@ -193,10 +284,15 @@ class PlannerRun:
     async def start(self, task_id, session, turn_id, confirmation_id, messages):
         pending = self.pending.get(session)
         if (
-            pending is None or pending.task_id != task_id or pending.turn_id != turn_id
-            or pending.confirmation_id != confirmation_id or time.time() >= pending.expires_at
+            pending is None
+            or pending.task_id != task_id
+            or pending.turn_id != turn_id
+            or pending.confirmation_id != confirmation_id
+            or time.time() >= pending.expires_at
         ):
-            raise ValueError("Run confirmation is absent, expired or stale; request a new preflight")
+            raise ValueError(
+                "Run confirmation is absent, expired or stale; request a new preflight"
+            )
         question_states = [
             part["state"]
             for item in messages
@@ -204,11 +300,17 @@ class PlannerRun:
             and item["info"].get("agent") == PLANNER
             and item["info"].get("parentID") == turn_id
             for part in item["parts"]
-            if part.get("type") == "tool" and part.get("tool") == "question"
+            if part.get("type") == "tool"
+            and part.get("tool") == "question"
             and part["state"].get("input", {}).get("questions") == pending.questions
         ]
-        if len(question_states) != 1 or question_states[0]["status"] not in {"completed", "error"}:
-            raise ValueError("Ask the exact preflight question and wait for the operator's reply")
+        if len(question_states) != 1 or question_states[0]["status"] not in {
+            "completed",
+            "error",
+        }:
+            raise ValueError(
+                "Ask the exact preflight question and wait for the operator's reply"
+            )
         self.pending.pop(session)
         expected = [[question["options"][0]["label"]] for question in pending.questions]
         if (
@@ -219,16 +321,30 @@ class PlannerRun:
 
         if pending.preflight_id:
             preflight_id = pending.preflight_id
-            if pending.preflight_expires_at is not None and time.time() >= pending.preflight_expires_at:
+            if (
+                pending.preflight_expires_at is not None
+                and time.time() >= pending.preflight_expires_at
+            ):
+
                 def check_plan():
                     executor = self.runtime.final_executor(task_id, pending.target)
                     with task_state_lock(executor.state):
-                        if executor.run_plan(executor.prepare_delivery()) != pending.plan:
-                            raise ValueError("runtime files or delivery changed after confirmation")
+                        if (
+                            executor.run_plan(executor.prepare_delivery())
+                            != pending.plan
+                        ):
+                            raise ValueError(
+                                "runtime files or delivery changed after confirmation"
+                            )
+
                 await self.runtime.validate(check_plan)
-                fresh = await self.runtime.preflight(task_id, pending.target, from_planner=True)
+                fresh = await self.runtime.preflight(
+                    task_id, pending.target, from_planner=True
+                )
                 if not fresh["passed"] or fresh["contains_tx"] != (len(expected) == 2):
-                    raise ValueError("hardware preflight changed or failed after confirmation; request a new preflight")
+                    raise ValueError(
+                        "hardware preflight changed or failed after confirmation; request a new preflight"
+                    )
                 preflight_id = fresh["preflight_id"]
             target = pending.target.model_dump()
             approval = await self.runtime.approve_hardware(
@@ -244,16 +360,25 @@ class PlannerRun:
             run = await self.runtime.start_hardware(
                 task_id,
                 HardwareRun(
-                    **target, preflight_id=preflight_id, approval_id=approval["approval_id"]
+                    **target,
+                    preflight_id=preflight_id,
+                    approval_id=approval["approval_id"],
                 ),
                 spawn=self.spawn,
                 from_planner=True,
             )
         else:
             run = await self.runtime.start_final(
-                task_id, pending.target, spawn=self.spawn, from_planner=True, expected_plan=pending.plan,
+                task_id,
+                pending.target,
+                spawn=self.spawn,
+                from_planner=True,
+                expected_plan=pending.plan,
             )
         duration = pending.target.duration_seconds
         if pending.wait_policy == "wait":
             return WaitingRun(run, duration)
-        return {"wait_policy": "background", **await self.runtime.get_run(task_id, run.run_id)}
+        return {
+            "wait_policy": "background",
+            **await self.runtime.get_run(task_id, run.run_id),
+        }

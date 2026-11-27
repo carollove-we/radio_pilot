@@ -93,7 +93,7 @@ or report `*_get` calls. EPB source and ports come from that node
 declaration. Use websearch for primary references
 when needed; web results cannot prove local installation or device presence.
 Use observed IDs and defaults for installed blocks, and the declared IDs for EPB ports.
-Use observed environment snapshot and device IDs. For IIO devices, check the scanned `rf_capabilities` (`frequency_available` and `sampling_frequency_available`) before proposing or clarifying frequencies and sample rates, and treat any `hardware_review_issues` returned by `flowgraph-ir_emit` as immediate defects to resolve before review.
+Use observed environment snapshot and device IDs. For IIO devices, check the scanned `rf_capabilities` (`frequency_available` and mode-specific `sample_rate_ranges`: `off_grc`, `auto`, `design`) before proposing or clarifying frequencies and sample rates. When sample rate is a free resampling choice (e.g. audio TX/RX), prefer integer-multiple rates `>= 2.084 MSPS` (such as `2.4 MSPS` or `3.072 MSPS`) with explicit `filter_source='Off'` to avoid 128-tap hardware FIR group delay; when `< 2.084 MSPS` is required, use `filter_source='Auto'` within `sample_rate_ranges.auto` and account for the `hardware_advisories` FIR group delay in loopback margins. If `flowgraph-ir_emit` rejects a hardware configuration (`route=revise_planner`), fix the parameters and re-emit immediately.
 Declare input file encodings in assets.format (f32_le, cf32_le, wav_pcm16),
 and required sample_rate_hz/channels in metadata. EPB file readers must match
 these declarations. Fixture encoding failures identify a host capability gap or

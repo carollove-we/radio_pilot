@@ -77,7 +77,7 @@ CLI等价调用为 `uv run --locked gra-environment scan --iio-uri ip:192.168.2.
 
 IR中的 `uri` 必须精确绑定扫描返回的地址，接受显式 `ip:host`、`usb:device` 或 `local:`；拒绝空URI、`ip:`/`usb:`自动选择及XML文件作为真实设备。快照包含地址、型号、实际RX/TX通道；设备报告 `hw_serial`/serial时，在预检与运行前再次核对。没有硬件序列号时明确使用URI/型号绑定，不能证明同一地址永远对应同一物理板卡，不生成假serial。
 
-发现和预检仅创建libiio控制上下文、读取属性，不创建IIO buffer、不启用通道、不构造GNU Radio IIO块、不写频率/采样率/FIR。频率和速率依据驱动的 `frequency_available` / `sampling_frequency_available` 核验，处理范围步长与离散值；属性缺失为unknown。当前FIR配置不声明支持、但依赖Auto/File/Design重新配置的速率标unknown并阻止预检通过，不把它宣称为硬件永久不支持，也不会偷偷加载FIR或改用更近速率。需要更改滤波配置时先明确验证该配置，不将模板的标称范围当作驱动能力证明。
+发现和预检仅创建libiio控制上下文、读取属性，不创建IIO buffer、不启用通道、不构造GNU Radio IIO块、不写频率/采样率/FIR。频率依据驱动的 `frequency_available` 核验；采样率由只读采集的 `sampling_frequency_available` 与当前FIR倍率归一化还原出状态无关的 `sample_rate_ranges`（`off_driver`/`off_grc`/`auto`/`design`），按节点 `filter_source` 分模式核验：`Off` 校验原生无FIR下限（GRC编译下限2.084MS/s，驱动下限2.083333MS/s），`Auto` 依据 `libad9361` 确定性的2×/4×内置FIR规则覆盖 [520833Hz, 板卡接口上限] 并给出预期FIR群延迟提示，`Design` 校验 `0 < fpass < fstop < samplerate/2` 及 `libad9361` 纯内存时钟链可解性，无法静态解析外部 `.ftr` 文件的 `File` 模式在预检标为 `unknown`。`flowgraph-ir_emit` 对越界硬件参数直接拒绝落盘并返回修订提示，不会污染离线 `Simulation` 阶段状态。
 
 通过原有审查/实验/交付、预检和用户批准后，Runner才构造实际GNU Radio IIO块并配置硬件。它在 `graph.start()` 前用libiio回读LO及有效I/Q采样率；序列号/型号变化、I/Q速率不一致或驱动调整请求值会阻止启动流。该回读仅验证启动配置，不声称已经实现逐段跳频、硬件时标或RF质量验收。
 
@@ -126,11 +126,11 @@ hardware-preflights/<ID>/                   每通道请求、结果、日志及
 hardware-approval.json                      最近批准
 hardware-approvals/<ID>.json                不可变批准
 hardware-approvals/<ID>.consumed.json        消费记录
-hardware-runtime.json                       最近运行报告
-hardware-runs/<ID>/                         代码快照、日志、生命周期、报告
 ```
 
-报告包括各通道实际频率与采样率、退出码、停止/超时、设备驱动诊断行、输出文件字节数/哈希及 stop/wait 状态。全部探针和运行证据带哈希；读取时验证历史报告及证据一致性。`executed` 表示进程及生命周期正常完成，不代表射频指标通过。短字符式 UHD U/O 提示保留在原日志中；诊断行提取仅识别明确的 underflow/overflow 等文本，不是完整丢样计数器。
+软件与硬件 Runner 共用运行根目录下的 `runs/<task_hash>/`，只保存当前 `stdout.log`、`stderr.log`、`report.json`；Web Artifacts 中通过 `runner/` 查看这三个文件。`task_hash` 由 session_id 与 task_id 的 JSON 数组 SHA-256 稳定生成，epoch 只参与原有审批核验，不改变目录。详见 [Runner 记录和输出契约](runner.md)。
+
+报告包括各通道实际频率与采样率、退出码、停止/超时、设备驱动诊断行、输出文件字节数/哈希及 stop/wait 状态。探针与批准仍保留独立证据；运行报告内嵌生命周期、已执行代码哈希和实时复检结果，读取已完成报告时核验报告与当前日志的哈希。`executed` 表示进程及生命周期正常完成，不代表射频指标通过。短字符式 UHD U/O 提示保留在原日志中；诊断行提取仅识别明确的 underflow/overflow 等文本，不是完整丢样计数器。
 
 适配器参考本机 GNU Radio API 与官方 [UHD 接口](https://www.gnuradio.org/doc/doxygen/classgr_1_1uhd_1_1usrp__block.html)、[SoapySDR Python 接口](https://github.com/pothosware/SoapySDR/wiki/PythonSupport)。gr-soapy 构造与 start 的边界依据对应版本的[官方实现](https://github.com/gnuradio/gnuradio/blob/v3.10.9.2/gr-soapy/lib/block_impl.cc)。
 
@@ -150,4 +150,4 @@ hardware-runs/<ID>/                         代码快照、日志、生命周期
 Planner 的等待方式与时限分离，默认等待有限／定时图；持续／未知图返回运行 ID。
 后台结果由 `gnu-radio-runner_get` 读取，停止工具必须指定同一 `run_id`。
 Execution 的停止请求 JSON 为 `{ "run_id": "hardware-run-…" }`；等待设备清理并返回日志。
-对已结束运行重复停止返回该次结果，不影响更新的运行。
+对最近一次已结束运行重复停止返回该次结果；新运行开始后，旧 ID 的查询和停止都返回 `RUN_EXPIRED`（HTTP 410）。

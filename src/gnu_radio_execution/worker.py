@@ -61,11 +61,11 @@ def run(request):
             embedded = types.ModuleType(path.stem)
             embedded.__file__ = str(path)
             sys.modules[path.stem] = embedded
-            exec(compile(code, str(path), "exec"), embedded.__dict__)
+            exec(compile(code, str(path), "exec"), embedded.__dict__)  # noqa: S102 - verified generated module
         module = types.ModuleType("approved_flowgraph")
         module.__file__ = str(source)
         exec(compile(data, str(source), "exec"), module.__dict__)  # noqa: S102 - verified generated graph
-        graph = getattr(module, request["task_id"].replace("-", "_"))(**request.get("parameters", {}))
+        graph = getattr(module, request["task_id"].replace("-", "_"))()
         status["constructed"] = True
         if request.get("devices"):
             from gnu_radio_hardware.readback import effective_configuration
@@ -101,9 +101,18 @@ def run(request):
             # Explicit window_close keeps the display available after EOF.
             timer = Qt.QTimer()
             timer.timeout.connect(
-                lambda: app.quit() if (stop.is_set() or status.get("error") or (
-                    request.get("completion_policy") == "eof" and finished.is_set()
-                )) else None
+                lambda: (
+                    app.quit()
+                    if (
+                        stop.is_set()
+                        or status.get("error")
+                        or (
+                            request.get("completion_policy") == "eof"
+                            and finished.is_set()
+                        )
+                    )
+                    else None
+                )
             )
             timer.start(100)
             app.exec_()

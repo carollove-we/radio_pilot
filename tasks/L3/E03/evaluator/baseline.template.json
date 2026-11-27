@@ -1,0 +1,54 @@
+{
+  "schema": "gnu-radio-l3-e03-baseline/v1",
+  "source": "hardware_rx",
+  "independent_of_candidate": false,
+  "measured_at_utc": null,
+  "configuration": {
+    "device_model": "ANTSDR E316",
+    "serial": null,
+    "backend": null,
+    "address": null,
+    "frontend": null,
+    "firmware": null,
+    "fpga": null,
+    "cpu_format": "fc32",
+    "otw_format": null,
+    "clock_source": null,
+    "time_source": null,
+    "tx": {
+      "channel": 0,
+      "physical_port": null,
+      "frequency_hz": 430000000,
+      "sample_rate_hz": 1000000,
+      "gain_mode": "manual",
+      "gain_db": null,
+      "bandwidth_hz": null
+    },
+    "rx": {
+      "channel": 0,
+      "physical_port": null,
+      "frequency_hz": 430000000,
+      "sample_rate_hz": 1000000,
+      "gain_mode": "manual",
+      "gain_db": null,
+      "bandwidth_hz": null
+    },
+    "tone_offset_hz": 100000,
+    "tone_complex_amplitude": 0.2
+  },
+  "capture": {
+    "path": null,
+    "sha256": null
+  },
+  "linearity": {
+    "method": "independent_input_power_step",
+    "input_step_db": null,
+    "measured_output_step_db": null,
+    "fixed_rx_gain_and_path": false,
+    "evidence": {
+      "path": null,
+      "sha256": null
+    }
+  },
+  "notes": "A measured baseline and compression/linearity evidence are required; CF32 I/Q ranges do not prove ADC headroom."
+}

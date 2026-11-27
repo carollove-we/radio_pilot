@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from gnu_radio_execution import FinalFlowgraphExecutor
+from gnu_radio_execution.records import RunRecord
 from gnu_radio_execution.lifecycle import graph_lifecycle, waiting_policy
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from tests import test_web, test_hardware_api
@@ -213,7 +214,7 @@ class RunnerLifecycleApiTests(unittest.TestCase):
         self.assertEqual(result, self.call("get", run_id=result["run_id"]).json())
         self.assertEqual(result, self.call("stop", run_id=result["run_id"]).json())
         self.assertEqual(
-            1, len(list((self.state / "executions").glob("*/report.json")))
+            1, len(list(RunRecord(self.state).directory.glob("report.json")))
         )
 
     def test_background_eof_can_be_queried_and_old_stop_does_not_touch_next_run(self):
@@ -228,14 +229,23 @@ class RunnerLifecycleApiTests(unittest.TestCase):
         self.assertEqual("executed", result["outcome"], result)
         self.setup_runner(finite=False)
         second = self.start(wait_policy="background")
+        for _ in range(100):
+            current = self.call("get", run_id=second["run_id"]).json()
+            if current["status"] == "running":
+                break
+            time.sleep(.03)
         stopped = self.call("stop", run_id=first["run_id"])
-        self.assertEqual(result, stopped.json())
+        self.assertEqual(410, stopped.status_code, stopped.text)
+        self.assertEqual("RUN_EXPIRED", stopped.json()["code"])
+        from gnu_radio_web.runtime import Runtime
+        with self.assertRaisesRegex(ValueError, "RUN_EXPIRED"):
+            Runtime(self.app.state.tasks)._stored_run(self.task, first["run_id"])
         self.assertIn(
             self.call("get", run_id=second["run_id"]).json()["status"],
             {"starting", "running"},
         )
         unknown = self.call("stop", run_id="execution-" + "f" * 16)
-        self.assertEqual(404, unknown.status_code, unknown.text)
+        self.assertEqual(410, unknown.status_code, unknown.text)
         self.assertEqual(
             403,
             self.call("get", run_id=first["run_id"], session_id="wrong").status_code,
@@ -283,15 +293,14 @@ class RunnerLifecycleApiTests(unittest.TestCase):
         from gnu_radio_web.runtime import Runtime
 
         self.setup_runner(finite=True)
-        with patch.object(
-            FinalFlowgraphExecutor,
-            "run",
-            side_effect=RuntimeError("constructor startup failed"),
-        ):
+        def fail_after_start(executor, **kwargs):
+            RunRecord(executor.state).start(run_id=kwargs["run_id"], mode="software", flowgraph_ir_id=self.ir)
+            raise RuntimeError("constructor startup failed")
+        with patch.object(FinalFlowgraphExecutor, "run", fail_after_start):
             result = self.start()
         self.assertEqual("blocked", result["outcome"])
         self.assertEqual("constructor startup failed", result["error"])
-        self.assertTrue((self.state / result["report_path"]).is_file())
+        self.assertTrue(self.app.state.tasks.artifacts.path(self.task, result["report_path"]).is_file())
         restored = Runtime(self.app.state.tasks)
         self.assertEqual(result, restored._stored_run(self.task, result["run_id"]))
         self.assertEqual(result, restored._stored_run(self.task, None))
@@ -301,9 +310,10 @@ class RunnerLifecycleApiTests(unittest.TestCase):
         from gnu_radio_web.runtime import Runtime
 
         self.setup_runner(finite=True)
-        orphan = self.state / "executions" / ("execution-" + "f" * 16)
-        orphan.mkdir(parents=True)
+        record = RunRecord(self.state)
+        run_id = "execution-" + "f" * 16
+        report = record.start(run_id=run_id, mode="software", flowgraph_ir_id=self.ir)
+        report["owner_start"] = "expired-process-identity"
+        record.save(report)
         restored = Runtime(self.app.state.tasks)
-        self.assertEqual(
-            "interrupted", restored._stored_run(self.task, orphan.name)["status"]
-        )
+        self.assertEqual("interrupted", restored._stored_run(self.task, run_id)["status"])

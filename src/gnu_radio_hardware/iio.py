@@ -5,17 +5,26 @@ writes device attributes. Discovery and preflight only open control contexts.
 """
 
 import argparse
+import ctypes
 import importlib
 import json
 import math
 import os
 import re
+from pathlib import Path
+
+from gnu_radio_flowgraph_ir.paths import absolute_path
 
 PHY = "ad9361-phy"
 STREAMS = {"rx": "cf-ad9361-lpc", "tx": "cf-ad9361-dds-core-lpc"}
 CAPABILITY_POLICY = (
-    "Read-only current driver/FIR capabilities; no rate or filter writes"
+    "Read-only hardware-invariant and current driver/FIR capabilities; no rate or filter writes"
 )
+AD9361_NO_FIR_FLOOR_HZ = 2_083_333
+GRC_OFF_MIN_RATE_HZ = 2_084_000
+AD9361_AUTO_FIR_FLOOR_HZ = 520_833
+AD9361_DESIGN_FIR_FLOOR_HZ = 520_834
+FILTER_SOURCES = frozenset({"Off", "Auto", "File", "Design"})
 # AD936x RFPLL (23-bit fractional-N, max step ~4.77 Hz at 6 GHz) and BBPLL
 # (integer Hz rounding after FIR/clock configuration) can quantize requested
 # targets by a few Hz without representing driver coercion to another band/rate.
@@ -23,6 +32,7 @@ FREQUENCY_TOLERANCE_HZ = 10.0
 FREQUENCY_REL_TOL = 1e-8
 SAMPLE_RATE_TOLERANCE_HZ = 2.0
 SAMPLE_RATE_REL_TOL = 1e-6
+_LIBAD9361 = False
 
 
 def _format_hz(value):
@@ -127,6 +137,11 @@ def parse_fir_config(text):
 
 
 def _range_minimum(text):
+    parsed = _parse_range_triplet(text)
+    return parsed[0] if parsed is not None else None
+
+
+def _parse_range_triplet(text):
     if not isinstance(text, str):
         return None
     stripped = text.strip()
@@ -138,7 +153,313 @@ def _range_minimum(text):
         return None
     if len(values) != 3 or not all(math.isfinite(item) for item in values):
         return None
-    return values[0]
+    low, step, high = values
+    if high < low or step < 0:
+        return None
+    return low, step, high
+
+
+def _format_range_triplet(low, step, high):
+    return f"[{_format_hz(low)} {_format_hz(step)} {_format_hz(high)}]"
+
+
+def derive_sample_rate_ranges(rate_range, fir=None, direction="rx"):
+    """Derive hardware-invariant sample-rate envelopes per filter_source without writes."""
+    if not isinstance(rate_range, str) or not rate_range.strip():
+        return None
+    parsed = _parse_range_triplet(rate_range)
+    if parsed is None:
+        cleaned = rate_range.strip()
+        return {
+            "off_driver": cleaned,
+            "off_grc": cleaned,
+            "auto": cleaned,
+            "design": cleaned,
+        }
+    low, step, high = parsed
+    ratio_key = "decimation" if direction == "rx" else "interpolation"
+    active_ratio = (
+        fir.get(ratio_key)
+        if isinstance(fir, dict)
+        and fir.get("enabled") is True
+        and isinstance(fir.get(ratio_key), int)
+        and fir[ratio_key] > 1
+        else 1
+    )
+    raw_no_fir = low * active_ratio
+    if abs(raw_no_fir - AD9361_NO_FIR_FLOOR_HZ) <= 4.0:
+        no_fir_min = float(AD9361_NO_FIR_FLOOR_HZ)
+    else:
+        no_fir_min = float(int(round(raw_no_fir))) if float(raw_no_fir).is_integer() else raw_no_fir
+    grc_off_min = (
+        max(no_fir_min, float(GRC_OFF_MIN_RATE_HZ))
+        if no_fir_min >= AD9361_NO_FIR_FLOOR_HZ
+        else no_fir_min
+    )
+    if active_ratio == 4:
+        auto_min = low
+    elif no_fir_min == AD9361_NO_FIR_FLOOR_HZ:
+        auto_min = float(AD9361_AUTO_FIR_FLOOR_HZ)
+    else:
+        auto_min = max(1.0, math.floor(no_fir_min / 4.0))
+    design_min = (
+        max(auto_min, float(AD9361_DESIGN_FIR_FLOOR_HZ))
+        if auto_min == AD9361_AUTO_FIR_FLOOR_HZ
+        else auto_min
+    )
+    return {
+        "off_driver": _format_range_triplet(min(no_fir_min, high), step, high),
+        "off_grc": _format_range_triplet(min(grc_off_min, high), step, high),
+        "auto": _format_range_triplet(min(auto_min, high), step, high),
+        "design": _format_range_triplet(min(design_min, high), step, high),
+    }
+
+
+def auto_fir_profile(sample_rate_hz, direction="rx"):
+    """Describe the deterministic FIR profile applied by gr-iio Auto (ad9361_set_bb_rate)."""
+    ratio_key = "decimation" if direction == "rx" else "interpolation"
+    rate = float(sample_rate_hz)
+    if rate <= 20_000_000:
+        ratio, taps = 4, 128
+    elif rate <= 40_000_000:
+        ratio, taps = 2, 128
+    elif rate <= 53_333_333:
+        ratio, taps = 2, 96
+    else:
+        ratio, taps = 2, 64
+    return {
+        "enabled": True,
+        ratio_key: ratio,
+        "taps": taps,
+        "group_delay_fir_clock_samples": (taps - 1) / 2.0,
+        "group_delay_baseband_samples": (taps - 1) / (2.0 * ratio),
+        "basis": "libad9361_set_bb_rate_builtin_fir",
+    }
+
+
+def _libad9361_clock_chain_ok(sample_rate_hz):
+    """Run libad9361's pure in-memory integer clock-chain solver when installed."""
+    global _LIBAD9361
+    if _LIBAD9361 is False:
+        loaded = None
+        for candidate in ("libad9361.so.0", "/lib/x86_64-linux-gnu/libad9361.so.0"):
+            try:
+                loaded = ctypes.CDLL(candidate)
+                loaded.ad9361_calculate_rf_clock_chain.argtypes = [
+                    ctypes.c_ulong,
+                    ctypes.c_ulong,
+                    ctypes.POINTER(ctypes.c_ulong),
+                    ctypes.POINTER(ctypes.c_ulong),
+                ]
+                loaded.ad9361_calculate_rf_clock_chain.restype = ctypes.c_int
+                break
+            except (OSError, AttributeError):
+                loaded = None
+        _LIBAD9361 = loaded
+    if _LIBAD9361 is None:
+        return None
+    rate = int(round(float(sample_rate_hz)))
+    if rate <= 0:
+        return False
+    rx_clks = (ctypes.c_ulong * 6)()
+    tx_clks = (ctypes.c_ulong * 6)()
+    return _LIBAD9361.ad9361_calculate_rf_clock_chain(rate, 0, rx_clks, tx_clks) == 0
+
+
+def _parse_ftr_ratio(filter_path, direction):
+    if not isinstance(filter_path, str) or not filter_path.strip():
+        return None
+    try:
+        target = absolute_path(filter_path.strip())
+        if not target.is_file():
+            return None
+        with target.open("r", encoding="utf-8", errors="replace") as handle:
+            head = handle.read(4096)
+    except (OSError, ValueError):
+        return None
+    pattern = (
+        r"^\s*RX\s+\d+\s+GAIN\s+[-+]?\d+\s+DEC\s+(\d+)\b"
+        if direction == "rx"
+        else r"^\s*TX\s+\d+\s+GAIN\s+[-+]?\d+\s+INT\s+(\d+)\b"
+    )
+    match = re.search(pattern, head, re.IGNORECASE | re.MULTILINE)
+    if not match:
+        return None
+    ratio = int(match.group(1))
+    return ratio if ratio in {1, 2, 4} else None
+
+
+def invariant_rf_capabilities(caps):
+    """Extract FIR-state-invariant RF capability bounds for drift comparison."""
+    if not isinstance(caps, dict):
+        return None
+    normalized = {}
+    for direction in STREAMS:
+        entry = caps.get(direction)
+        if not isinstance(entry, dict):
+            continue
+        item = {}
+        if "frequency_available" in entry:
+            item["frequency_available"] = entry["frequency_available"]
+        ranges = entry.get("sample_rate_ranges")
+        if not isinstance(ranges, dict) and "sampling_frequency_available" in entry:
+            ranges = derive_sample_rate_ranges(
+                entry["sampling_frequency_available"], entry.get("fir"), direction
+            )
+        if isinstance(ranges, dict):
+            item["sample_rate_ranges"] = ranges
+        if item:
+            normalized[direction] = item
+    return normalized or None
+
+
+def evaluate_sample_rate(rate_range, fir, request, *, for_grc=False):
+    """Evaluate requested IIO sample rate against mode-aware invariant bounds."""
+    direction = request["direction"]
+    requested = float(request["sample_rate_hz"])
+    filter_source = request.get("filter_source", "Auto")
+    ranges = derive_sample_rate_ranges(rate_range, fir, direction)
+    if ranges is None:
+        return None, "IIO_SAMPLE_RATE_UNVERIFIED", "missing sampling_frequency_available", {}
+    if filter_source == "Off":
+        target = ranges["off_grc"] if for_grc else ranges["off_driver"]
+        try:
+            supported = available(target, requested)
+        except ValueError:
+            supported = False
+        if supported:
+            return True, None, None, {"mode": "Off", "effective_range": target}
+        low = _range_minimum(target)
+        detail = (
+            f"below the no-FIR floor ~{_format_hz(low)} Hz (Off range {target}; "
+            f"Auto FIR supports {ranges['auto']})"
+            if low is not None and requested < low
+            else f"not in Off advertised range {target} (Auto FIR supports {ranges['auto']})"
+        )
+        return False, "IIO_SAMPLE_RATE_UNSUPPORTED", detail, {"mode": "Off", "effective_range": target}
+
+    if filter_source == "Auto":
+        target = ranges["auto"]
+        try:
+            supported = available(target, requested)
+        except ValueError:
+            supported = False
+        if supported:
+            profile = auto_fir_profile(requested, direction)
+            return (
+                True,
+                None,
+                None,
+                {
+                    "mode": "Auto",
+                    "effective_range": target,
+                    "native_off_range": ranges["off_grc"],
+                    "expected_fir": profile,
+                },
+            )
+        return (
+            False,
+            "IIO_SAMPLE_RATE_UNSUPPORTED",
+            f"not in AD936x Auto-FIR range {target} (native Off range: {ranges['off_grc']})",
+            {"mode": "Auto", "effective_range": target},
+        )
+
+    if filter_source == "Design":
+        target = ranges["design"]
+        try:
+            supported = available(target, requested)
+        except ValueError:
+            supported = False
+        if not supported:
+            return (
+                False,
+                "IIO_SAMPLE_RATE_UNSUPPORTED",
+                f"not in AD936x Design-FIR range {target}",
+                {"mode": "Design", "effective_range": target},
+            )
+        fpass = float(request.get("fpass_hz", 0))
+        fstop = float(request.get("fstop_hz", 0))
+        nyquist = requested / 2.0
+        if not (0 < fpass < fstop < nyquist):
+            return (
+                False,
+                "IIO_FILTER_DESIGN_INVALID",
+                f"Design filter requires 0 < fpass < fstop < samplerate/2 ({_format_hz(nyquist)} Hz), "
+                f"got fpass={_format_hz(fpass)} Hz, fstop={_format_hz(fstop)} Hz",
+                {"mode": "Design", "effective_range": target},
+            )
+        clock_ok = _libad9361_clock_chain_ok(requested)
+        if clock_ok is False:
+            return (
+                False,
+                "IIO_SAMPLE_RATE_UNSUPPORTED",
+                f"libad9361 clock chain rejected {_format_hz(requested)} Hz",
+                {"mode": "Design", "effective_range": target},
+            )
+        return (
+            True,
+            None,
+            None,
+            {
+                "mode": "Design",
+                "effective_range": target,
+                "fpass_hz": fpass,
+                "fstop_hz": fstop,
+                "clock_chain_verified": clock_ok is True,
+            },
+        )
+
+    if filter_source == "File":
+        outer = ranges["auto"]
+        try:
+            in_outer = available(outer, requested)
+        except ValueError:
+            in_outer = False
+        if not in_outer:
+            return (
+                False,
+                "IIO_SAMPLE_RATE_UNSUPPORTED",
+                f"outside AD936x physical FIR envelope {outer}",
+                {"mode": "File", "effective_range": outer},
+            )
+        ratio = _parse_ftr_ratio(request.get("filter_path"), direction)
+        if ratio is None:
+            return (
+                None,
+                "IIO_FILTER_FILE_UNVERIFIED",
+                "custom filter file ratio could not be statically verified read-only; "
+                "runtime readback still enforces exact rate before streaming",
+                {"mode": "File", "outer_range": outer},
+            )
+        parsed = _parse_range_triplet(ranges["off_driver"])
+        if ratio == 1:
+            target = ranges["off_driver"]
+        elif ratio == 4 or parsed is None:
+            target = ranges["auto"]
+        else:
+            no_fir_low, step, high = parsed
+            target = _format_range_triplet(min(max(1.0, math.floor(no_fir_low / 2.0)), high), step, high)
+        supported = available(target, requested)
+        if supported:
+            return (
+                True,
+                None,
+                None,
+                {"mode": "File", "fir_ratio": ratio, "effective_range": target},
+            )
+        return (
+            False,
+            "IIO_SAMPLE_RATE_UNSUPPORTED",
+            f"not in {ratio}x filter-file range {target}",
+            {"mode": "File", "fir_ratio": ratio, "effective_range": target},
+        )
+
+    return (
+        False,
+        "HARDWARE_CONFIGURATION_INVALID",
+        f"unsupported filter_source={filter_source!r}",
+        {},
+    )
 
 
 def _fir_status(phy, rate_channel, direction, parsed_config, raw_config):
@@ -223,6 +544,12 @@ def rf_capabilities(context, channels):
         fir = _fir_status(phy, rate, direction, parsed_fir, raw_fir)
         if fir is not None:
             entry["fir"] = fir
+        if "sampling_frequency_available" in entry:
+            ranges = derive_sample_rate_ranges(
+                entry["sampling_frequency_available"], fir, direction
+            )
+            if ranges is not None:
+                entry["sample_rate_ranges"] = ranges
         if entry:
             result[direction] = entry
     return {"policy": CAPABILITY_POLICY, **result} if result else None
@@ -260,61 +587,80 @@ def check_advertised_capabilities(device, request):
     rate_range = entry.get("sampling_frequency_available")
     if isinstance(rate_range, str) and rate_range.strip():
         requested_rate = request["sample_rate_hz"]
-        filter_source = request.get("filter_source", "Auto")
-        try:
-            supported = available(rate_range, requested_rate)
-        except ValueError:
-            supported = False
-        if not supported:
-            if filter_source != "Off":
-                issues.append(
-                    {
-                        "code": "IIO_SAMPLE_RATE_UNVERIFIED_FOR_CURRENT_FIR",
-                        "evidence": (
-                            f"{node_id} ({direction}): requested sample rate "
-                            f"{_format_hz(float(requested_rate))} Hz is not in scanned "
-                            f"current-FIR advertised range {rate_range} "
-                            f"(filter_source={filter_source}); preflight blocks "
-                            "unverified FIR-dependent rates"
-                        ),
-                    }
-                )
-            else:
-                issues.append(
-                    {
-                        "code": "IIO_SAMPLE_RATE_UNSUPPORTED",
-                        "evidence": (
-                            f"{node_id} ({direction}): requested sample rate "
-                            f"{_format_hz(float(requested_rate))} Hz is not in scanned "
-                            f"advertised range {rate_range}"
-                        ),
-                    }
-                )
-        elif filter_source == "Off":
-            fir = entry.get("fir")
-            ratio_key = "decimation" if direction == "rx" else "interpolation"
-            ratio = (
-                fir.get(ratio_key)
-                if isinstance(fir, dict) and fir.get("enabled") is True
-                else None
+        ok, code, reason, _meta = evaluate_sample_rate(
+            rate_range, entry.get("fir"), request, for_grc=True
+        )
+        if ok is False:
+            issues.append(
+                {
+                    "code": code,
+                    "evidence": (
+                        f"{node_id} ({direction}, filter_source={request.get('filter_source', 'Auto')}): "
+                        f"requested sample rate {_format_hz(float(requested_rate))} Hz is {reason}"
+                    ),
+                }
             )
-            low = _range_minimum(rate_range)
-            if isinstance(ratio, int) and ratio > 1 and low is not None:
-                no_fir_min = low * ratio
-                if requested_rate < no_fir_min:
-                    issues.append(
-                        {
-                            "code": "IIO_SAMPLE_RATE_UNSUPPORTED",
-                            "evidence": (
-                                f"{node_id} ({direction}): requested sample rate "
-                                f"{_format_hz(float(requested_rate))} Hz is below the "
-                                f"no-FIR floor ~{_format_hz(no_fir_min)} Hz "
-                                f"(scanned range {rate_range} assumes active {ratio}x FIR; "
-                                "filter_source=Off disables FIR)"
-                            ),
-                        }
-                    )
     return issues
+
+
+def describe_capability_advisories(device, request):
+    """Return non-blocking FIR/group-delay advisories for valid IIO configurations."""
+    caps = device.get("rf_capabilities")
+    entry = caps.get(request["direction"]) if isinstance(caps, dict) else None
+    rate_range = entry.get("sampling_frequency_available") if isinstance(entry, dict) else None
+    fir = entry.get("fir") if isinstance(entry, dict) else None
+    filter_source = request.get("filter_source", "Auto")
+    direction = request["direction"]
+    requested_rate = float(request["sample_rate_hz"])
+    advisories = []
+    if filter_source == "Auto":
+        profile = auto_fir_profile(requested_rate, direction)
+        ranges = (
+            derive_sample_rate_ranges(rate_range, fir, direction)
+            if isinstance(rate_range, str)
+            else None
+        )
+        advisories.append(
+            {
+                "code": "IIO_AUTO_FIR_PROFILE",
+                "node_id": request["node_id"],
+                "direction": direction,
+                "sample_rate_hz": int(requested_rate)
+                if requested_rate.is_integer()
+                else requested_rate,
+                "filter_source": "Auto",
+                "expected_fir": profile,
+                **(
+                    {"native_off_range": ranges["off_grc"], "auto_range": ranges["auto"]}
+                    if ranges
+                    else {}
+                ),
+                "note": (
+                    f"gr-iio Auto mode calls ad9361_set_bb_rate and enables a "
+                    f"{profile['taps']}-tap {profile['decimation' if direction == 'rx' else 'interpolation']}x "
+                    f"hardware FIR (~{profile['group_delay_baseband_samples']} baseband samples one-way group delay). "
+                    "Prefer >=2.084 MSPS with filter_source='Off' when resampling freely to avoid hardware FIR delay."
+                ),
+            }
+        )
+    elif filter_source == "File" and isinstance(rate_range, str) and rate_range.strip():
+        ok, _code, reason, _meta = evaluate_sample_rate(
+            rate_range, fir, request, for_grc=True
+        )
+        if ok is None:
+            advisories.append(
+                {
+                    "code": "IIO_FILTER_FILE_DEFERRED_TO_PREFLIGHT",
+                    "node_id": request["node_id"],
+                    "direction": direction,
+                    "sample_rate_hz": int(requested_rate)
+                    if requested_rate.is_integer()
+                    else requested_rate,
+                    "filter_source": "File",
+                    "note": reason,
+                }
+            )
+    return advisories
 
 
 def describe(context, uri):
@@ -420,46 +766,47 @@ def probe_device(request, mark):
     if not valid_channels:
         return
     lo, rate = control_channels(context, request["direction"])
-    for name, channel, attr, requested in (
-        (
+    try:
+        freq_advertised = attribute(lo, "frequency_available")
+        freq_ok = available(freq_advertised, request["frequencies_hz"][0])
+        mark(
             "frequency_supported",
-            lo,
-            "frequency_available",
-            request["frequencies_hz"][0],
-        ),
-        (
+            freq_ok,
+            {
+                "requested_hz": request["frequencies_hz"][0],
+                "advertised": freq_advertised,
+                "policy": CAPABILITY_POLICY,
+            },
+        )
+    except (OSError, ValueError) as error:
+        mark("frequency_supported", None, str(error))
+
+    try:
+        rate_advertised = attribute(rate, "sampling_frequency_available")
+        # Validate validity of raw driver range text before deriving mode bounds.
+        available(rate_advertised, request["sample_rate_hz"])
+        current_fir = (
+            observed.get("rf_capabilities", {})
+            .get(request["direction"], {})
+            .get("fir")
+        )
+        rate_ok, _code, reason, meta = evaluate_sample_rate(
+            rate_advertised, current_fir, request, for_grc=False
+        )
+        mark(
             "sample_rate_supported",
-            rate,
-            "sampling_frequency_available",
-            request["sample_rate_hz"],
-        ),
-    ):
-        try:
-            advertised = attribute(channel, attr)
-            supported = available(advertised, requested)
-            filter_dependent = (
-                name == "sample_rate_supported"
-                and not supported
-                and request.get("filter_source", "Auto") != "Off"
-            )
-            mark(
-                name,
-                None if filter_dependent else supported,
-                {
-                    "requested_hz": requested,
-                    "advertised": advertised,
-                    "policy": CAPABILITY_POLICY,
-                    **(
-                        {
-                            "reason": "Requested rate is not advertised with the current FIR configuration; support after Auto/File/Design reconfiguration is unverified"
-                        }
-                        if filter_dependent
-                        else {}
-                    ),
-                },
-            )
-        except (OSError, ValueError) as error:
-            mark(name, None, str(error))
+            rate_ok,
+            {
+                "requested_hz": request["sample_rate_hz"],
+                "advertised": rate_advertised,
+                "filter_source": request.get("filter_source", "Auto"),
+                "policy": CAPABILITY_POLICY,
+                **meta,
+                **({"reason": reason} if reason else {}),
+            },
+        )
+    except (OSError, ValueError) as error:
+        mark("sample_rate_supported", None, str(error))
 
 
 def readback(request):

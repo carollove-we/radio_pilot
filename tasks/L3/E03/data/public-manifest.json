@@ -1,0 +1,28 @@
+{
+  "schema": "gnu-radio-l3-e03-public-input/v1",
+  "task": "E03",
+  "suite_version": "l3-transceiver-v2",
+  "status": "NOT_RUN",
+  "purpose": "deterministic_software_tx_reference_not_rx_capture",
+  "file": {
+    "path": "tx-reference.cf32",
+    "format": "cf32_le",
+    "bytes": 16000000,
+    "sample_count": 2000000,
+    "sha256": "b7d04a299b07d2c95d4e896394a0ad39354cb11448f49806c9fe1717a43d1262"
+  },
+  "tx": {
+    "frequency_hz": 430000000,
+    "sample_rate_hz": 1000000,
+    "channel": 0,
+    "tone_offset_hz": 100000,
+    "complex_amplitude": 0.2
+  },
+  "rx": {
+    "frequency_hz": 430000000,
+    "sample_rate_hz": 1000000,
+    "channel": 0,
+    "sample_count_after_settling": 2000000
+  },
+  "termination": "TX and RX must stop on finite RX completion; reference file length is not a TX lifetime policy"
+}

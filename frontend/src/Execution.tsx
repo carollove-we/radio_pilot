@@ -4,6 +4,7 @@ import { api, taskPath } from "./api";
 import type { State } from "./types";
 import { Badge } from "./Status";
 import { HardwareExecution } from "./HardwareExecution";
+import { OutputTargets, graphOutputs } from "./OutputTargets";
 import { RunDuration } from "./RunDuration";
 import { RunCompletion, type CompletionPolicy } from "./RunCompletion";
 
@@ -12,11 +13,13 @@ type ExecutionReport = {
   flowgraph_ir_id: string;
   outcome: string;
   duration_seconds?: number | null;
+  process_outcome?: string;
+  output_status?: string;
   runtime: {
     elapsed_seconds: number;
     exit_code: number;
     execution_mode: string;
-  };
+  } | null;
   outputs: unknown[];
 };
 
@@ -81,6 +84,7 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
         the window open with the completion setting. All reviews, passing DSP predictions and the release report are
         required.
       </p>
+      <OutputTargets outputs={graphOutputs(state.ir)} />
       <RunCompletion value={completion} disabled={!!busy} onChange={setCompletion} />
       <RunDuration disabled={busy} invalid={duration === undefined} onChange={setDuration} />
       <div className="execution-actions">
@@ -114,12 +118,13 @@ function OfflineExecution({ id, state }: { id: string; state: State }) {
       {report && (
         <>
           <p>Report run: <code>{report.run_id}</code></p>
-          <p>
+          <p>Process: {report.process_outcome ?? report.outcome} · Outputs: {report.output_status ?? "unknown"}</p>
+          {report.runtime && <p>
             Exit {report.runtime.exit_code} ·{" "}
             {report.runtime.elapsed_seconds.toFixed(2)} s ·{" "}
             {report.runtime.execution_mode}
             {report.duration_seconds != null && <> · Run limit {report.duration_seconds} s</>}
-          </p>
+          </p>}
           {report.flowgraph_ir_id !== state.active_ir?.flowgraph_ir_id && (
             <p className="warning">This report belongs to an earlier IR.</p>
           )}

@@ -28,6 +28,19 @@ class Artifacts:
         relative = Path(name)
         if relative.is_absolute() or ".." in relative.parts:
             raise WebError("UNSAFE_PATH", "Artifact path must be task-relative")
+        if relative.parts and relative.parts[0] == "runner":
+            from gnu_radio_execution.records import RunRecord
+
+            if name not in {
+                "runner/report.json",
+                "runner/stdout.log",
+                "runner/stderr.log",
+            }:
+                raise WebError("UNSAFE_PATH", "Only current Runner files are available")
+            path = RunRecord(state).directory / relative.name
+            if path.resolve() != path or not path.is_file():
+                raise WebError("ARTIFACT_MISSING", "Runner artifact not found", 404)
+            return path
         path = state / relative
         if any(
             p.is_symlink() for p in (path, *path.parents)
@@ -69,7 +82,16 @@ class Artifacts:
         state = self.state(task_id)
         result = []
         if not state.exists():
+            from gnu_radio_execution.records import RunRecord
+        try:
+            record = RunRecord(state)
+        except FileNotFoundError:
             return result
+        if record.exists:
+            for name in ("report.json", "stdout.log", "stderr.log"):
+                path = self.path(task_id, "runner/" + name)
+                result.append({"path": "runner/" + name, "bytes": path.stat().st_size})
+        return result
         for path in sorted(state.rglob("*")):
             if (
                 path.is_file()
@@ -79,4 +101,14 @@ class Artifacts:
                 name = path.relative_to(state).as_posix()
                 self.path(task_id, name)
                 result.append({"path": name, "bytes": path.stat().st_size})
+        from gnu_radio_execution.records import RunRecord
+
+        try:
+            record = RunRecord(state)
+        except FileNotFoundError:
+            return result
+        if record.exists:
+            for name in ("report.json", "stdout.log", "stderr.log"):
+                path = self.path(task_id, "runner/" + name)
+                result.append({"path": "runner/" + name, "bytes": path.stat().st_size})
         return result

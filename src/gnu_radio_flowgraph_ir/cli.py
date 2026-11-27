@@ -159,6 +159,34 @@ def _record(args: argparse.Namespace) -> int:
             source_review=source_review,
             source_failure=source_failure,
         )
+        hw_advisories = []
+        if args.receipt:
+            from gnu_radio_review.hardware import (
+                classify_hardware_issues,
+                hardware_review_advisories,
+                hardware_review_issues,
+            )
+
+            hw_issues = hardware_review_issues(artifact, index, environment)
+            if hw_issues:
+                hw_status = classify_hardware_issues(hw_issues)
+                summary = "; ".join(
+                    f"{item['code']}: {item['evidence']}" for item in hw_issues
+                )
+                error = ValueError(
+                    f"hardware validation rejected IR before recording: {summary}"
+                )
+                error.details = {
+                    "code": (
+                        "HARDWARE_BINDING_BLOCKED"
+                        if hw_status == "blocked"
+                        else "HARDWARE_CONFIGURATION_INVALID"
+                    ),
+                    "route": "blocked" if hw_status == "blocked" else "revise_planner",
+                    "hardware_review_issues": hw_issues,
+                }
+                raise error
+            hw_advisories = hardware_review_advisories(artifact, index, environment)
         ports = None if args.receipt else FlowgraphReferenceValidator().resolve_ports(artifact, index)
         history_dir.mkdir(parents=True, exist_ok=True)
         if current_flowgraph is not None:
@@ -190,17 +218,14 @@ def _record(args: argparse.Namespace) -> int:
                 if old != versioned_output:
                     old.unlink()
         if args.receipt:
-            from gnu_radio_review.hardware import hardware_review_issues
-
             task_id = args.state_dir.name
-            hw_issues = hardware_review_issues(artifact, index, environment)
             print(json.dumps({
                 "artifact": {"ir_id": artifact["artifact"]["ir_id"]},
                 "active_ir": active,
                 "changed": changed,
                 "next_stage": {"stage": "original_review", "subagent_type": "dsp-reviewer"},
                 "read_with": {"task_id": task_id, "scope": "task"},
-                **({"hardware_review_issues": hw_issues} if hw_issues else {}),
+                **({"hardware_advisories": hw_advisories} if hw_advisories else {}),
             }, ensure_ascii=False))
             return 0
         json.dump(

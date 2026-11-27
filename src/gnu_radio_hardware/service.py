@@ -1,7 +1,5 @@
 """Deterministic hardware gates and single-use host execution until completion or operator stop."""
 
-from gnu_radio_artifacts.attempts import execution_exclusive
-
 import hashlib
 import json
 import os
@@ -11,26 +9,25 @@ import time
 import uuid
 from pathlib import Path
 
+from gnu_radio_artifacts import content_id as _id
 from gnu_radio_artifacts import read_object as _json
-from gnu_radio_validation import file_digest as _sha256
-from gnu_radio_artifacts import content_id as _id, utc_now as _now
+from gnu_radio_artifacts import utc_now as _now
+from gnu_radio_artifacts.attempts import execution_exclusive
 from gnu_radio_execution.executor import (
     FinalFlowgraphExecutor,
-    can_publish_outputs,
-    execution_outcome,
     host_process,
-    with_output_outcome,
 )
-from gnu_radio_execution.outputs import RunOutputs
 from gnu_radio_execution.lifecycle import completion_policy
+from gnu_radio_execution.outputs import output_contracts
+from gnu_radio_execution.records import RunRecord
 from gnu_radio_flowgraph_ir.current import (
     CURRENT_POINTERS,
     task_state_lock,
     write_pointer,
 )
-from gnu_radio_flowgraph_ir.paths import absolute_path, project_python
 from gnu_radio_flowgraph_ir.embedded import EPB_ID
-from gnu_radio_compile.bundle import module_path
+from gnu_radio_flowgraph_ir.paths import project_python
+from gnu_radio_validation import file_digest as _sha256
 from gnu_radio_validation import validated
 
 from .configuration import requests
@@ -59,6 +56,34 @@ def valid(report, prefix):
     ):
         raise ValueError(f"{prefix} evidence was modified")
     return report
+
+
+def _normalize_observation(item):
+    import copy
+
+    from .iio import invariant_rf_capabilities
+
+    normalized = copy.deepcopy(item)
+    checks = normalized.get("checks")
+    if not isinstance(checks, dict):
+        return normalized
+    accessible = checks.get("device_accessible")
+    if isinstance(accessible, dict) and isinstance(accessible.get("evidence"), dict):
+        ev = accessible["evidence"]
+        if ev.get("driver") == "iio" and "rf_capabilities" in ev:
+            ev["rf_capabilities"] = invariant_rf_capabilities(ev["rf_capabilities"])
+    rate_check = checks.get("sample_rate_supported")
+    if isinstance(rate_check, dict) and isinstance(rate_check.get("evidence"), dict):
+        ev = rate_check["evidence"]
+        if "effective_range" in ev:
+            ev.pop("advertised", None)
+    return normalized
+
+
+def _equivalent_observations(live, approved):
+    return [_normalize_observation(item) for item in live] == [
+        _normalize_observation(item) for item in approved
+    ]
 
 
 class HardwareExecution:
@@ -135,20 +160,26 @@ class HardwareExecution:
             },
             "configuration_errors": errors,
             "inputs": context["inputs"],
-            "outputs": context["outputs"],
+            "outputs": output_contracts(context),
             "dependencies": dependencies,
             "definitions": definitions,
             "block_index_sha256": _sha256(self.executor.workflow.block_index),
             "environment_sha256": hashlib.sha256(
-                json.dumps({k: v for k, v in environment.items() if k != "captured_at"},
-                           sort_keys=True, separators=(",", ":")).encode()
+                json.dumps(
+                    {k: v for k, v in environment.items() if k != "captured_at"},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
             ).hexdigest(),
             "implementation": implementation_id(),
             "python_executable": project_python(),
             "effective_uid": os.geteuid(),
-            "completion_policy": completion_policy(context, self.executor.completion_policy),
+            "completion_policy": completion_policy(
+                context, self.executor.completion_policy
+            ),
             "termination": (
-                "completion_or_user_stop" if self.executor.duration_seconds is None
+                "completion_or_user_stop"
+                if self.executor.duration_seconds is None
                 else "completion_user_stop_or_duration"
             ),
             "display": {
@@ -356,171 +387,72 @@ class HardwareExecution:
     @execution_exclusive
     def run(self, preflight_id, approval_id, *, run_id=None):
         run_id = run_id or self.RUN_ID_PREFIX + uuid.uuid4().hex[:16]
-        directory = self.state / "hardware-runs" / run_id
-        # Hold device locks throughout live recheck and execution. Task locks are
-        # short during the run so status/stop remain responsive.
         with task_state_lock(self.state):
             preflight, approval, context = self.check_approval(
                 preflight_id, approval_id
             )
-            directory.mkdir(parents=True)
-        outcome, error, runtime, lifecycle, observations = (
-            "blocked",
-            None,
-            None,
-            None,
-            [],
-        )
-        capture = None
-        try:
-            with self.device_locks(context["devices"]):
-                with task_state_lock(self.state):
-                    self.check_approval(preflight_id, approval_id)
-                    write_pointer(
-                        self.state
-                        / "hardware-approvals"
-                        / (approval_id + ".consumed.json"),
-                        {
-                            "approval_id": approval_id,
-                            "run_id": run_id,
-                            "consumed_at": _now(),
-                        },
-                    )
-                observations = self.probes(context, directory)
-                if observations != preflight["observations"]:
-                    raise ValueError(
-                        "hardware capabilities/access changed after approval; run a new preflight"
-                    )
-                if self.stop_event.is_set():
-                    raise ValueError("stopped before hardware launch")
-                with task_state_lock(self.state):
-                    if self.context()["binding"] != context["binding"]:
-                        raise ValueError(
-                            "approved evidence changed during live recheck"
-                        )
-                    if time.time() >= approval["expires_at"]:
-                        raise ValueError(
-                            "hardware approval expired during live recheck"
-                        )
-                    # Snapshot code bytes; worker executes these verified bytes.
-                    source = directory / "approved.py"
-                    compiled = context["compiled"]
-                    entry = absolute_path(compiled["python_path"])
-                    source.write_bytes(entry.read_bytes())
-                    if _sha256(source) != compiled["python_sha256"]:
-                        raise ValueError("approved Python changed")
-                    for name, digest in compiled.get("python_modules", {}).items():
-                        target = directory / name
-                        target.write_bytes(module_path(entry, name).read_bytes())
-                        if _sha256(target) != digest:
-                            raise ValueError(f"approved Python module changed: {name}")
-                capture = RunOutputs(directory, context)
+
+        def before_start():
+            self.check_approval(preflight_id, approval_id)
+
+        def before_launch(directory, report):
+            with task_state_lock(self.state):
+                self.check_approval(preflight_id, approval_id)
                 write_pointer(
-                    directory / "request.json",
+                    self.state
+                    / "hardware-approvals"
+                    / (approval_id + ".consumed.json"),
                     {
-                        "python_path": str(source),
-                        "python_sha256": context["compiled"]["python_sha256"],
-                        "python_modules": context["compiled"].get("python_modules", {}),
-                        "task_id": self.task_id,
-                        "output": str(directory),
-                        "gui": context["gui"],
-                        "devices": context["devices"],
-                        "inputs": context["inputs"],
-                        "duration_seconds": self.executor.duration_seconds,
-                        "completion_policy": completion_policy(context, self.executor.completion_policy),
-                        "parameters": capture.arguments,
+                        "approval_id": approval_id,
+                        "run_id": run_id,
+                        "consumed_at": _now(),
                     },
                 )
-                runtime = host_process(
-                    [
-                        context.get("python_executable") or project_python(),
-                        "-m",
-                        "gnu_radio_execution.worker",
-                        "--request",
-                        str(directory / "request.json"),
-                    ],
-                    directory,
-                    None,
-                    self.stop_event,
-                    self.callback,
-                    duration_seconds=self.executor.duration_seconds,
+            observations = self.probes(context, directory)
+            report["live_observations"] = observations
+            if not _equivalent_observations(observations, preflight["observations"]):
+                raise ValueError(
+                    "hardware capabilities/access changed after approval; run a new preflight"
                 )
-                lifecycle = (
-                    _json(directory / "lifecycle.json")
-                    if (directory / "lifecycle.json").is_file()
-                    else None
-                )
-                outcome = execution_outcome(runtime, lifecycle)
-        except (OSError, ValueError, RuntimeError) as exception:
-            error = str(exception)
-            if self.stop_event.is_set():
-                outcome = "stopped"
-        process_outcome = outcome
-        with task_state_lock(self.state):
-            try:
+            with task_state_lock(self.state):
                 if self.context()["binding"] != context["binding"]:
-                    outcome = "stale_evidence"
-            except (OSError, ValueError):
-                outcome = "stale_evidence"
-            evidence = capture.collect(publish=can_publish_outputs(outcome, runtime, lifecycle)) if capture else {
-                "outputs": [], "missing_outputs": [], "output_status": "not_run",
-            }
-            diagnostics = []
-            for name in ("stdout.log", "stderr.log"):
-                path = directory / name
-                if path.is_file():
-                    with path.open("rb") as stream:
-                        log = stream.read(1000000).decode("utf-8", errors="replace")
-                    diagnostics.extend(
-                        line
-                        for line in log.splitlines()
-                        if re.search(
-                            r"overflow|underflow|overrun|underrun|late command|out.of.sequence|disconnect",
-                            line,
-                            re.IGNORECASE,
-                        )
-                    )
-            files = {
-                str(p.relative_to(directory)): _sha256(p)
-                for p in directory.rglob("*")
-                if p.is_file() and p.resolve() == p
-            }
-            report = seal(
-                {
-                    "schema_version": "hardware-runtime/v1",
-                    "run_id": run_id,
-                    "task_id": self.task_id,
-                    "flowgraph_ir_id": context["binding"]["flowgraph_ir_id"],
+                    raise ValueError("approved evidence changed during live recheck")
+                if time.time() >= approval["expires_at"]:
+                    raise ValueError("hardware approval expired during live recheck")
+
+        def verify_after():
+            if self.context()["binding"] != context["binding"]:
+                raise ValueError("approved evidence changed during execution")
+
+        with self.device_locks(context["devices"]):
+            return self.executor._run_context(
+                context,
+                run_id=run_id,
+                mode="hardware",
+                before_start=before_start,
+                before_launch=before_launch,
+                verify_after=verify_after,
+                fields={
                     "preflight_id": preflight_id,
                     "approval_id": approval_id,
                     "binding": context["binding"],
-                    "duration_seconds": preflight.get("duration_seconds"),
-                    "live_observations": observations,
-                    "outcome": with_output_outcome(outcome, evidence),
-                    "process_outcome": process_outcome,
-                    "error": error,
-                    "runtime": runtime,
-                    "lifecycle": lifecycle,
-                    **evidence,
-                    "driver_diagnostics": diagnostics[:100],
-                    "files": files,
-                    "recorded_at": _now(),
+                    "live_observations": [],
                 },
-                "hardware-runtime",
+                stop_event=self.stop_event,
+                callback=self.callback,
             )
-            write_pointer(directory / "report.json", report)
-            write_pointer(self.state / "hardware-runtime.json", report)
-        return report
 
     @staticmethod
     def read(state, kind, run_id=None):
         state = Path(state).resolve()
+        if kind == "runtime":
+            report = RunRecord(state).read(run_id)
+            if report["mode"] != "hardware":
+                raise FileNotFoundError("The latest Runner record is a software run")
+            return report
         if run_id is not None:
-            if kind != "runtime" or not re.fullmatch(r"hardware-run-[0-9a-f]{16}", run_id):
-                raise ValueError("invalid hardware run ID")
-            path = state / "hardware-runs" / run_id / "report.json"
-        else:
-            path = state / f"hardware-{kind}.json"
+            raise ValueError("Only runtime accepts a run ID")
+        path = state / f"hardware-{kind}.json"
         report = valid(_json(path), f"hardware-{kind}")
         if report.get("task_id") != state.name:
             raise ValueError("hardware report task identity differs")
@@ -530,23 +462,13 @@ class HardwareExecution:
                 raise ValueError("invalid approval ID")
             history = state / "hardware-approvals" / (identity + ".json")
         else:
-            identity = (
-                report["preflight_id"] if kind == "preflight" else report["run_id"]
-            )
-            pattern = (
-                r"preflight-[0-9a-f]{16}"
-                if kind == "preflight"
-                else r"hardware-run-[0-9a-f]{16}"
-            )
+            identity = report["preflight_id"]
+            pattern = r"preflight-[0-9a-f]{16}"
             if not re.fullmatch(pattern, identity):
                 raise ValueError("invalid hardware evidence ID")
-            directory = (
-                state
-                / ("hardware-preflights" if kind == "preflight" else "hardware-runs")
-                / identity
-            )
+            directory = state / "hardware-preflights" / identity
             history = directory / "report.json"
-            if kind in ("preflight", "runtime"):
+            if kind == "preflight":
                 for name, digest in report["files"].items():
                     path = directory / name
                     if (

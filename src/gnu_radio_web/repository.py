@@ -158,7 +158,12 @@ class Repository:
 
     def owns_session(self, session_id):
         with self.connect() as db:
-            return db.execute("SELECT 1 FROM projects WHERE session_id=? LIMIT 1", (session_id,)).fetchone() is not None
+            return (
+                db.execute(
+                    "SELECT 1 FROM projects WHERE session_id=? LIMIT 1", (session_id,)
+                ).fetchone()
+                is not None
+            )
 
     def list(self):
         with self.connect() as db:
@@ -316,6 +321,21 @@ class Repository:
 
     def run(self, task_id, action, status, detail):
         with self.connect() as db:
+            if action in {"execute_final", "hardware_execute"}:
+                db.execute(
+                    "DELETE FROM run_history WHERE task_id=? AND action IN ('execute_final', 'hardware_execute')",
+                    (task_id,),
+                )
+                # Runner owns one current report. The activity index stores only
+                # its identity, never another full or historical report.
+                detail = {
+                    key: detail[key]
+                    for key in ("run_id", "report_id", "mode")
+                    if key in detail
+                }
+                detail["report_path"] = (
+                    "runner/report.json" if detail.get("report_id") else None
+                )
             timestamp = now()
             cursor = db.execute(
                 "INSERT INTO run_history(task_id,action,status,detail,created_at) VALUES(?,?,?,?,?)",

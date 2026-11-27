@@ -36,8 +36,8 @@ def overview():
             "iio": {
                 "blocks": list(IIO_BLOCKS),
                 "requires": "Scanned explicit IIO URI; AD9361/AD9363 PHY and matching IQ stream channels; hardware serial checked when reported",
-                "discovery": "USB/network scan, or environment_scan iio_uris for explicit ip:host/usb:device/local: connections; scan also records read-only rf_capabilities (frequency_available, sampling_frequency_available, and current FIR enable/ratio/taps/group-delay status)",
-                "sample_rate": "Read-only advertised current driver/FIR capabilities checked during original review and preflight; unverified filter-dependent rates block review clearance and preflight",
+                "discovery": "USB/network scan, or environment_scan iio_uris for explicit ip:host/usb:device/local: connections; scan records read-only rf_capabilities including hardware-invariant sample_rate_ranges for Off/Auto/Design and current FIR status",
+                "sample_rate": "Mode-aware invariant capability envelopes (Off native >=2.084 MSPS, Auto 2x/4x FIR >=520.833 kSPS up to the board interface ceiling, plus libad9361 clock-chain checks for Design); prefer >=2.084 MSPS with filter_source='Off' when resampling freely to avoid 128-tap hardware FIR group delay",
             },
         },
         "checks": [

@@ -12,6 +12,26 @@ HARDWARE_PREFIXES = {
     "audio_": ("audio", None),
 }
 
+# Codes indicating missing or unverified host hardware availability (external blocker),
+# as opposed to Planner-revisable node parameter or binding mismatches ("invalid").
+BLOCKING_HARDWARE_CODES = frozenset(
+    {
+        "HARDWARE_UNBOUND",
+        "DEVICE_NOT_IN_LATEST_SCAN",
+        "NO_MATCHING_SCANNED_DEVICE_FOR_BLOCK",
+        "DEVICE_STREAM_DIRECTION_UNVERIFIED",
+        "HARDWARE_BLOCK_UNCLASSIFIED",
+    }
+)
+
+
+def classify_hardware_issues(issues: list[dict[str, str]]) -> str:
+    if not issues:
+        return "passed"
+    if any(item.get("code") in BLOCKING_HARDWARE_CODES for item in issues):
+        return "blocked"
+    return "invalid"
+
 
 def hardware_review_issues(
     flowgraph_ir: dict[str, Any],
@@ -139,6 +159,44 @@ def hardware_review_issues(
     return issues
 
 
+def hardware_review_advisories(
+    flowgraph_ir: dict[str, Any],
+    block_index: dict[str, Any],
+    environment: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Return non-blocking hardware advisories (e.g. Auto FIR group delay) for valid IRs."""
+    if not flowgraph_ir.get("hardware_binding", {}).get("required"):
+        return []
+    if hardware_review_issues(flowgraph_ir, block_index, environment):
+        return []
+    from gnu_radio_hardware.configuration import requests
+    from gnu_radio_hardware.iio import describe_capability_advisories
+
+    devices = {
+        item["device_id"]: item
+        for item in environment.get("devices", [])
+        if isinstance(item.get("device_id"), str)
+    }
+    device_requests, errors = requests(
+        flowgraph_ir, block_index, environment, for_review=True
+    )
+    if errors:
+        return []
+    advisories: list[dict[str, Any]] = []
+    for req in device_requests:
+        if req["backend"] == "iio":
+            device = devices.get(req["device_id"])
+            if device is not None:
+                advisories.extend(describe_capability_advisories(device, req))
+    return advisories
+
+
+def _iio_invariant_caps(caps):
+    from gnu_radio_hardware.iio import invariant_rf_capabilities
+
+    return invariant_rf_capabilities(caps)
+
+
 def _device_selector(device):
     driver = device.get("driver")
     if driver == "alsa":
@@ -199,7 +257,8 @@ def _compare_bindings(bindings, frozen, observed):
             elif (
                 discovery == "iio"
                 and "rf_capabilities" in original
-                and original.get("rf_capabilities") != matches[0].get("rf_capabilities")
+                and _iio_invariant_caps(original.get("rf_capabilities"))
+                != _iio_invariant_caps(matches[0].get("rf_capabilities"))
             ):
                 status, reason = "changed", "rf_capabilities_changed"
             else:

@@ -341,8 +341,22 @@ class IioTests(unittest.TestCase):
         )
 
         # Even though current FIR advertises down to 520833 Hz, filter_source='Off'
-        # disables the 4x FIR so 1 MSPS is rejected upfront against the ~2.083 MSPS floor.
+        # disables the 4x FIR so 1 MSPS is rejected upfront against the ~2.084 MSPS floor.
         from gnu_radio_hardware.iio import check_advertised_capabilities
+
+        self.assertEqual(
+            {
+                "off_driver": "[2083333 1 30720000]",
+                "off_grc": "[2084000 1 30720000]",
+                "auto": "[520833 1 30720000]",
+                "design": "[520834 1 30720000]",
+            },
+            device["rf_capabilities"]["rx"]["sample_rate_ranges"],
+        )
+        self.assertEqual(
+            device["rf_capabilities"]["rx"]["sample_rate_ranges"],
+            device["rf_capabilities"]["tx"]["sample_rate_ranges"],
+        )
 
         off_issues = check_advertised_capabilities(
             device,
@@ -404,14 +418,75 @@ class IioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "serial differs"):
             self.checks()
 
-    def test_unknown_fir_ranges_do_not_pass_or_write_configuration(self):
+    def test_mode_aware_fir_envelopes_validate_auto_off_design_and_file_without_writes(
+        self,
+    ):
+        # Default Auto mode deterministically supports 1 MSPS via 4x built-in FIR even when
+        # current hardware FIR is disabled ([2083333 1 61440000]), without writing registers.
         request = {**radio_request(), "sample_rate_hz": 1_000_000}
-        self.assertIsNone(self.checks(request)["sample_rate_supported"]["ok"])
+        auto_check = self.checks(request)["sample_rate_supported"]
+        self.assertTrue(auto_check["ok"])
+        self.assertEqual(4, auto_check["evidence"]["expected_fir"]["decimation"])
+        self.assertEqual(128, auto_check["evidence"]["expected_fir"]["taps"])
+
+        # Auto rejects rates below the 4x FIR floor or above the board's interface ceiling (e.g. E316 30.72 MSPS).
+        self.assertFalse(
+            self.checks({**request, "sample_rate_hz": 400_000})["sample_rate_supported"]["ok"]
+        )
+        self.context.find_device("ad9361-phy").find_channel("voltage0").attrs[
+            "sampling_frequency_available"
+        ] = ReadOnlyAttribute("[2083333 1 30720000]")
+        self.assertTrue(
+            self.checks({**request, "sample_rate_hz": 30_720_000})["sample_rate_supported"]["ok"]
+        )
+        self.assertFalse(
+            self.checks({**request, "sample_rate_hz": 40_000_000})["sample_rate_supported"]["ok"]
+        )
+
+        # Off mode rejects 1 MSPS against the no-FIR floor.
         self.assertFalse(
             self.checks({**request, "filter_source": "Off"})["sample_rate_supported"][
                 "ok"
             ]
         )
+
+        # Design mode enforces 0 < fpass < fstop < samplerate / 2 and clock-chain feasibility.
+        self.assertTrue(
+            self.checks(
+                {
+                    **request,
+                    "filter_source": "Design",
+                    "fpass_hz": 300_000,
+                    "fstop_hz": 400_000,
+                }
+            )["sample_rate_supported"]["ok"]
+        )
+        self.assertFalse(
+            self.checks(
+                {
+                    **request,
+                    "filter_source": "Design",
+                    "fpass_hz": 300_000,
+                    "fstop_hz": 600_000,
+                }
+            )["sample_rate_supported"]["ok"]
+        )
+
+        # Unverified external filter file marks preflight unknown; readable .ftr ratio is checked.
+        self.assertIsNone(
+            self.checks(
+                {**request, "filter_source": "File", "filter_path": "missing.ftr"}
+            )["sample_rate_supported"]["ok"]
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            ftr = Path(directory) / "rx4x.ftr"
+            ftr.write_text("RX 3 GAIN -6 DEC 4\nTX 3 GAIN 0 INT 4\n0,0\n")
+            self.assertTrue(
+                self.checks(
+                    {**request, "filter_source": "File", "filter_path": str(ftr)}
+                )["sample_rate_supported"]["ok"]
+            )
+
         self.context.find_device("ad9361-phy").find_channel("voltage0").attrs.pop(
             "sampling_frequency_available"
         )
@@ -617,24 +692,36 @@ class IioConfigurationTests(unittest.TestCase):
         self.assertEqual("unverified", comparison["status"])
         self.assertEqual("device_busy", comparison["reason"])
 
-    def test_upfront_iio_capability_check_blocks_review_before_experiment(self):
+    def test_upfront_iio_capability_check_allows_auto_fir_and_blocks_hard_violations(self):
+        from gnu_radio_review.hardware import hardware_review_advisories
+
         ir, index, environment = configuration()
         # Supported rate and frequency pass upfront review checks.
         self.assertEqual([], hardware_review_issues(ir, index, environment))
 
-        # 1 MSPS with default Auto FIR is outside [2083333 1 61440000] and is caught upfront.
+        # 1 MSPS with default Auto FIR is within derived Auto range [520833 1 61440000]
+        # and passes upfront with an explicit 4x 128-tap FIR advisory.
         ir["nodes"][0]["parameters"]["samplerate"] = {
             "kind": "literal",
             "value": 1_000_000,
         }
+        self.assertEqual([], hardware_review_issues(ir, index, environment))
+        advisories = hardware_review_advisories(ir, index, environment)
+        self.assertEqual(["IIO_AUTO_FIR_PROFILE"], [item["code"] for item in advisories])
+        self.assertEqual(15.875, advisories[0]["expected_fir"]["group_delay_baseband_samples"])
+
+        # Below the 4x FIR floor (e.g. 400 kSPS) is rejected even in Auto mode.
+        ir["nodes"][0]["parameters"]["samplerate"] = {
+            "kind": "literal",
+            "value": 400_000,
+        }
         issues = hardware_review_issues(ir, index, environment)
         self.assertEqual(
-            ["IIO_SAMPLE_RATE_UNVERIFIED_FOR_CURRENT_FIR"],
+            ["IIO_SAMPLE_RATE_UNSUPPORTED"],
             [item["code"] for item in issues],
         )
-        self.assertIn("[2083333 1 61440000]", issues[0]["evidence"])
 
-        # Explicit filter_source='Off' reports hard unsupported rate.
+        # Explicit filter_source='Off' rejects 1 MSPS and 2.0835 MSPS (< GRC 2.084 MSPS assert).
         index["blocks"][0]["parameters"].append(
             {
                 "id": "filter_source",
@@ -648,10 +735,15 @@ class IioConfigurationTests(unittest.TestCase):
             "kind": "catalog_symbol",
             "value": "'Off'",
         }
-        issues = hardware_review_issues(ir, index, environment)
-        self.assertEqual(
-            ["IIO_SAMPLE_RATE_UNSUPPORTED"], [item["code"] for item in issues]
-        )
+        for bad_off_rate in (1_000_000, 2_083_500):
+            ir["nodes"][0]["parameters"]["samplerate"] = {
+                "kind": "literal",
+                "value": bad_off_rate,
+            }
+            issues = hardware_review_issues(ir, index, environment)
+            self.assertEqual(
+                ["IIO_SAMPLE_RATE_UNSUPPORTED"], [item["code"] for item in issues]
+            )
 
         # Out-of-range frequency is also caught upfront.
         ir["nodes"][0]["parameters"]["samplerate"] = {
@@ -672,7 +764,7 @@ class IioConfigurationTests(unittest.TestCase):
         legacy_env["devices"][0].pop("rf_capabilities", None)
         self.assertEqual([], hardware_review_issues(ir, index, legacy_env))
 
-    def test_emit_receipt_surfaces_iio_capability_issues_before_review(self):
+    def test_emit_receipt_accepts_auto_fir_and_rejects_invalid_rates_without_recording(self):
         from gnu_radio_flowgraph_ir.cli import main as emit_main
 
         from .test_flowgraph_ir import flowgraph_document
@@ -683,6 +775,14 @@ class IioConfigurationTests(unittest.TestCase):
             self.skipTest("installed GNU Radio catalog required")
         index = json.loads(catalog.read_text())
         _, _, environment = configuration()
+        # Emulate E316 2R2T CMOS ceiling [2083333 1 30720000] with FIR currently disabled.
+        for direction in ("rx", "tx"):
+            environment["devices"][0]["rf_capabilities"][direction][
+                "sampling_frequency_available"
+            ] = "[2083333 1 30720000]"
+            environment["devices"][0]["rf_capabilities"][direction].pop(
+                "sample_rate_ranges", None
+            )
         environment.update(
             schema_version="gnu-radio-environment/v1",
             snapshot_id="iio-test",
@@ -704,7 +804,7 @@ class IioConfigurationTests(unittest.TestCase):
                 {
                     "id": "radio",
                     "block_id": "iio_fmcomms2_source",
-                    "description": "Unsupported 1 MSPS IIO source",
+                    "description": "E316 IIO source",
                     "parameters": {
                         "type": {"kind": "catalog_symbol", "value": "fc32"},
                         "uri": {
@@ -715,7 +815,7 @@ class IioConfigurationTests(unittest.TestCase):
                         "samplerate": {
                             "kind": "literal",
                             "value_type": "integer",
-                            "value": 1_000_000,
+                            "value": 40_000_000,
                         },
                         "frequency": {
                             "kind": "literal",
@@ -746,6 +846,37 @@ class IioConfigurationTests(unittest.TestCase):
             state = tmp / "task-1234567890abcdef"
             env_path = tmp / "snapshot.json"
             env_path.write_text(json.dumps(environment))
+
+            # 1) 40 MSPS (> E316 30.72 MSPS ceiling) is rejected before writing flowgraph-ir.json
+            #    and routes to revise_planner (not blocked).
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with redirect_stdout(stdout), patch("sys.stderr", stderr):
+                code = emit_main(
+                    [
+                        "--document",
+                        json.dumps(document),
+                        "--state-dir",
+                        str(state),
+                        "--index",
+                        str(catalog),
+                        "--environment",
+                        str(env_path),
+                        "--receipt",
+                    ]
+                )
+            self.assertEqual(2, code)
+            self.assertFalse((state / "flowgraph-ir.json").exists())
+            self.assertFalse((state / "active-ir.json").exists())
+            err_payload = json.loads(stderr.getvalue())
+            self.assertEqual("HARDWARE_CONFIGURATION_INVALID", err_payload["code"])
+            self.assertEqual("revise_planner", err_payload["route"])
+            self.assertEqual(
+                ["IIO_SAMPLE_RATE_UNSUPPORTED"],
+                [item["code"] for item in err_payload["hardware_review_issues"]],
+            )
+
+            # 2) 1 MSPS with default Auto FIR succeeds on E316 and attaches FIR advisory.
+            document["nodes"][0]["parameters"]["samplerate"]["value"] = 1_000_000
             stdout, stderr = io.StringIO(), io.StringIO()
             with redirect_stdout(stdout), patch("sys.stderr", stderr):
                 code = emit_main(
@@ -762,13 +893,15 @@ class IioConfigurationTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(0, code, stderr.getvalue())
+            self.assertTrue((state / "flowgraph-ir.json").exists())
             receipt = json.loads(stdout.getvalue())
+            self.assertNotIn("hardware_review_issues", receipt)
             self.assertEqual(
-                ["IIO_SAMPLE_RATE_UNVERIFIED_FOR_CURRENT_FIR"],
-                [item["code"] for item in receipt["hardware_review_issues"]],
+                ["IIO_AUTO_FIR_PROFILE"],
+                [item["code"] for item in receipt["hardware_advisories"]],
             )
 
-    def test_compare_bindings_detects_rf_capabilities_drift_and_keeps_legacy_unchanged(
+    def test_compare_bindings_ignores_transient_fir_toggle_but_detects_invariant_drift(
         self,
     ):
         _, _, frozen = configuration()
@@ -781,15 +914,27 @@ class IioConfigurationTests(unittest.TestCase):
         self.assertEqual("unchanged", matched["status"])
         self.assertIn("rf_capabilities", matched)
 
-        # Changing live advertised rate range reports rf_capabilities_changed.
+        # Toggling 4x FIR on the same hardware shifts raw sampling_frequency_available
+        # down to 520833 Hz, but invariant sample_rate_ranges stay identical -> unchanged.
+        toggled = copy.deepcopy(observed)
+        toggled_rx = toggled["devices"][0]["rf_capabilities"]["rx"]
+        toggled_rx["sampling_frequency_available"] = "[520833 1 61440000]"
+        toggled_rx["fir"].update(enabled=True, decimation=4, taps=128)
+        toggled_rx.pop("sample_rate_ranges", None)
+        self.assertEqual(
+            "unchanged", _compare_bindings(bindings, frozen, toggled)[0]["status"]
+        )
+
+        # Changing the actual hardware ceiling (e.g. 61.44 MSPS -> 30.72 MSPS) reports rf_capabilities_changed.
         observed["devices"][0]["rf_capabilities"]["rx"][
             "sampling_frequency_available"
-        ] = "[520833 1 61440000]"
+        ] = "[2083333 1 30720000]"
+        observed["devices"][0]["rf_capabilities"]["rx"].pop("sample_rate_ranges", None)
         drifted = _compare_bindings(bindings, frozen, observed)[0]
         self.assertEqual("changed", drifted["status"])
         self.assertEqual("rf_capabilities_changed", drifted["reason"])
         self.assertEqual(
-            "[520833 1 61440000]",
+            "[2083333 1 30720000]",
             drifted["rf_capabilities"]["rx"]["sampling_frequency_available"],
         )
 

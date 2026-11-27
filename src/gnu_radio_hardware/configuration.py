@@ -192,8 +192,26 @@ def requests(ir, index, environment, *, for_review=False):
                 filter_source = value("filter_source", "'Auto'")
                 if isinstance(filter_source, str) and filter_source.startswith(("'", '"')):
                     filter_source = ast.literal_eval(filter_source)
+                if filter_source not in {"Off", "Auto", "File", "Design"}:
+                    raise ValueError(f"unsupported IIO filter_source: {filter_source!r}")
                 if rate <= 0 or frequency < 0:
                     raise ValueError("IIO sample rate must be positive and frequency nonnegative")
+                extra = {}
+                if filter_source == "Design":
+                    extra["fpass_hz"] = number(value("fpass", 0), "IIO filter fpass")
+                    extra["fstop_hz"] = number(value("fstop", 0), "IIO filter fstop")
+                elif filter_source == "File":
+                    filter_binding = node["parameters"].get("filter")
+                    assets_by_id = {a["id"]: a for a in ir.get("assets", [])}
+                    if filter_binding and filter_binding.get("kind") == "asset_ref":
+                        asset = assets_by_id.get(filter_binding.get("asset_id"))
+                        filter_path = asset.get("path", "") if isinstance(asset, dict) else ""
+                    else:
+                        raw_filter = value("filter", "")
+                        filter_path = raw_filter if isinstance(raw_filter, str) else ""
+                    if not filter_path.strip():
+                        raise ValueError("IIO filter_source='File' requires a non-empty filter file")
+                    extra["filter_path"] = filter_path.strip()
                 result.append({
                     "node_id": node["id"], "block_id": name, "backend": "iio", "driver": "iio",
                     "device_id": candidate["device_id"], "uri": uri,
@@ -202,6 +220,7 @@ def requests(ir, index, environment, *, for_review=False):
                     "sample_rate_hz": rate, "frequencies_hz": [frequency] * len(channels),
                     "cpu_format": value("type"),
                     "filter_source": filter_source,
+                    **extra,
                 })
                 continue
             if backend == "uhd":
@@ -355,6 +374,12 @@ def requests(ir, index, environment, *, for_review=False):
                 or device["sample_rate_hz"] != previous["sample_rate_hz"]
             ):
                 errors.append({"node_id": device["node_id"], "message": "One AD936x context requires one block per direction and a shared RX/TX sample rate"})
+            elif (
+                device["uri"] == previous["uri"]
+                and (device.get("filter_source", "Auto") == "Off")
+                != (previous.get("filter_source", "Auto") == "Off")
+            ):
+                errors.append({"node_id": device["node_id"], "message": "One AD936x context shares TRX FIR enable state; RX and TX blocks cannot mix filter_source='Off' with active FIR modes"})
     if not for_review and not result and not errors:
         errors.append(
             {"node_id": None, "message": "IR has no supported hardware source/sink"}

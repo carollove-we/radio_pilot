@@ -116,6 +116,28 @@ describe("trust status presentation", () => {
     );
     expect(screen.getByText(/Previous review is stale/)).toBeTruthy();
   });
+  it("renders revisable hardware configuration issues as a warning without claiming BLOCKED", () => {
+    render(
+      <GateNotice
+        state={{
+          ...state,
+          hardware: {
+            status: "invalid",
+            issues: [{ code: "IIO_SAMPLE_RATE_UNSUPPORTED" }],
+          },
+          stages: {
+            original_ir: { status: "rejected", artifact_id: "ir" },
+            simulation: { status: "pending", artifact_id: null },
+          },
+        }}
+      />,
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(
+      "Design hardware configuration requires revision.",
+    );
+    expect(alert.textContent).not.toContain("BLOCKED");
+  });
   it("dismisses a design notice until the design epoch changes", () => {
     const workspace = (epoch: number) => {
       const current = {

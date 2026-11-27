@@ -132,7 +132,12 @@ def create_app(settings=None, bridge_factory=OpenCode):
     @app.exception_handler(ValueError)
     async def gate_error(request, error):
         return JSONResponse(
-            WebError("GATE_REJECTED", str(error), 409).payload(), status_code=409
+            WebError(
+                getattr(error, "code", "GATE_REJECTED"),
+                str(error),
+                410 if getattr(error, "code", None) == "RUN_EXPIRED" else 409,
+            ).payload(),
+            status_code=410 if getattr(error, "code", None) == "RUN_EXPIRED" else 409,
         )
 
     @app.exception_handler(OSError)

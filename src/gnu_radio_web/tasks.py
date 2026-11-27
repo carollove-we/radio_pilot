@@ -9,7 +9,7 @@ from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
 from gnu_radio_flowgraph_ir.embedded import EPB_ID
 from gnu_radio_review.context import ReviewContextBuilder
 from gnu_radio_review.designs import DesignStore, conversation_state
-from gnu_radio_review.hardware import hardware_review_issues
+from gnu_radio_review.hardware import classify_hardware_issues, hardware_review_issues
 from gnu_radio_review.stages import release_ready
 from gnu_radio_review.store import ReviewArtifactStore
 from gnu_radio_review.task_spec import TaskSpecStore
@@ -55,6 +55,18 @@ STAGES = [
     "simulation",
     "delivery",
 ]
+# Evidence left behind when current pointers are invalidated. Empty fixture or
+# attempt directories do not establish that a stage ever produced a result.
+STAGE_EVIDENCE = {
+    "original_review": ("reviews/dsp-review-*.json",),
+    "experiment": ("experiment-epoch.json",),
+    "experiment_review": ("dsp-experiments/*/reviews/dsp-experiment-review-*.json",),
+    "simulation": (
+        "dsp-experiments/*/simulation/report.json",
+        "dsp-experiments/*/simulation/attempts/*/report.json",
+    ),
+    "delivery": ("dsp-experiments/*/delivery.json",),
+}
 
 
 class Tasks:
@@ -380,14 +392,15 @@ class Tasks:
             known = {b["id"] for b in index["blocks"]} | {EPB_ID}
             if environment and all(n["block_id"] in known for n in ir["nodes"]):
                 issues = hardware_review_issues(ir, index, environment)
-            first_ir_epoch = spec.get("requirements_epoch", 0) + 1 if spec else 1
-            changed = bool(active and active["epoch"] > first_ir_epoch) or (
-                not (state / "dsp-review.json").exists()
-                and any((state / "reviews").glob("*.json"))
-            )
-            for s in STAGES[2:]:
-                if changed:
-                    stages[s]["status"] = "invalidated"
+            # Current evidence below overrides this fallback. An IR edit alone
+            # cannot invalidate a stage that has never produced any evidence.
+            for stage, patterns in STAGE_EVIDENCE.items():
+                if any(
+                    path.is_file()
+                    for pattern in patterns
+                    for path in state.glob(pattern)
+                ):
+                    stages[stage]["status"] = "invalidated"
             pointers = [
                 ("original_review", "dsp-review.json", "artifact", "review_id"),
                 ("experiment", "dsp-experiment.json", "artifact", "experiment_id"),
@@ -483,7 +496,11 @@ class Tasks:
                 except (ValueError, OSError, KeyError) as error:
                     integrity = str(error)
             if issues:
-                stages["simulation"]["status"] = "blocked"
+                stages["original_ir"]["status"] = (
+                    "blocked"
+                    if classify_hardware_issues(issues) == "blocked"
+                    else "rejected"
+                )
         if task_id in self.runtime_running and task_id not in self.final_running:
             stages["simulation"]["status"] = "running"
         for tool in getattr(self.bridge, "active_tools", {}).get(task_id, {}).values():
@@ -498,20 +515,24 @@ class Tasks:
                 key = {"experiment_design": "experiment"}.get(stage, stage)
                 if key in stages:
                     stages[key]["status"] = "running"
+        hardware_status = classify_hardware_issues(issues) if ir else "pending"
         statuses = {stage["status"] for stage in stages.values()}
         agent_status = self.bridge.statuses.get(
             project.get("conversation_id", task_id),
             self.bridge.statuses.get(task_id, "idle"),
         )
-        status = (
-            "completed"
-            if release_ready(delivery, analysis) and not integrity
-            else "blocked"
-            if issues
+        hard_blocked = (
+            hardware_status == "blocked"
             or integrity
             or "blocked" in statuses
             or self.bridge.errors.get(task_id)
             or (analysis and analysis["document"]["route"] == "blocked")
+        )
+        status = (
+            "completed"
+            if release_ready(delivery, analysis) and not integrity and not issues
+            else "blocked"
+            if hard_blocked
             else "running"
             if agent_status in {"running", "stopping"}
             or task_id in self.runtime_running
@@ -537,7 +558,7 @@ class Tasks:
             "stages": stages,
             "validation": validation,
             "hardware": {
-                "status": "blocked" if issues else "passed" if ir else "pending",
+                "status": hardware_status,
                 "issues": issues,
             },
             "integrity_error": integrity,

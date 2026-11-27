@@ -87,6 +87,36 @@ it("does not display or request screenshots from historical reports", async () =
   expect(screen.queryByRole("img")).toBeNull();
   expect(api).toHaveBeenCalledTimes(1);
 });
+it("renders a starting record before a process result exists", async () => {
+  vi.mocked(api).mockResolvedValue({
+    running: true,
+    active_run_id: "execution-current",
+    active_run: { status: "starting" },
+    report: {
+      run_id: "execution-current", flowgraph_ir_id: "ir-current",
+      outcome: "starting", process_outcome: "not_started", output_status: "not_run",
+      runtime: null, outputs: [],
+    },
+  });
+  show(state);
+  await screen.findByText(/Process: not_started/);
+  expect(screen.getByText(/Outputs: not_run/)).toBeTruthy();
+  expect(screen.queryByText(/Exit /)).toBeNull();
+});
+it("shows the direct destination and append mode before starting", async () => {
+  vi.mocked(api).mockResolvedValue({ running: false, report: null });
+  show({ ...state, ir: {
+    assets: [{ id: "output", direction: "output", path: "tasks/result.cf32" }],
+    variables: [{ id: "append_mode", value: true }],
+    nodes: [{ id: "sink", block_id: "blocks_file_sink", parameters: {
+      file: { kind: "asset_ref", asset_id: "output" },
+      append: { kind: "variable_ref", variable_id: "append_mode" },
+    } }],
+  } } as unknown as State);
+  expect(screen.getByText("tasks/result.cf32")).toBeTruthy();
+  expect(screen.getByText(/· append/)).toBeTruthy();
+  expect(screen.getByText(/previous run logs and report/)).toBeTruthy();
+});
 it("does not offer final Stop while only a DSP simulation is running", async () => {
   vi.mocked(api).mockResolvedValue({ running: false, report: null });
   show({ ...state, runtime_running: true });

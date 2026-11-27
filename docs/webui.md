@@ -301,12 +301,12 @@ GRC / Python 和所有 trust-critical JSON 默认只读。
 `Execution` 执行最终交付的原流图，和 DSP 核心仿真分别记录。运行前要求当前
 独立审批、冻结预测全部通过、Analyst `release`、delivery 与编译哈希相符；旧 ID
 或输入缺失会拒绝。当前执行器支持本机离线文件和 QtGUI 场景，拒绝硬件流图。
-Execute 不接受执行时长／超时覆盖；离线与硬件执行共用 worker，GUI 只增加 Qt 事件循环。
+Execute 可设置运行时长；离线与硬件执行共用 Runner 与 worker，GUI 只增加 Qt 事件循环。
 文件流图自然运行到 EOF；连续流运行到用户点击 Stop。Completion 的 Auto 对有限图在 EOF 后关闭 Qt 窗口，亦可选择保留窗口到用户关闭或 Stop。
 不设置默认执行期限，不自动截图。硬件仍要求预检和一次性显式批准，审批仅限定启动有效期，
 不限定已经启动后的运行时间。预检探针、编译和可重复的 DSP 验证测试仍有超时。
 使用 uv 的 Python 直接在主机运行；Stop 先发 SIGTERM 等待清理，3 秒后仍未退出才强制终止。
-运行日志在 `executions/<run-id>/`，最近报告为 `execution.json`；已通过的
+运行记录固定为 `runs/<task_hash>/{stdout.log,stderr.log,report.json}`，Web Artifacts 的 `runner/` 指向该任务当前记录。每次通过门禁与批准的新运行覆盖旧记录，旧运行 ID 返回 `RUN_EXPIRED`。文件直接写入 IR 目标路径，收尾只核验；详见 [Runner](runner.md)。已通过的
 DSP Simulation 状态不会因为完整流图运行而改成 running。
 
 CLI 同样走上述门禁：`uv run --locked gra-execute --help`，必填当前
