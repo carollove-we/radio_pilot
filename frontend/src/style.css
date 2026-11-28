@@ -169,6 +169,7 @@ td small {
   font-weight: 500;
   white-space: nowrap;
 }
+.badge.reused,
 .badge.approved,
 .badge.passed,
 .badge.executed,
@@ -191,6 +192,7 @@ td small {
   background: #e5effb;
   color: #487eb4;
 }
+.badge.retained,
 .badge.invalidated {
   background: #faf0dc;
   color: #a67b29;

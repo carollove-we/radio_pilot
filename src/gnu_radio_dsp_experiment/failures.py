@@ -1,12 +1,12 @@
 """Persist execution faults and require attribution before further mutations."""
 
+import traceback
 from functools import wraps
 from pathlib import Path
-import traceback
 
 from gnu_radio_artifacts import content_id, read_object, utc_now
-from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_artifacts.attempts import attempt_directory
+from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_flowgraph_ir.current import read_active_ir, task_binding
 from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_review.reads import load_item, save_item
@@ -97,7 +97,7 @@ def execution_step(operation, stage):
             workflow.approved(for_execution=True)
             binding = execution_binding(workflow.state_dir)
             base = workflow.state_dir / "dsp-experiments" / binding["experiment_id"]
-            if operation == "compile" and not (base / "generated" / f"{workflow.task_id}.grc").is_file():
+            if operation == "compile" and not workflow.experiment()["artifact"].get("execution_source") and not (base / "generated" / f"{workflow.task_id}.grc").is_file():
                 raise ValueError("approved DSP simulation GRC has not been generated")
             if operation == "run":
                 workflow.compile_get()

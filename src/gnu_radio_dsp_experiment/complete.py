@@ -7,19 +7,20 @@ from gnu_radio_artifact_schema import validate_dsp_experiment
 from gnu_radio_artifacts import content_id, read_object, utc_now
 from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_flowgraph_ir.assets import bound_asset_ids
-from gnu_radio_flowgraph_ir.file_formats import encodings, timing
-from .fixtures import contracts, validate as validate_fixtures
 from gnu_radio_flowgraph_ir.current import (
     invalidate_after,
     require_task_epoch,
     task_binding,
 )
-from gnu_radio_flowgraph_ir.paths import relative_path
 from gnu_radio_flowgraph_ir.embedded import EPB_ID, resolve_embedded_parameters
+from gnu_radio_flowgraph_ir.file_formats import encodings, timing
+from gnu_radio_flowgraph_ir.paths import relative_path
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_review.task_spec import TaskSpecStore
 
 from .design import _external_device_or_network, check_input_basis, validate_predictions
+from .fixtures import contracts
+from .fixtures import validate as validate_fixtures
 
 
 def assets(document):
@@ -42,13 +43,14 @@ def _normalize_simulation_graph(document):
     return document
 
 
-def validate(workflow, document, *, check_writers=False):
+def validate(workflow, document, *, check_writers=False, reused=False):
     _normalize_simulation_graph(document)
     validate_dsp_experiment(document)
     original, clearance, index, environment = workflow.original()
-    if document["flowgraph_ir_id"] != original["artifact"]["ir_id"]:
+    if not reused and document["flowgraph_ir_id"] != original["artifact"]["ir_id"]:
         raise ValueError("experiment belongs to another original design")
-    check_input_basis(document, original, TaskSpecStore().load(workflow.state_dir))
+    if not reused:
+        check_input_basis(document, original, TaskSpecStore().load(workflow.state_dir))
     graph = copy.deepcopy(document["simulation_flowgraph"])
     if graph["hardware_binding"]["required"] or graph["hardware_binding"]["devices"]:
         raise ValueError("experiment must be hardware-free")
@@ -127,7 +129,7 @@ def validate(workflow, document, *, check_writers=False):
     return graph, clearance
 
 
-def experiment_id(workflow, document, clearance, binding, epoch):
+def experiment_id(workflow, document, clearance, binding, epoch, verification=None, execution_source=None):
     return content_id(
         "dsp-experiment",
         {
@@ -136,6 +138,8 @@ def experiment_id(workflow, document, clearance, binding, epoch):
             ),
             "task_binding": binding,
             "experiment_epoch": epoch,
+            **({"verification": verification} if verification is not None else {}),
+            **({"execution_source": execution_source} if execution_source else {}),
         },
     )
 
@@ -153,11 +157,17 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
         raise error
     graph, clearance = validate(workflow, document, check_writers=True)
     binding = task_binding(workflow.state_dir)
+    from .verification import execution_basis, execution_source, subject
+    original, _, index, environment = workflow.original()
+    dependencies = workflow.execution_dependencies()
+    verification = {"subject_id": subject(original, document.get("verification_scope"), index, environment, dependencies),
+                    "execution_id": execution_basis(graph, document, dependencies, index)}
     if (
         current
         and current["document"] == document
         and current["artifact"]["original_clearance_id"]
         == clearance["artifact"]["clearance_id"]
+        and current["artifact"].get("verification") == verification
     ):
         experiment(workflow, current)
         return {
@@ -168,7 +178,8 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
         }
     generation = workflow.state_dir / "experiment-epoch.json"
     epoch = (read_object(generation)["epoch"] if generation.exists() else 0) + 1
-    identity = experiment_id(workflow, document, clearance, binding, epoch)
+    source = execution_source(workflow, current, document, graph)
+    identity = experiment_id(workflow, document, clearance, binding, epoch, verification, source)
     workflow._attach_fixtures(document, graph, identity, create=True)
     workflow._attach_output_paths(document, graph)
     graph["artifact"] = {"ir_id": identity}
@@ -186,6 +197,8 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
             "original_clearance_id": clearance["artifact"]["clearance_id"],
             "task_binding": binding,
             "experiment_epoch": epoch,
+            "verification": verification,
+            **({"execution_source": source} if source else {}),
             "fixture_generator": workflow.fixture_generator(document),
             "recorded_at": utc_now(),
         },
@@ -195,7 +208,7 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
     write_pointer(pointer, artifact)
     if (workflow.state_dir / "design.json").exists():
         for old in (workflow.state_dir / "dsp-experiments").iterdir():
-            if old.name != identity and old.is_dir():
+            if old.name not in {identity, (source or {}).get("experiment_id")} and old.is_dir():
                 shutil.rmtree(old)
     return {
         "task_id": workflow.task_id,
@@ -206,23 +219,31 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
 
 
 def experiment(workflow, artifact, *, verify_assets=True):
-    graph, clearance = validate(workflow, artifact["document"])
+    from .verification import current_application
+    original, clearance, _, _ = workflow.original()
+    historical = getattr(workflow, "_evidence_artifact", None) is not None
+    reused = True if historical else current_application(workflow, artifact, original, clearance)
+    graph, _ = validate(workflow, artifact["document"], reused=reused)
+    origin = artifact["artifact"]
     binding = task_binding(workflow.state_dir)
     epoch = read_object(workflow.state_dir / "experiment-epoch.json")["epoch"]
-    if (
-        artifact["artifact"].get("task_binding") != binding
-        or artifact["artifact"].get("experiment_epoch") != epoch
-    ):
+    if not historical and origin.get("experiment_epoch") != epoch:
+        raise ValueError("experiment generation is stale")
+    if not historical and not reused and origin.get("task_binding") != binding:
         raise ValueError("experiment session/task/epoch binding is stale")
-    identity = experiment_id(workflow, artifact["document"], clearance, binding, epoch)
-    if artifact["artifact"]["experiment_id"] != identity:
+    identity = experiment_id(workflow, artifact["document"],
+                             {"artifact": {"clearance_id": origin["original_clearance_id"]}},
+                             origin.get("task_binding"), origin.get("experiment_epoch"),
+                             origin.get("verification"), origin.get("execution_source"))
+    if origin["experiment_id"] != identity:
         raise ValueError("experiment content changed after recording")
+    if origin.get("verification"):
+        from .verification import RevalidationRequired, execution_basis
+        if origin["verification"]["execution_id"] != execution_basis(graph, artifact["document"], workflow.execution_dependencies(), read_object(workflow.block_index)):
+            raise RevalidationRequired("experiment execution dependencies changed; submit the method again for independent review")
     if workflow.expected_experiment_id and workflow.expected_experiment_id != identity:
         raise ValueError("expected experiment differs from current experiment")
-    if (
-        artifact["artifact"]["original_clearance_id"]
-        != clearance["artifact"]["clearance_id"]
-    ):
+    if not historical and not reused and origin["original_clearance_id"] != clearance["artifact"]["clearance_id"]:
         raise ValueError("experiment refers to stale original approval")
     if verify_assets:
         workflow._attach_fixtures(artifact["document"], graph, identity, create=False)
@@ -242,19 +263,25 @@ def experiment(workflow, artifact, *, verify_assets=True):
                 )
     workflow._attach_output_paths(artifact["document"], graph)
     graph["artifact"] = {"ir_id": identity}
-    return {**artifact, "simulation_flowgraph": graph}
+    return {**artifact, "simulation_flowgraph": graph, **({"verification_reuse": {"source_flowgraph_ir_id": artifact["document"]["flowgraph_ir_id"], "current_flowgraph_ir_id": original["artifact"]["ir_id"], "current_task_binding": binding}} if reused else {})}
 
 
 def context(workflow, *, verify_assets=True):
+    from .verification import RevalidationRequired
+
     base = workflow.design_context()
     path = workflow.state_dir / "dsp-experiment.json"
     if not path.exists():
         return {**base, "experiment": None, "review": None, "review_required": None}
-    value = (
-        workflow.experiment()
-        if verify_assets
-        else experiment(workflow, read_object(path), verify_assets=False)
-    )
+    try:
+        value = (
+            workflow.experiment()
+            if verify_assets
+            else experiment(workflow, read_object(path), verify_assets=False)
+        )
+    except RevalidationRequired as error:
+        return {**base, "experiment": None, "review": None, "review_required": None,
+                "retained_experiment_id": read_object(path)["artifact"]["experiment_id"], "retained_reason": str(error)}
     review = workflow._read_review(value, optional=True)
     graph = value["simulation_flowgraph"]
     index = read_object(workflow.block_index)

@@ -1,5 +1,6 @@
 
 from .current_workflow import submit_current
+
 """Workflow behavior using trusted records and real backend integration boundaries."""
 
 import asyncio
@@ -17,13 +18,14 @@ from gnu_radio_artifacts import read_object
 from gnu_radio_artifacts.attempts import attempt_status
 from gnu_radio_flowgraph_ir.current import CURRENT_POINTERS, task_binding, write_pointer
 from gnu_radio_review.designs import DesignStore
-from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_review.planner_stage import persisted_result, stage_context
+from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_review.workflow_control import resume
 from gnu_radio_web.activity import ActivityEvidence
 from gnu_radio_web.artifacts import Artifacts
 from gnu_radio_web.errors import WebError
 from gnu_radio_web.runtime import Runtime
+
 from . import test_dsp_experiment as fixtures
 from .test_simulation import _installed_grc
 
@@ -91,7 +93,9 @@ class RequirementTests(unittest.TestCase):
         self.assertEqual(requirements, updated["requirements"])
         self.assertEqual(2, task_binding(self.state)["epoch"])
         self.assertNotEqual(self.spec["task_spec_id"], updated["task_spec_id"])
-        self.assertFalse(any((self.state / n).exists() for n in CURRENT_POINTERS))
+        retained = {"dsp-experiment.json", "dsp-experiment-review.json", "dsp-analysis.json"}
+        for name in CURRENT_POINTERS:
+            self.assertEqual(name in retained, (self.state / name).exists())
         self.assertEqual(
             updated,
             self.designs.requirements(
@@ -350,7 +354,7 @@ class TwoReviewTests(unittest.TestCase):
             self.workflow.experiment()["document"]["simulation_plan"]["predictions"],
         )
 
-    def test_rereview_same_verdict_after_dependency_change_retires_old_execution(self):
+    def test_dependency_change_requires_new_experiment_and_review(self):
         self.approve()
         self.workflow.generate()
         compiled = self.workflow.compile()
@@ -368,12 +372,20 @@ class TwoReviewTests(unittest.TestCase):
         with patch.dict(
             os.environ, {"PATH": str(compiler.parent) + os.pathsep + os.environ["PATH"]}
         ):
-            fixtures._review_after_read(
-                self.workflow,
-                fixtures._review(self.document, self.submitted["experiment_id"]),
-            )
+            with self.assertRaisesRegex(ValueError, "dependencies changed"):
+                self.workflow.compile_get()
+            context = self.workflow.context()
+            self.assertIsNone(context["experiment"])
+            self.assertEqual(self.submitted["experiment_id"], context["retained_experiment_id"])
+            replacement = self.workflow.submit(self.document,
+                expected_epoch=task_binding(self.state)["epoch"], expected_experiment_id=self.submitted["experiment_id"])
+            self.assertNotEqual(self.submitted["experiment_id"], replacement["experiment_id"])
+            self.assertNotIn("execution_source", self.workflow.experiment()["artifact"])
+            with self.assertRaisesRegex(ValueError, "independent review"):
+                self.workflow.generate()
+            fixtures._review_after_read(self.workflow, fixtures._review(self.document, replacement["experiment_id"]))
         self.assertFalse((base / "report.json").exists())
-        self.assertTrue(old_report.exists())
+        self.assertFalse(old_report.exists())
 
     def test_user_fact_recovery_is_reviewed_from_trusted_messages_before_execution(
         self,
@@ -544,6 +556,7 @@ class RuntimeReservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.tasks.runtime_running)
 
     async def test_cancelled_log_wait_does_not_stop_the_graph(self):
+        self.runtime._execution_logs = lambda _task, _mode, report: report
         finished = threading.Event()
 
         def execute():

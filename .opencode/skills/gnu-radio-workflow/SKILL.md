@@ -100,7 +100,17 @@ short; do not repeat the graph or measurement source in their summaries.
 
 Host status is advisory. Current content IDs, independent complete-evidence
 receipts and passing frozen predictions govern execution. Changing any experiment
-content revokes its approval. Actual hardware retains explicit operator approval,
+content revokes its approval. Original review checks the current design and the
+applicability of existing evidence. Experiment review checks the test method and
+approves verification_scope (claims, assumptions, limitations and optional native
+hardware unverified_controls). After design edits, a new original review can choose
+experiment_action=reuse with an eligible candidate experiment_id; the host verifies
+retained evidence and recompiles current delivery. Otherwise choose revalidate and
+use the normal Analyst path. Never rewrite source report IDs or epochs.
+Test-only revisions retain original review. After new experiment review the host
+may remeasure saved captures or rejudge observations. Set simulation_plan.fresh_execution_required
+for prospective acceptance. Pass current expected_epoch for every experiment write.
+Actual hardware retains explicit operator approval,
 preflight and a separate runner. Offline success proves no hardware behavior.
 
 Original review, compilation and the offline experiment read the frozen environment
@@ -175,10 +185,11 @@ diagnostics, then reports the cause, impact and recovery options in a normal
 final chat reply. Any recovery choice goes in that reply for the user's next
 message.
 
-Each design keeps only its current requirements, original graph and experiment.
-Replacing them prunes superseded artifacts, reviews and dependent run directories.
-Attempts survive retries of the same experiment, not its replacement. Chat records
-or incidental context caches are not a guaranteed archive of rejected proposals.
+Each design keeps its current requirements, original graph and experiment, plus
+the source evidence referenced by an approved reuse. Other superseded proposal
+directories are pruned. Design edits retain the latest experiment as evidence,
+not as current authorization; original review must decide its applicability.
+Chat records or incidental context caches are not an archive of rejected proposals.
 
 Explain known failures without retrying. Explicit recovery uses workflow_resume
 against the current blocker and expected_epoch. Resume verifies conditions and

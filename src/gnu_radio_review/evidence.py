@@ -255,7 +255,9 @@ def bundle(scope: str, context: dict, spec: dict, stage: str | None = None) -> d
         if experiment:
             content["experiment"] = {k: v for k, v in experiment.items() if k != "simulation_flowgraph"}
             submitted = content["experiment"]["document"].pop("simulation_flowgraph")
-            content["simulation_graph"] = {**experiment["simulation_flowgraph"], "nodes": submitted["nodes"]}
+            # Keep the exact reviewed document, with resolved ports/fixture
+            # contracts alongside it. This is also its immutable source receipt.
+            content["simulation_graph"] = submitted
     from .stages import STAGES, assignment
 
     definition = (
@@ -299,6 +301,24 @@ def read_coverage(state_dir: Path, session: str, scope: str) -> dict:
     return result
 
 
+def save_context(state_dir, context_id, value):
+    """Merge cache metadata and frozen approval coverage under one short lock."""
+    import fcntl
+
+    folder = state_dir / "review-evidence" / "contexts"
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".write.lock").open("a+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        path = folder / f"{context_id}.json"
+        prior = read_json(path) if path.is_file() else {}
+        if prior and prior["content"] != value["content"]:
+            raise EvidenceError("frozen context content changed")
+        merged = {**prior, **value}
+        if prior.get("approvals") or value.get("approvals"):
+            merged["approvals"] = {**prior.get("approvals", {}), **value.get("approvals", {})}
+        write_pointer(path, merged)
+
+
 class EvidenceReader:
     def __init__(
         self,
@@ -314,8 +334,9 @@ class EvidenceReader:
         self.limit = output_budget()
         if not assembled:
             if spec.get("schema_version") == "task-spec/v4":
-                from .task_spec import TaskSpecStore
                 from gnu_radio_flowgraph_ir.current import task_binding
+
+                from .task_spec import TaskSpecStore
                 context = {**context, "task_binding": task_binding(state_dir),
                            "requirement_sources": TaskSpecStore().requirement_sources(state_dir, spec)}
             from .sources import source_evidence
@@ -381,7 +402,7 @@ class EvidenceReader:
             **({
                 "write_basis": {
                     "expected_epoch": (self.content.get("task_binding") or {}).get("epoch"),
-                    "expected_experiment_id": (self.content.get("experiment") or {}).get("artifact", {}).get("experiment_id"),
+                    "expected_experiment_id": (self.content.get("experiment") or {}).get("artifact", {}).get("experiment_id") or self.content.get("retained_experiment_id"),
                 },
                 "measurement_contract": {"captures": [
                     {"asset_id": a["id"], "format": a.get("format")}
@@ -625,6 +646,20 @@ class EvidenceReader:
         }
 
     def bind(self, review_id: str, proof: dict) -> None:
+        # Persist the exact material approved by this receipt at every entry
+        # point, including direct API callers that bypass the reader cache.
+        snapshot = self.state_dir / "review-evidence" / "contexts" / f"{self.context_id}.json"
+        if snapshot.exists():
+            saved = read_json(snapshot)
+            if saved["content"] != self.content:
+                raise EvidenceError("frozen approval context changed", scope=self.scope)
+        else:
+            saved = {"content": self.content}
+        _, record = self._progress(proof["reviewer_session_id"], "dsp-reviewer")
+        if self._missing(record) or record.get("receipt") != proof["evidence_receipt"] or proof["context_id"] != self.context_id:
+            raise EvidenceError("cannot freeze incomplete approval coverage", scope=self.scope)
+        saved.setdefault("approvals", {})[review_id] = {"proof": proof, "read_record": record}
+        save_context(self.state_dir, self.context_id, saved)
         write_pointer(
             self.state_dir / "review-evidence" / "approvals" / f"{review_id}.json",
             proof,

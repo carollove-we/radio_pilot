@@ -118,6 +118,7 @@ export type State = {
     experiment?: {
       artifact: { experiment_id: string };
       simulation_flowgraph?: IR;
+      verification_reuse?: { source_flowgraph_ir_id: string; current_flowgraph_ir_id: string };
     };
     simulation_ports?: InstancePorts;
     review?: { review_id: string };

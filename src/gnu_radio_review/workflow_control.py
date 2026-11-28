@@ -19,6 +19,7 @@ from gnu_radio_flowgraph_ir.current import (
     task_state_lock,
 )
 from gnu_radio_validation import file_digest
+
 from .task_spec import TaskSpecStore
 
 
@@ -78,6 +79,15 @@ def verify_block(state, block_id, document):
     if block_id != expected or read_object(history) != read_object(state / filename):
         raise ValueError("Blocked report differs from immutable history")
     versions = identity(state)
+    # A reused experiment keeps its source IR/epoch. An attributed execution
+    # failure separately proves which current task generation actually failed.
+    current_fault = False
+    if filename == "dsp-analysis.json" and document.get("failure_id"):
+        from gnu_radio_dsp_experiment.failures import execution_binding
+
+        from .reads import load_item
+        failure = load_item(state, document["failure_id"])
+        current_fault = failure.get("binding") == execution_binding(state)
     if (
         "epoch" in versions
         and filename == "dsp-review.json"
@@ -87,7 +97,7 @@ def verify_block(state, block_id, document):
         )
     ):
         raise ValueError("Blocked report refers to a stale design epoch")
-    if document.get("flowgraph_ir_id") != versions["flowgraph_ir_id"]:
+    if not current_fault and document.get("flowgraph_ir_id") != versions["flowgraph_ir_id"]:
         raise ValueError("Blocked report refers to a stale original design")
     if (
         "experiment_id" in document
@@ -102,10 +112,11 @@ def verify_block(state, block_id, document):
     if versions["experiment_id"]:
         experiment = read_object(state / "dsp-experiment.json")
         basis = experiment["document"]["simulation_plan"]["input_basis"]
-        if basis["task_spec_id"] != versions["task_spec_id"]:
+        if not current_fault and basis["task_spec_id"] != versions["task_spec_id"]:
             raise ValueError("Blocked experiment refers to stale requirements")
         if (
             "epoch" in versions
+            and not current_fault
             and experiment["artifact"].get("task_binding") != task_binding(state)
         ):
             raise ValueError("Blocked experiment refers to a stale design epoch")

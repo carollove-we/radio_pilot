@@ -415,6 +415,9 @@ class Tasks:
                 artifact = self.artifacts.optional(task_id, filename)
                 if artifact:
                     content = artifact.get("document", artifact)
+                    if stage in {"experiment", "experiment_review"} and content.get("flowgraph_ir_id") != active["flowgraph_ir_id"]:
+                        stages[stage] = {"status": "retained", "artifact_id": artifact.get(wrapper, artifact).get(key) if wrapper else artifact.get(key)}
+                        continue
                     verdict = content.get("verdict")
                     status = (
                         "approved"
@@ -431,6 +434,9 @@ class Tasks:
                         if wrapper
                         else artifact.get(key),
                     }
+            retained = self.artifacts.optional(task_id, "dsp-experiment.json")
+            if retained and retained.get("document", {}).get("flowgraph_ir_id", active["flowgraph_ir_id"]) != active["flowgraph_ir_id"] and stages["simulation"]["status"] == "invalidated":
+                stages["simulation"]["status"] = "retained"
             current_review = self.artifacts.optional(task_id, "dsp-review.json")
             if current_review:
                 try:
@@ -486,6 +492,17 @@ class Tasks:
                             else "failed",
                             "artifact_id": simulation["report_id"],
                         }
+                    reused = (context.get("experiment") or {}).get("verification_reuse") if context else None
+                    execution_source = (context.get("experiment") or {}).get("artifact", {}).get("execution_source") if context else None
+                    if reused:
+                        for name in ("experiment", "experiment_review", "simulation"):
+                            stages[name]["status"] = "reused"
+                    elif context and context.get("retained_experiment_id"):
+                        for name in ("experiment", "experiment_review", "simulation"):
+                            if stages[name]["status"] != "pending":
+                                stages[name]["status"] = "retained"
+                    elif execution_source and simulation:
+                        stages["simulation"]["status"] = "reused" if simulation["outcome"] == "passed" else "failed"
                     if delivery:
                         stages["delivery"] = {
                             "status": "passed"

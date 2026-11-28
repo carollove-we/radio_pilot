@@ -81,7 +81,10 @@
           "$ref": "#/$defs/hash"
         },
         "execution_mode": {
-          "enum": ["host_direct", "bubblewrap"]
+          "enum": [
+            "host_direct",
+            "bubblewrap"
+          ]
         },
         "python_executable": {
           "type": "string",
@@ -120,6 +123,37 @@
     "attempt_id": {
       "type": "string",
       "pattern": "^attempt-[0-9a-f]{32}$"
+    },
+    "execution_reuse": {
+      "type": "object",
+      "required": [
+        "experiment_id",
+        "review_id",
+        "report_id",
+        "context_id",
+        "mode"
+      ],
+      "properties": {
+        "experiment_id": {
+          "type": "string"
+        },
+        "review_id": {
+          "type": "string"
+        },
+        "report_id": {
+          "type": "string"
+        },
+        "context_id": {
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "remeasured",
+            "rejudged"
+          ]
+        }
+      },
+      "additionalProperties": false
     }
   },
   "$defs": {

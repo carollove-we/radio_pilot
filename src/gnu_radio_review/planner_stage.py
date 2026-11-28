@@ -13,7 +13,13 @@ import sys
 from pathlib import Path
 
 from gnu_radio_artifacts import content_id
-from gnu_radio_flowgraph_ir.current import POINTERS, read_active_ir, revision_basis, task_binding, task_state_lock
+from gnu_radio_flowgraph_ir.current import (
+    POINTERS,
+    read_active_ir,
+    revision_basis,
+    task_binding,
+    task_state_lock,
+)
 
 from .stages import STAGES, assignment
 
@@ -28,7 +34,7 @@ PLANNING_INSTRUCTION = (
 
 
 def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
-    from gnu_radio_artifacts.attempts import execution_lease, attempt_status
+    from gnu_radio_artifacts.attempts import attempt_status, execution_lease
     try:
         with execution_lease(state_dir):
             execution_status = "idle"
@@ -64,6 +70,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
             "recorded": [],
             "instruction": PLANNING_INSTRUCTION,
         }
+    retained = json.loads(experiment_path.read_text()).get("artifact", {}).get("experiment_id") if experiment_path.is_file() else None
     values = {
         key: json.loads((state_dir / filename).read_text())
         for key, filename in POINTERS.items()
@@ -148,6 +155,10 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
                     Path(".cache/gnu-radio-blocks/index.json"),
                     Path(".cache/gnu-radio-environment/snapshot.json"),
                 )
+                if review_scope == "experiment":
+                    from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
+                    reader = DspExperimentWorkflow(state_dir, state_dir.name,
+                        Path(".cache/gnu-radio-blocks/index.json"), Path(".cache/gnu-radio-environment/snapshot.json")).evidence_reader(review_scope)
                 if not reader.covered(review_id):
                     phase, agent = pointer, STAGES[pointer][0]
                     feedback = {
@@ -195,9 +206,12 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
                 "source_failure": {"kind": "experiment_review", "artifact_id": review_id},
             }
             basis["available_finding_codes"] = codes
-    definition = assignment(phase) if agent else None
-    from gnu_radio_dsp_experiment.failures import current_failure, feedback as failure_feedback
+    from gnu_radio_dsp_experiment.failures import current_failure
+    from gnu_radio_dsp_experiment.failures import feedback as failure_feedback
     failure = current_failure(state_dir) if "experiment_review" in values else None
+    if phase == "release" and failure:
+        phase, agent = "experiment_execution", STAGES["experiment_execution"][0]
+    definition = assignment(phase) if agent else None
     handoff = (
         {
             "artifact_task_id": state_dir.name,
@@ -225,6 +239,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         "handoff": handoff,
         "feedback": feedback.get("document", feedback) if feedback else None,
         "recommended_next_step": phase,
+        "retained_experiment_id": retained,
         "approval_status": {key: verdict(key) for key in ("original_review", "experiment_review")},
         "blocked_reason": feedback.get("document", feedback) if phase == "blocked" and feedback else None,
         "instruction": (
@@ -264,7 +279,10 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
     if not experiment:
         return
     action = tool.removeprefix("gnu-radio-dsp-experiment_")
-    from gnu_radio_dsp_experiment.failures import require_execution, require_experiment_change
+    from gnu_radio_dsp_experiment.failures import (
+        require_execution,
+        require_experiment_change,
+    )
     if action in {"generate", "execute", "compile", "run", "finalize"}:
         require_execution(state_dir)
     if action == "submit":
@@ -304,7 +322,7 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
             raise ValueError("invalid current experiment ID")
         base = Path("dsp-experiments") / experiment_id
         require(
-            str(base / "compilation/report.json"),
+            str((Path("dsp-experiments") / artifact["artifact"].get("execution_source", {}).get("experiment_id", experiment_id)) / "compilation/report.json"),
             "compile the current experiment first",
         )
         if action in {"run_get", "finalize"}:
@@ -397,6 +415,24 @@ def persisted_result(
             }
             if (stage, route) in next_stages:
                 result["next_stage"] = next_stages[(stage, route)]
+            if stage == "original_review" and route == "plausible" and document.get("experiment_action", {}).get("decision") == "reuse":
+                from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
+                workflow = DspExperimentWorkflow(state_dir, state_dir.name, index, environment)
+                from gnu_radio_dsp_experiment.failures import current_failure
+                from gnu_radio_dsp_experiment.failures import (
+                    feedback as failure_feedback,
+                )
+                failure = current_failure(state_dir)
+                if failure:
+                    result["next_stage"] = {"stage": "experiment_execution", "subagent_type": "simulation-analyst"}
+                    result["execution_failure"] = failure_feedback(state_dir, failure)
+                    result["instruction"] = "Existing simulation evidence applies, but current delivery compilation failed. Read diagnostics and submit one attributed report; do not rerun simulation."
+                    return result
+                analysis = workflow.analysis_get()
+                result["artifact_refs"]["analysis_id"] = analysis["analysis_id"]
+                result["next_stage"] = {"stage": "release", "role": "gnu-radio-block-planner"}
+                result["verification_reuse"] = workflow.experiment().get("verification_reuse")
+                result["instruction"] = "The current original review applied existing verified experiment evidence. Current delivery was recompiled; report reuse explicitly and await a direct run request."
             if stage == "experiment_execution" and route == "blocked":
                 blockage = document.get("blockage", {})
                 reason = blockage.get("reason") or document["summary"]
@@ -410,7 +446,7 @@ def persisted_result(
                     "failure evidence. Explain the failed stage, cause, impact and "
                     "recovery options in your final chat reply, then end the turn."
                 )
-            if stage == "experiment_execution" and route == "release":
+            if (stage == "experiment_execution" and route == "release") or result.get("verification_reuse"):
                 # analysis_get already verified these reports, IDs and delivery.
                 simulation = workflow.run_get()
                 from gnu_radio_compile.compiler import GrcCompiler
@@ -433,7 +469,7 @@ def persisted_result(
                     "python_sha256": compilation["python_sha256"],
                     "grc_path": compilation["grc_path"],
                     "grc_sha256": compilation["grc_sha256"],
-                    "remaining_uncertainty": document["remaining_uncertainty"],
+                    "remaining_uncertainty": (analysis["document"] if result.get("verification_reuse") else document)["remaining_uncertainty"],
                 }
     except (OSError, ValueError, KeyError) as error:
         result["error"] = str(error)[:240]

@@ -21,7 +21,7 @@ ACTIVE_IR_VERSION = "active-ir/v1"
 DEPENDENTS = {
     "task": ("original_review", "clearance"),
     "original_review": ("clearance",),
-    "clearance": ("experiment",),
+    "clearance": ("hardware_preflight",),
     "experiment": ("experiment_review",),
     "experiment_review": ("analysis",),
     "analysis": ("hardware_preflight",),

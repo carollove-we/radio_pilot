@@ -14,13 +14,17 @@ export function Experiment({
   onInspect?: (id: string | null) => void;
 }) {
   const graph = state.context?.experiment?.simulation_flowgraph;
+  const retained = state.stages?.experiment?.status === "retained";
   if (!graph)
     return (
       <div className="empty">
-        <h2>No experiment yet</h2>
+        <h2>
+          {retained ? "Previous experiment evidence" : "No experiment yet"}
+        </h2>
         <p>
-          No experiment has been submitted for this design. Its complete
-          simulation graph will appear here after Analyst submits it.
+          {retained
+            ? "Previous evidence is retained. Original review must confirm its applicability before it can be used for the current design."
+            : "No experiment has been submitted for this design. Its complete simulation graph will appear here after Analyst submits it."}
         </p>
         {state.agent_status === "stopped" && (
           <p>
@@ -46,6 +50,7 @@ export function ExperimentResults({ state }: { state: State }) {
   const report = state.simulation as {
     outcome: string;
     report_id: string;
+    execution_reuse?: { mode: "remeasured" | "rejudged"; report_id: string };
     prediction_checks: {
       observed: unknown;
       passed: boolean;
@@ -71,13 +76,39 @@ export function ExperimentResults({ state }: { state: State }) {
         <Badge status={state.stages.experiment_review?.status ?? "pending"} />
       </p>
       {!report ? (
-        <p className="muted">No simulation result yet.</p>
+        <p className="muted">
+          {state.stages.simulation?.status === "retained"
+            ? "Previous results await an applicability decision."
+            : "No simulation result yet."}
+        </p>
       ) : (
         <>
           <p>
             Simulation <Badge status={report.outcome} />
           </p>
           <small>{report.report_id}</small>
+          {state.context?.experiment?.verification_reuse && (
+            <p className="notice">
+              Existing experiment evidence applies to the current design after
+              Original review. Source IR:{" "}
+              <code>
+                {
+                  state.context.experiment.verification_reuse
+                    .source_flowgraph_ir_id
+                }
+              </code>
+              .
+            </p>
+          )}
+          {report.execution_reuse && (
+            <p className="notice">
+              {report.execution_reuse.mode === "remeasured"
+                ? "Remeasured saved captures"
+                : "Rejudged saved observations"}
+              . Source execution:{" "}
+              <code>{report.execution_reuse.report_id}</code>.
+            </p>
+          )}
           {report.prediction_checks.map((check, index) => (
             <section className="prediction-result" key={index}>
               <strong>{check.prediction.metric}</strong>{" "}

@@ -295,6 +295,8 @@ class ActivityEvidence:
                     "content_id": expected,
                     "task_binding": metadata["task_binding"],
                     "experiment_epoch": metadata["experiment_epoch"],
+                    **({"verification": metadata["verification"]} if metadata.get("verification") is not None else {}),
+                    **({"execution_source": metadata["execution_source"]} if metadata.get("execution_source") else {}),
                 },
             )
             source_time, history = metadata.get("recorded_at"), "dsp-experiment.json"

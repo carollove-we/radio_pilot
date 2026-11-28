@@ -1,5 +1,6 @@
 
 from .current_workflow import submit_current
+
 """Hardware contract tests; simulated adapters never emit RF."""
 
 import copy
@@ -605,8 +606,8 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
             ReviewerClearanceRecorder,
         )
         from tests.test_dsp_experiment import (
-            _ready_original,
             _document,
+            _ready_original,
             _review,
             _review_after_read,
         )
@@ -721,6 +722,13 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
             reader.bind(review["artifact"]["review_id"], reader.approve(proof["reviewer_session"], proof["evidence_receipt"]))
             _ready_original(workflow)
             plan = _document(workflow)
+            plan["verification_scope"] = {
+                "claims": ["Baseband magnitude processing under the declared input contract"],
+                "assumptions": ["48 kHz complex baseband"],
+                "limitations": ["No RF reception verified"],
+                "unverified_controls": [{"node_id": document["nodes"][0]["id"],
+                    "parameter_id": "center_freq0", "reason": "Only hardware RF tuning; no DSP dependency"}],
+            }
             receipt = submit_current(workflow, plan)
             exp_review = _review_after_read(
                 workflow, _review(plan, receipt["experiment_id"])
@@ -748,6 +756,38 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
                     "remaining_uncertainty": ["No actual SDR in test"],
                 }
             )
+            # A new hardware tuning value still needs original review and a
+            # current compilation, while its offline DSP evidence can apply.
+            import io
+            from contextlib import redirect_stderr, redirect_stdout
+
+            from gnu_radio_dsp_experiment.runtime import ExperimentRunner
+            from gnu_radio_flowgraph_ir.cli import main as ir_main
+            from gnu_radio_review.cli import main as review_main
+
+            from .review_evidence import cli_evidence_args
+            document["nodes"][0]["parameters"]["center_freq0"]["value"] = 101e6
+            common = ["--state-dir", str(state), "--index", str(runner.block_index),
+                      "--environment", str(runner.environment)]
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = ir_main([*common, "--expected-epoch", str(active["epoch"]), "--document", json.dumps(document)])
+            self.assertEqual(0, code, err.getvalue())
+            ir = json.loads(out.getvalue())
+            active = read_active_ir(state)
+            draft = review_document(ir["artifact"]["ir_id"])
+            draft.update(verdict="plausible", contradictions=[], questions=[], provenance=ir["provenance"],
+                experiment_action={"decision": "reuse", "experiment_id": receipt["experiment_id"],
+                    "reason": "Current RF tuning is valid; approved baseband claims and dependencies are unchanged"})
+            evidence = cli_evidence_args(state, runner.block_index, runner.environment)
+            with redirect_stdout(io.StringIO()), redirect_stderr(err), patch.object(
+                ExperimentRunner, "host_command", side_effect=AssertionError("must not rerun simulation")):
+                code = review_main(["submit", *common, "--document", json.dumps(draft), *evidence])
+            self.assertEqual(0, code, err.getvalue())
+            self.assertEqual(simulation["report_id"], workflow.run_get()["report_id"])
+            self.assertEqual("release", workflow.analysis_get()["document"]["route"])
+            self.assertIn("verification_reuse", workflow.experiment())
+            delivery = json.loads((workflow.experiment_directory(workflow.experiment()) / "delivery.json").read_text())
             identities = {
                 "expected_ir_id": ir["artifact"]["ir_id"],
                 "expected_experiment_id": receipt["experiment_id"],

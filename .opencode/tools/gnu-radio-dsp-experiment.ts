@@ -11,10 +11,10 @@ async function invoke(
   taskID: string,
   stateDir: string,
   document?: object,
-  expected?: { irID: string; experimentID: string; reviewID: string },
+  expected?: { epoch: number; irID: string; experimentID: string; reviewID: string },
   evidenceReceipt?: string,
   retry = false,
-  mutation?: { expected_epoch: number; expected_experiment_id: string | null },
+  mutation?: { expected_epoch: number; expected_experiment_id?: string | null },
 ): Promise<string> {
   const worktree = context.worktree;
   const args = [
@@ -35,8 +35,10 @@ async function invoke(
       context.agent,
     );
   if (retry) args.push("--retry");
-  if (mutation) args.push("--expected-epoch", String(mutation.expected_epoch),
-    "--expected-current-experiment-id", mutation.expected_experiment_id ?? "");
+  if (mutation) {
+    args.push("--expected-epoch", String(mutation.expected_epoch));
+    if (mutation.expected_experiment_id !== undefined) args.push("--expected-current-experiment-id", mutation.expected_experiment_id ?? "");
+  }
   if (["review"].includes(action)) {
     if (context.agent !== "dsp-reviewer")
       throw new Error("Independent Reviewer required");
@@ -45,6 +47,8 @@ async function invoke(
   }
   if (expected !== undefined)
     args.push(
+      "--expected-epoch",
+      String(expected.epoch),
       "--expect-ir-id",
       expected.irID,
       "--expect-experiment-id",
@@ -78,11 +82,13 @@ async function invoke(
 }
 
 function expectation(args: {
+  expected_epoch: number;
   expected_ir_id: string;
   expected_experiment_id: string;
   expected_review_id: string;
 }) {
   return {
+    epoch: args.expected_epoch,
     irID: args.expected_ir_id,
     experimentID: args.expected_experiment_id,
     reviewID: args.expected_review_id,
@@ -123,6 +129,8 @@ export const review = jsonTool("gnu-radio-dsp-experiment_review", {
       args.document,
       undefined,
       args.evidence_receipt,
+      false,
+      { expected_epoch: args.expected_epoch },
     );
   },
 });
@@ -233,6 +241,10 @@ export const report = jsonTool("gnu-radio-dsp-experiment_report", {
       state.taskID,
       state.stateDir,
       args.document,
+      undefined,
+      undefined,
+      false,
+      { expected_epoch: args.expected_epoch },
     );
   },
 });

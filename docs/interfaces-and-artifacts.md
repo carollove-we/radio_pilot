@@ -57,11 +57,11 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 | --- | --- |
 | environment_scan、blocks_search / describe | 安装事实、块定义与实际端口。 |
 | flowgraph-ir_emit | document、expected_epoch；记录完整原 IR，检查结构及引用，不代替 DSP 审查。 |
-| dsp-review_submit | 原图独立审查；plausible 且完整证据阅读有效后记录薄许可。 |
+| dsp-review_submit | 独立核对当前需求、原图和环境配置；用 experiment_action 判定已有实验证据适用性。plausible 且完整阅读有效后记录当前薄许可。 |
 | dsp-experiment_submit | dsp-experiment/v3、expected_epoch、expected_experiment_id（首次 null）；提交一份完整模拟图和实验计划。 |
-| dsp-experiment_review | 二审完整模拟图与原图关联、功能覆盖、替换、输入依据、测量与冻结预测。 |
-| dsp-experiment_execute | 指定 expected_ir_id / expected_experiment_id / expected_review_id；生成、编译、仿真，通过后编译原图。 |
-| dsp-experiment_report | Analyst 持久化归因或放行；省略 prediction_results 时由后端附加经校验实测值。 |
+| dsp-experiment_review | expected_epoch；二审完整方法、功能覆盖、替换、输入依据、测量、预测与 verification_scope。 |
+| dsp-experiment_execute | expected_epoch 及 expected_ir_id / expected_experiment_id / expected_review_id；执行当前方法或复用已核验捕获，通过后编译当前原图。 |
+| dsp-experiment_report | expected_epoch；Analyst 持久化归因或放行，省略 prediction_results 时后端附加经校验实测值。 |
 | gra-execute | 明确 conversation-dir/design-id 或 state-dir/task-id，并提供 expected-epoch 与三个产物 ID；运行指定交付。 |
 
 新实验只有一份 dsp-experiment/v3：document 内包含完整 simulation_flowgraph（节点、边、变量、资产等）及 simulation_plan（input_basis、fixtures、measurement_program、predictions）。无 dsp-core.json、core_node_ids 或独立核心核验。Reviewer 判断实验是否覆盖当前需求及获批原图功能；工具检查结构、禁止设备/GUI/网络、生成夹具、资产和预测合同。测量程序定义 measure(captures)，指标名与 JSON 类型由 Analyst 声明。
@@ -74,7 +74,7 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 
 当前实验的 dsp-experiments/<id>/ 保存 fixtures、generated、reviews、analyses、compilation、simulation 和 delivery.json。图在交接 document 中保存一份，运行时派生绝对资产路径，不再保存另一份相同实验 JSON。执行 attempt 保存真实报告、日志、捕获和生命周期；这些是运行证据，不是多份可选设计版本。
 
-同一设计替换需求、原图或实验时删除被替代方案及相关审查／运行目录，不保证旧方案完整可追溯。同一当前方案重试保留 attempt，直至方案替换；聊天和偶存上下文不构成历史归档。旧 core／实验 v1–v2／独立 simulation 没有兼容入口；现存缓存不自动迁移或清除，需要新建当前设计。进程中断且无最终报告显示 interrupted，不能当作成功。更多证据分页和阅读凭据规则见 [context-handoffs.md](context-handoffs.md)。
+需求或原图修改保留最近的实验、二审和仿真作为待判定证据，撤销原图许可与运行批准。新首审可以显式应用仍适用的证据，否则 Analyst 替换实验。替换实验时，仅额外保留新实验引用的原始执行目录，其余旧方案目录清理；不保存可选历史方案集。复用保留源 ID、epoch 和冻结阅读凭据，当前交付另行绑定当前许可，详见 [两次审查与证据复用](review-and-validation.md)。旧 core／实验 v1–v2／独立 simulation 没有兼容入口；现存缓存不自动迁移或清除。进程中断且无最终报告显示 interrupted，不能当作成功。证据分页见 [context-handoffs.md](context-handoffs.md)。
 
 异常在返回前持久化 attempt 工作区、日志及 traceback；CLI／工具返回 failure_artifact_id 与 read_with，Agent 可通过 context_read 直接取回诊断。失败 marker 不发布成功报告。编译、实验、测量与最终执行共用后代监督器，正常退出也会回收脱离进程组的后代。
 

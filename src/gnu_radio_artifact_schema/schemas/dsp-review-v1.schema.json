@@ -177,6 +177,46 @@
           "minimum": 1
         }
       }
+    },
+    "experiment_action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision",
+        "reason"
+      ],
+      "properties": {
+        "decision": {
+          "enum": [
+            "reuse",
+            "revalidate"
+          ]
+        },
+        "experiment_id": {
+          "type": "string",
+          "pattern": "^dsp-experiment-[0-9a-f]{16}$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "decision": {
+                "const": "reuse"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "experiment_id"
+            ]
+          }
+        }
+      ]
     }
   },
   "allOf": [

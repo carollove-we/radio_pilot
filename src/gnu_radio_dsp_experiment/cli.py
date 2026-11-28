@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-from contextlib import nullcontext
-from gnu_radio_artifacts import read_document
-from gnu_radio_artifacts.attempts import execution_lease
-
 import argparse
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
-from gnu_radio_flowgraph_ir.current import task_state_lock
+from gnu_radio_artifacts import read_document
+from gnu_radio_artifacts.attempts import execution_lease
+from gnu_radio_flowgraph_ir.current import require_task_epoch, task_state_lock
 from gnu_radio_review.reader import require_approval
 
 from .workflow import DspExperimentWorkflow
@@ -43,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
         )):
             raise ValueError("execution stages require expected IR, experiment, and review IDs")
         with execution_lease(args.state_dir) if args.action in {"submit", "execute", "generate", "compile", "run", "finalize"} else nullcontext(), task_state_lock(args.state_dir):
+            if args.action in {"submit", "review", "report", "generate", "compile", "run", "finalize", "execute"}:
+                require_task_epoch(args.state_dir, args.expected_epoch)
             workflow = DspExperimentWorkflow(
                 args.state_dir, args.task_id, args.index, args.environment, args.timeout,
                 expected_ir_id=args.expect_ir_id,

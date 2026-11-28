@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from .current_workflow import submit_current
-
 import hashlib
 import io
 import json
@@ -12,11 +10,17 @@ from pathlib import Path
 from unittest import mock
 
 from gnu_radio_dsp_experiment.cli import main as experiment_main
-from gnu_radio_review.evidence import MAX_OUTPUT_BYTES, EvidenceError, EvidenceReader, main
+from gnu_radio_review.evidence import (
+    MAX_OUTPUT_BYTES,
+    EvidenceError,
+    EvidenceReader,
+    main,
+)
 from gnu_radio_review.reader import load_reader, page_reader
 from gnu_radio_review.task_spec import TaskSpecStore
 
 from . import test_dsp_experiment as dsp_tests
+from .current_workflow import submit_current
 from .review_evidence import read_all
 from .test_dsp_experiment import _review
 from .test_simulation import _installed_grc
@@ -573,6 +577,7 @@ class ReviewEvidenceIntegrationTests(unittest.TestCase):
                 code = experiment_main(
                     [
                         "generate",
+                        "--expected-epoch", "2",
                         "--state-dir",
                         str(workflow.state_dir),
                         "--task-id",

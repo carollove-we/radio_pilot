@@ -29,6 +29,7 @@ it("delivers persisted diagnostic references from CLI stderr to the Agent", asyn
     run.execute(
       {
         task_id,
+        expected_epoch: 2,
         expected_ir_id: "flowgraph-ir-" + "a".repeat(16),
         expected_experiment_id: "dsp-experiment-" + "b".repeat(16),
         expected_review_id: "dsp-experiment-review-" + "c".repeat(16),

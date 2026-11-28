@@ -1,23 +1,25 @@
 
-from .current_workflow import submit_current
-import json
 import io
+import json
 import math
 import tempfile
 import unittest
-from pathlib import Path
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_dsp_experiment.cli import main as experiment_cli
+from gnu_radio_flowgraph_ir.current import task_binding
 from gnu_radio_review.reader import main as context_cli
 from tests.test_dsp_experiment import (
-    _ready_original,
     _document,
+    _ready_original,
     _review,
     _review_after_read,
 )
 from tests.test_simulation import _fixture, _installed_grc
+
+from .current_workflow import submit_current
 
 
 @unittest.skipUnless(_installed_grc(), "requires installed GNU Radio")
@@ -56,7 +58,8 @@ def measure(captures):
             err = io.StringIO()
             with redirect_stderr(err), redirect_stdout(io.StringIO()):
                 code = experiment_cli([
-                    "run", "--state-dir", str(workflow.state_dir), "--task-id", workflow.task_id,
+                    "run", "--expected-epoch", str(task_binding(workflow.state_dir)["epoch"]),
+                    "--state-dir", str(workflow.state_dir), "--task-id", workflow.task_id,
                     "--index", str(workflow.block_index), "--environment", str(workflow.environment),
                     "--expect-ir-id", document["flowgraph_ir_id"],
                     "--expect-experiment-id", receipt["experiment_id"],

@@ -32,11 +32,21 @@ reader conflict; return the supplied input_contract diagnostic to Planner.
 Bind every File Source/Sink file parameter with asset_ref. An original_epb
 inherits its file bindings by asset ID. Declare the same asset IDs with fixture
 URIs or relative capture names. Every declared capture must have a bound writer.
+Declare verification_scope with claims, assumptions and limitations. Only list
+native hardware unverified_controls whose effects this offline test does not
+establish, and explain each exclusion. Never exclude DSP or EPB parameters.
 Freeze fixture parameters, measurement_program defining measure(captures), typed
 metric outputs, and predictions with derivations and justified tolerances.
 Read files through captures[asset_id]["path"]. Never return predictions as
 observations.
 Stop after submit until independent complete-experiment approval.
+
+Set simulation_plan.fresh_execution_required=true for prospective/precommitted acceptance.
+After test-only revisions the host can reuse verified captures: changed measurement
+source is remeasured, unchanged measurement with new predictions is rejudged.
+Report execution_reuse explicitly instead of claiming a new simulation or RF run.
+Fixture, graph or execution dependency changes require fresh execution. Pass
+expected_epoch from write_basis on every experiment mutation.
 
 experiment_execution: Verify current original and experiment approvals. Call
 experiment_execute once with exact expected IDs. Read the resulting evidence and

@@ -50,7 +50,11 @@ def current_artifacts(values, ir_id):
         value = values[key]
         document = value.get("document", value)
         if document.get("flowgraph_ir_id", ir_id) != ir_id:
-            values.pop(key)
+            action = values.get("clearance", {}).get("experiment_action", {})
+            experiment_id = values.get("experiment", {}).get("artifact", {}).get("experiment_id")
+            retained = key in {"experiment", "experiment_review", "analysis"} and action.get("decision") == "reuse" and action.get("experiment_id") == experiment_id
+            if not retained:
+                values.pop(key)
     for child, parent, field, identity in (
         ("experiment_review", "experiment", "experiment_id", "experiment_id"),
         ("analysis", "experiment", "experiment_id", "experiment_id"),
@@ -70,13 +74,17 @@ def release_ready(delivery, analysis):
     if not delivery or not analysis:
         return False
     document = analysis.get("document", analysis)
-    return document.get("route") == "release" and all(
-        document.get(field) is not None and document.get(field) == delivery.get(target)
-        for field, target in (
-            ("flowgraph_ir_id", "flowgraph_ir_id"),
-            ("experiment_id", "experiment_id"),
-            ("experiment_review_id", "experiment_review_id"),
-            ("simulation_report_id", "simulation_report_id"),
-            ("original_compile_report_id", "compile_report_id"),
-        )
-    )
+    common = all(document.get(field) is not None and document.get(field) == delivery.get(field)
+                 for field in ("experiment_id", "experiment_review_id", "simulation_report_id"))
+    if document.get("route") != "release" or not common:
+        return False
+    same_compile = document.get("original_compile_report_id") is not None and document["original_compile_report_id"] == delivery.get("compile_report_id")
+    reused = delivery.get("verification_reuse")
+    if reused:
+        from gnu_radio_artifacts import content_id
+        return ((same_compile or reused.get("source_analysis_id") == content_id("dsp-analysis", document))
+                and document.get("flowgraph_ir_id") is not None
+                and reused.get("source_flowgraph_ir_id") == document["flowgraph_ir_id"]
+                and reused.get("original_clearance_id") == delivery.get("original_clearance_id")
+                and delivery.get("compile_outcome") == "compiled")
+    return same_compile and document.get("flowgraph_ir_id") is not None and document["flowgraph_ir_id"] == delivery.get("flowgraph_ir_id")

@@ -1,21 +1,15 @@
 from __future__ import annotations
 
-from gnu_radio_artifacts.attempts import attempt_workspace, process_result
-
-from .burst import GENERATOR as BURST_GENERATOR, WAVEFORM as BURST_WAVEFORM, burst_bytes
-
 import copy
 import hashlib
 import inspect
 import json
 import math
 import os
-import struct
 import shutil
+import struct
 import tempfile
 from pathlib import Path
-
-from gnu_radio_environment.snapshots import load_snapshot
 from typing import Any
 
 from gnu_radio_artifact_schema import (
@@ -30,20 +24,28 @@ from gnu_radio_artifacts import read_object as _json
 from gnu_radio_artifacts import utc_now as _now
 from gnu_radio_artifacts.attempts import (
     attempt_directory,
+    attempt_workspace,
     clear_report,
     new_attempt,
+    process_result,
     publish_attempt,
 )
-from gnu_radio_compile.compiler import GrcCompiler
-from gnu_radio_compile.bundle import compile_outputs, module_path, python_modules
 from gnu_radio_artifacts.sandbox import isolated_command
+from gnu_radio_compile.bundle import compile_outputs, module_path, python_modules
+from gnu_radio_compile.compiler import GrcCompiler
+from gnu_radio_environment.snapshots import load_snapshot
 from gnu_radio_flowgraph_ir.current import (
     invalidate_after,
     require_current_ir,
     write_immutable,
     write_pointer,
 )
-from gnu_radio_flowgraph_ir.paths import absolute_path, capture_path, project_python, relative_path
+from gnu_radio_flowgraph_ir.paths import (
+    absolute_path,
+    capture_path,
+    project_python,
+    relative_path,
+)
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_grc.templates import semantic_grc as _semantic_grc
@@ -51,19 +53,29 @@ from gnu_radio_review import ReviewerClearanceResolver
 from gnu_radio_review.evidence import EvidenceReader
 from gnu_radio_review.stages import release_ready
 from gnu_radio_review.task_spec import TaskSpecStore
-from .runtime import ExperimentRunner
 from gnu_radio_validation import depend, temporary_evidence, validated, verified
 from gnu_radio_validation import file_digest as _sha256
 
+from .burst import GENERATOR as BURST_GENERATOR
+from .burst import WAVEFORM as BURST_WAVEFORM
+from .burst import burst_bytes
 from .design import validate_predictions
+from .failures import (
+    current_failure,
+    execution_step,
+    require_execution,
+    verify_failure_report,
+)
 from .fixture_cache import FixtureCache
-from .fixtures import CAPABILITIES, contracts as input_contracts, validate as validate_fixtures, verify_file, wav_bytes
-from .failures import current_failure, execution_step, require_execution, verify_failure_report
+from .fixtures import CAPABILITIES, verify_file, wav_bytes
+from .fixtures import contracts as input_contracts
+from .fixtures import validate as validate_fixtures
 from .measurements import (
     measure_program,
     prediction_check,
     verify_measurement_evidence,
 )
+from .runtime import ExperimentRunner
 
 _write_new = write_immutable
 _write_pointer = write_pointer
@@ -203,13 +215,25 @@ class DspExperimentWorkflow:
 
 
     def execution_dependencies(self):
+        from importlib.metadata import PackageNotFoundError, version
+
+        from gnuradio import gr
+
         python = Path(project_python())
         paths = {"python": python, "pyvenv_config": python.parents[1] / "pyvenv.cfg"}
         compiler = shutil.which("grcc")
         if compiler:
             paths["grcc"] = Path(compiler).resolve()
         paths["measurement_worker"] = Path(__file__).with_name("measurements.py")
-        return {name: {"path": str(path), "sha256": _sha256(path)} for name, path in paths.items()}
+        result = {name: {"path": str(path), "sha256": _sha256(path)} for name, path in paths.items()}
+        versions = {"gnuradio": gr.version()}
+        for package in ("numpy", "scipy"):
+            try:
+                versions[package] = version(package)
+            except PackageNotFoundError:
+                versions[package] = None
+        result["runtime_versions"] = versions
+        return result
 
     @verified
     def design_context(self) -> dict[str, Any]:
@@ -311,8 +335,8 @@ class DspExperimentWorkflow:
 
     @validated
     def submit(self, document: dict[str, Any], *, expected_epoch=None, expected_experiment_id=None) -> dict[str, Any]:
-        from .failures import require_experiment_change
         from .complete import _normalize_simulation_graph, submit
+        from .failures import require_experiment_change
         require_experiment_change(self.state_dir)
         _normalize_simulation_graph(document)
         validate_dsp_experiment(document)
@@ -322,7 +346,7 @@ class DspExperimentWorkflow:
     @verified
     def experiment(self) -> dict[str, Any]:
         from .complete import experiment
-        return experiment(self, _json(self.state_dir / "dsp-experiment.json"))
+        return experiment(self, getattr(self, "_evidence_artifact", None) or _json(self.state_dir / "dsp-experiment.json"))
 
 
     @verified
@@ -337,6 +361,8 @@ class DspExperimentWorkflow:
 
     def _read_review(self, experiment: dict[str, Any], optional: bool = False) -> dict[str, Any] | None:
         path = self.state_dir / "dsp-experiment-review.json"
+        if getattr(self, "_evidence_review_id", None):
+            path = self.experiment_directory(experiment) / "reviews" / f"{self._evidence_review_id}.json"
         depend(path)
         if not path.is_file():
             if optional:
@@ -413,10 +439,22 @@ class DspExperimentWorkflow:
 
             self.original()
             return load_reader(self.state_dir, scope, self.block_index, self.environment)
+        from .verification import current_application, frozen_reader
+        experiment = self.experiment()
+        if getattr(self, "_evidence_artifact", None) or current_application(self, experiment):
+            review = self._read_review(experiment)
+            try:
+                return frozen_reader(self.state_dir, review["review_id"])
+            except (OSError, ValueError) as error:
+                from gnu_radio_review.evidence import EvidenceError
+                raise EvidenceError("source experiment approval needs a complete-evidence review",
+                                    scope=scope, review_id=review["review_id"]) from error
         return EvidenceReader(self.state_dir, scope, self.context(), TaskSpecStore().load(self.state_dir))
 
     @verified
     def approved(self, *, for_execution: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+        if for_execution and getattr(self, "_evidence_artifact", None):
+            raise ValueError("frozen source evidence is read-only")
         if for_execution and not getattr(self, "_resuming", False):
             require_execution(self.state_dir)
             from gnu_radio_review.workflow_control import block, recovery_phase
@@ -511,6 +549,11 @@ class DspExperimentWorkflow:
     @execution_step("generate", "dsp_compile")
     def generate(self) -> dict[str, Any]:
         experiment, review = self.approved(for_execution=True)
+        if experiment["artifact"].get("execution_source"):
+            from .verification import source_workflow
+            source = source_workflow(self, experiment["artifact"]["execution_source"])
+            source.compile_get()
+            return _json(source.experiment_directory(source.experiment()) / "generation" / "report.json")
         output = self.experiment_directory(experiment) / "generated" / f"{self.task_id}.grc"
         stage = self.experiment_directory(experiment) / "generation"
         attempt_id, destination = new_attempt(stage)
@@ -549,6 +592,8 @@ class DspExperimentWorkflow:
     @execution_step("compile", "dsp_compile")
     def compile(self, *, retry: bool = False) -> dict[str, Any]:
         experiment, review = self.approved(for_execution=True)
+        if experiment["artifact"].get("execution_source"):
+            return self.compile_get()
         grc = self._grc(experiment)
         stage = self.experiment_directory(experiment) / "compilation"
         if (stage / "report.json").is_file():
@@ -591,6 +636,9 @@ class DspExperimentWorkflow:
     @verified
     def compile_get(self) -> dict[str, Any]:
         experiment, review = self.approved()
+        if experiment["artifact"].get("execution_source"):
+            from .verification import source_workflow
+            return source_workflow(self, experiment["artifact"]["execution_source"]).compile_get()
         grc = self._grc(experiment)
         destination = self.experiment_directory(experiment) / "compilation"
         report = _json(destination / "report.json")
@@ -659,6 +707,10 @@ class DspExperimentWorkflow:
             previous = self.run_get()
             if not retry or previous["outcome"] == "passed":
                 return previous
+        if experiment["artifact"].get("execution_source"):
+            from .verification import reassess
+            self._invalidate_execution("run", experiment)
+            return reassess(self, experiment, review, compilation, inputs, outputs, stage)
         attempt_id, destination = new_attempt(stage)
         self._invalidate_execution("run", experiment)
         with attempt_workspace(destination, prefix=".dsp-simulation-", state=self.state_dir) as directory:
@@ -752,6 +804,19 @@ class DspExperimentWorkflow:
             report["compile_report_id"] != compilation["report_id"] or report["inputs"] != inputs or
             report["runtime"]["log_sha256"] != _sha256(destination / "runtime.log")):
             raise ValueError("DSP simulation report was modified")
+        if experiment["artifact"].get("execution_source"):
+            from .verification import source_workflow
+            source_ref = experiment["artifact"]["execution_source"]
+            if report.get("execution_reuse", {}) != {**source_ref, "mode": report.get("execution_reuse", {}).get("mode")}:
+                raise ValueError("reassessment source identity changed")
+            source_report = source_workflow(self, source_ref).run_get()
+            if source_report["report_id"] != source_ref["report_id"] or report["runtime"] != source_report["runtime"]:
+                raise ValueError("reassessment runtime evidence changed")
+            source_outputs = {o["asset_id"]: o for o in source_report["outputs"]}
+            if any((o.get("sha256"), o.get("bytes")) != (source_outputs[o["asset_id"]].get("sha256"), source_outputs[o["asset_id"]].get("bytes")) for o in report["outputs"]):
+                raise ValueError("reassessment captures differ from their execution source")
+        elif report.get("execution_reuse"):
+            raise ValueError("unapproved execution reuse")
         if len(report["outputs"]) != len(outputs):
             raise ValueError("DSP simulation output list differs from plan")
         for item, output in zip(report["outputs"], outputs):
@@ -801,7 +866,9 @@ class DspExperimentWorkflow:
                                self.environment, self.timeout_seconds)
         compilation = compiler.run(retry=retry)
         analysis_path = self.state_dir / "dsp-analysis.json"
-        if analysis_path.is_file() and _json(analysis_path)["document"].get("original_compile_report_id") != compilation["report_id"]:
+        from .verification import current_application
+        reused = current_application(self, experiment, original, clearance)
+        if not reused and analysis_path.is_file() and _json(analysis_path)["document"].get("original_compile_report_id") != compilation["report_id"]:
             analysis_path.unlink()
             invalidate_after(self.state_dir, "analysis")
         result = {
@@ -819,8 +886,15 @@ class DspExperimentWorkflow:
             "route": "release" if compilation["outcome"] == "compiled" else "needs_attribution",
             "diagnostic_excerpt": compilation["diagnostic_excerpt"],
         }
+        if reused:
+            result["verification_reuse"] = {
+                "source_flowgraph_ir_id": experiment["document"]["flowgraph_ir_id"],
+                "source_analysis_id": _json(analysis_path)["analysis_id"],
+                "original_clearance_id": clearance["artifact"]["clearance_id"],
+                "subject_id": experiment["artifact"]["verification"]["subject_id"],
+            }
         if compilation["outcome"] == "compiled":
-            _write_new(self.experiment_directory(experiment) / "delivery.json", result)
+            _write_pointer(self.experiment_directory(experiment) / "delivery.json", result)
         else:
             result["failed_compile"] = compilation
         return result
@@ -850,7 +924,8 @@ class DspExperimentWorkflow:
         if document["original_compile_report_id"] is not None:
             full_compile = GrcCompiler(self.state_dir, self.task_id, self.block_index,
                                        self.environment, self.timeout_seconds).get()
-            if document["original_compile_report_id"] != full_compile["report_id"]:
+            from .verification import current_application
+            if not current_application(self, experiment) and document["original_compile_report_id"] != full_compile["report_id"]:
                 raise ValueError("Analyst original compile report ID does not match verified evidence")
         route, stage = document["route"], document["stage"]
         if route == "release":

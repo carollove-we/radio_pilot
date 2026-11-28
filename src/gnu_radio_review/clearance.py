@@ -3,10 +3,14 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any
 
-from gnu_radio_artifact_schema import CLEARANCE_SCHEMA_VERSION, validate_clearance_artifact
+from gnu_radio_artifact_schema import (
+    CLEARANCE_SCHEMA_VERSION,
+    validate_clearance_artifact,
+)
 
 from .context import ReviewContextBuilder
 from .hardware import hardware_review_issues
@@ -71,6 +75,8 @@ class ReviewerClearanceRecorder:
                 "statement": "Reviewer found no blocking counterexample; compilation and simulation have not run.",
             },
         }
+        if review.get("experiment_action"):
+            clearance["experiment_action"] = copy.deepcopy(review["experiment_action"])
         if context["task_spec_id"] is not None:
             clearance["task_spec_id"] = context["task_spec_id"]
             clearance["active_ir_epoch"] = context["active_ir_epoch"]

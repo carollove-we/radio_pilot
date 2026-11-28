@@ -6,10 +6,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from gnu_radio_artifacts import read_document
 from gnu_radio_artifact_schema import validate_clearance_artifact
+from gnu_radio_artifacts import read_document
 from gnu_radio_environment.snapshots import load_snapshot
-from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock, invalidate_after
+from gnu_radio_flowgraph_ir.current import (
+    invalidate_after,
+    read_active_ir,
+    task_state_lock,
+)
 
 from .clearance import ReviewerClearanceRecorder
 from .context import ReviewContextBuilder
@@ -233,12 +237,19 @@ def _run(args: argparse.Namespace) -> int:
         )
         from .workflow_control import recovery_evidence
         context.update(recovery_evidence(args.state_dir, "original"))
+        from gnu_radio_dsp_experiment.verification import (
+            review_candidate,
+            validate_action,
+        )
+        review_candidate(args.state_dir, context, args.index, args.environment)
         reader = EvidenceReader(args.state_dir, "original", context, task_spec)
         proof = None
         submitted = None
         if args.command == "submit":
             document = read_document(args.document)
             approving = document.get("verdict") == "plausible"
+            if approving:
+                validate_action(args.state_dir, context, document.get("experiment_action", {}))
             if args.evidence_receipt:
                 verified = reader.approve(args.reviewer_session, args.evidence_receipt)
                 for field in ("task_spec_id", "active_ir_epoch", "review_state_id"):
@@ -332,11 +343,23 @@ def _run(args: argparse.Namespace) -> int:
             }
         if proof is not None:
             reader.bind(result["artifact"]["review_id"], proof)
+        if args.command == "submit" and submitted.get("verdict") == "plausible" and submitted.get("experiment_action", {}).get("decision") == "reuse":
+            from gnu_radio_artifacts.attempts import execution_lease
+            from gnu_radio_dsp_experiment.verification import refresh_delivery
+            with execution_lease(args.state_dir):
+                delivery = refresh_delivery(args.state_dir, args.index, args.environment)
+            result["verification_reuse"] = delivery.get("verification_reuse") if delivery else None
+            from gnu_radio_dsp_experiment.failures import current_failure, feedback
+            failure = current_failure(args.state_dir)
+            if failure:
+                result["execution_failure"] = feedback(args.state_dir, failure)
         if args.command == "submit" and args.receipt:
             result = {
                 **_receipt(result, args.output),
                 "clearance_output": result.get("clearance_output"),
                 "reused": result.get("reused", False),
+                **({"verification_reuse": result["verification_reuse"]} if result.get("verification_reuse") else {}),
+                **({"execution_failure": result["execution_failure"]} if result.get("execution_failure") else {}),
                 "read_with": {"task_id": args.state_dir.name, "scope": "task"},
             }
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)

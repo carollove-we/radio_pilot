@@ -183,6 +183,8 @@ it("matches Python JSON Schema validation on full objects and rejects errors bef
         ...([
           "gnu-radio-flowgraph-ir_emit",
           "gnu-radio-dsp-experiment_submit",
+          "gnu-radio-dsp-experiment_review",
+          "gnu-radio-dsp-experiment_report",
         ].includes(name)
           ? { expected_epoch: 1 }
           : {}),
@@ -294,6 +296,17 @@ print(json.dumps([Draft202012Validator(v['schemas'][c['name']]).is_valid(c['args
       );
     expect(execute).toHaveBeenCalledTimes(c.valid ? 1 : 0);
   }
+});
+
+it.each(["execute", "generate", "compile", "run", "finalize"])("requires epoch for %s even with matching evidence IDs", async (action) => {
+  const execute = vi.fn(async () => "saved");
+  const definition = jsonTool("gnu-radio-dsp-experiment_" + action, { description: "test", execute });
+  const suffix = "a".repeat(16);
+  const request = { task_id: "task-" + suffix, expected_ir_id: "flowgraph-ir-" + suffix,
+    expected_experiment_id: "dsp-experiment-" + suffix, expected_review_id: "dsp-experiment-review-" + suffix };
+  await expect(definition.execute(request as never, ctx)).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
+  expect(execute).not.toHaveBeenCalled();
+  await expect(definition.execute({ ...request, expected_epoch: 3 } as never, ctx)).resolves.toBe("saved");
 });
 
 it("accepts a single complete experiment and confines effective snapshots to Planner sources", async () => {

@@ -5,9 +5,9 @@ from gnu_radio_artifact_schema import (
     validate_dsp_compile_report,
     validate_dsp_simulation_report,
 )
+from gnu_radio_artifacts import content_id as _id
 from gnu_radio_artifacts import read_object as _json
 from gnu_radio_artifacts.reports import validate_report
-from gnu_radio_artifacts import content_id as _id
 
 
 def _matches(document, expected):
@@ -34,11 +34,19 @@ def results(workflow):
             return document
 
         dsp_compile = report("compilation", "dsp-compile-report", validate_dsp_compile_report)
+        source = experiment["artifact"].get("execution_source")
+        if source:
+            path = workflow.state_dir / "dsp-experiments" / source["experiment_id"] / "compilation" / "report.json"
+            dsp_compile = _json(path)
+            validate_report(dsp_compile, task_id=workflow.task_id, expected={"experiment_id": source["experiment_id"], "experiment_review_id": source["review_id"]})
         simulation = report("simulation", "dsp-simulation-report", validate_dsp_simulation_report)
         if simulation:
             _matches(simulation, {"compile_report_id": dsp_compile["report_id"] if dsp_compile else None})
         if (base / "delivery.json").is_file():
             delivery = _json(base / "delivery.json")
+            if experiment.get("verification_reuse") and delivery["flowgraph_ir_id"] != context["original_ir"]["artifact"]["ir_id"]:
+                delivery = None
+        if delivery:
             if not simulation or simulation["outcome"] != "passed" or not review or review["document"]["verdict"] != "approved":
                 raise ValueError("recorded delivery lacks an approved passing experiment")
             original, clearance, index, environment = workflow.original()
@@ -70,8 +78,8 @@ def results(workflow):
                     _json(base / "analyses" / f"{analysis['analysis_id']}.json") != analysis):
                 raise ValueError("recorded Analyst report differs from immutable history")
             _matches(document, {"experiment_id": identity,
-                                "flowgraph_ir_id": context["original_ir"]["artifact"]["ir_id"],
+                                "flowgraph_ir_id": experiment["document"]["flowgraph_ir_id"],
                                 "experiment_review_id": binding["experiment_review_id"]})
-            if document["route"] == "release" and not delivery:
+            if document["route"] == "release" and not delivery and not experiment.get("verification_reuse"):
                 raise ValueError("recorded Analyst release lacks current delivery")
     return {"context": context, "simulation": simulation, "delivery": delivery, "analysis": analysis}

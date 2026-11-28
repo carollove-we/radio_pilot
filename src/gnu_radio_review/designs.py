@@ -9,8 +9,11 @@ from pathlib import Path
 
 from gnu_radio_artifacts import read_object
 from gnu_radio_flowgraph_ir.current import (
-    advance_task_epoch, invalidate_after, require_task_epoch,
-    task_state_lock, write_pointer,
+    advance_task_epoch,
+    invalidate_after,
+    require_task_epoch,
+    task_state_lock,
+    write_pointer,
 )
 
 
@@ -101,8 +104,9 @@ class DesignStore:
 
     def requirements(self, design_id, expected_task_spec_id, requirements, *, summary, expected_epoch):
         """Publish the Planner's current structured handoff, not a transcript extract."""
-        from .task_spec import TaskSpecStore, TASK_SPEC_SOURCE
         from gnu_radio_artifacts.attempts import execution_lease
+
+        from .task_spec import TASK_SPEC_SOURCE, TaskSpecStore
 
         state = self.runs / design_id
         metadata = read_object(state / "design.json")
@@ -168,7 +172,7 @@ class DesignStore:
             if current:
                 for name in ("flowgraph-ir.json", "active-ir.json"):
                     (state / name).unlink(missing_ok=True)
-                for name in ("flowgraphs", "reviews", "clearances", "generated", "compilations", "dsp-experiments"):
+                for name in ("flowgraphs", "reviews", "clearances", "generated", "compilations"):
                     path = state / name
                     if path.exists():
                         shutil.rmtree(path)

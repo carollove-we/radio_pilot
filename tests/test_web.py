@@ -355,7 +355,9 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(200, edited.status_code, edited.text)
         self.assertNotEqual(self.ir, edited.json()["active_ir"]["flowgraph_ir_id"])
         self.assertEqual(2, edited.json()["active_ir"]["epoch"])
-        self.assertTrue(all(not (self.state / n).exists() for n in CURRENT_POINTERS))
+        retained = {"dsp-experiment.json", "dsp-experiment-review.json", "dsp-analysis.json"}
+        for name in CURRENT_POINTERS:
+            self.assertEqual(name in retained, (self.state / name).exists())
         self.assertEqual(
             before, (self.state / "flowgraphs" / f"{self.ir}.json").read_bytes()
         )
@@ -571,7 +573,7 @@ class WebApiTests(unittest.TestCase):
     def test_revisable_hardware_configuration_rejects_design_without_blocking_simulation(
         self,
     ):
-        from .test_iio import Context, URI, describe
+        from .test_iio import URI, Context, describe
 
         index = copy.deepcopy(BLOCK_INDEX)
         index["blocks"][0].update(

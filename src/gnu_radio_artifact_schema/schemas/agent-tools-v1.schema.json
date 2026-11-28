@@ -40,7 +40,9 @@
           "items": {
             "type": "string",
             "maxLength": 512,
-            "not": {"pattern": "[\\s\\u0000-\\u001f\\u007f]"},
+            "not": {
+              "pattern": "[\\s\\u0000-\\u001f\\u007f]"
+            },
             "pattern": "^(?:(?:ip|usb):[^\\s]+|local:)$"
           }
         },
@@ -394,11 +396,16 @@
         },
         "evidence_receipt": {
           "$ref": "#/$defs/receipt"
+        },
+        "expected_epoch": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
         "task_id",
-        "document"
+        "document",
+        "expected_epoch"
       ],
       "additionalProperties": false,
       "x-agent": "dsp-reviewer"
@@ -411,11 +418,16 @@
         },
         "document": {
           "$ref": "dsp-analysis-v1.schema.json#/$defs/submission"
+        },
+        "expected_epoch": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
         "task_id",
-        "document"
+        "document",
+        "expected_epoch"
       ],
       "additionalProperties": false
     },
@@ -445,13 +457,18 @@
         "expected_review_id": {
           "type": "string",
           "pattern": "^dsp-experiment-review-[a-f0-9]{16}$"
+        },
+        "expected_epoch": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
         "task_id",
         "expected_ir_id",
         "expected_experiment_id",
-        "expected_review_id"
+        "expected_review_id",
+        "expected_epoch"
       ],
       "additionalProperties": false
     },
@@ -476,13 +493,18 @@
         "retry": {
           "type": "boolean",
           "description": "Explicitly retry a failed attempt; successful evidence is reused."
+        },
+        "expected_epoch": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
         "task_id",
         "expected_ir_id",
         "expected_experiment_id",
-        "expected_review_id"
+        "expected_review_id",
+        "expected_epoch"
       ],
       "additionalProperties": false
     },
@@ -507,13 +529,18 @@
         "retry": {
           "type": "boolean",
           "description": "Explicitly retry a failed attempt; successful evidence is reused."
+        },
+        "expected_epoch": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
         "task_id",
         "expected_ir_id",
         "expected_experiment_id",
-        "expected_review_id"
+        "expected_review_id",
+        "expected_epoch"
       ],
       "additionalProperties": false
     },
@@ -538,13 +565,18 @@
         "retry": {
           "type": "boolean",
           "description": "Explicitly retry a failed attempt; successful evidence is reused."
+        },
+        "expected_epoch": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
         "task_id",
         "expected_ir_id",
         "expected_experiment_id",
-        "expected_review_id"
+        "expected_review_id",
+        "expected_epoch"
       ],
       "additionalProperties": false
     },
@@ -599,13 +631,18 @@
         "retry": {
           "type": "boolean",
           "description": "Explicitly retry a failed attempt; successful evidence is reused."
+        },
+        "expected_epoch": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
         "task_id",
         "expected_ir_id",
         "expected_experiment_id",
-        "expected_review_id"
+        "expected_review_id",
+        "expected_epoch"
       ],
       "additionalProperties": false
     },

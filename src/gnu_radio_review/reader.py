@@ -83,7 +83,7 @@ def load_reader(
         if binding:
             context["write_basis"] = {
                 "expected_epoch": binding["epoch"], "expected_task_spec_id": spec["task_spec_id"],
-                "expected_experiment_id": workflow["artifact_refs"].get("experiment_id"),
+                "expected_experiment_id": workflow.get("retained_experiment_id") or workflow["artifact_refs"].get("experiment_id"),
             }
     elif scope == "original":
         from gnu_radio_flowgraph_ir.current import read_active_ir
@@ -106,6 +106,8 @@ def load_reader(
     if scope == "original":
         from .workflow_control import recovery_evidence
         context.update(recovery_evidence(state_dir, scope))
+        from gnu_radio_dsp_experiment.verification import review_candidate
+        review_candidate(state_dir, context, index, environment)
     if stage == "experiment_design":
         from .planner_stage import stage_context
 
@@ -139,7 +141,12 @@ def load_reader(
 def require_approval(
     state_dir: Path, scope: str, review_id: str, index: Path, environment: Path
 ) -> None:
-    if not load_reader(state_dir, scope, index, environment).covered(review_id):
+    if scope == "experiment":
+        from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
+        reader = DspExperimentWorkflow(state_dir, state_dir.name, index, environment).evidence_reader(scope)
+    else:
+        reader = load_reader(state_dir, scope, index, environment)
+    if not reader.covered(review_id):
         raise EvidenceError(
             "current approval needs a complete-evidence review",
             scope=scope,
@@ -195,6 +202,7 @@ def _pins(state_dir: Path, index: Path, environment: Path, dependencies=()) -> s
             "gnu_radio_dsp_experiment/burst.py",
             "gnu_radio_flowgraph_ir/file_formats.py",
             "gnu_radio_dsp_experiment/measurements.py",
+            "gnu_radio_dsp_experiment/verification.py",
             "gnu_radio_grc/templates.py",
             "gnu_radio_validation/__init__.py",
         )
@@ -292,7 +300,8 @@ def page_reader(
             "context_id": reader.context_id,
             "content": reader.content,
         }
-        write_pointer(base / f"{reader.context_id}.json", value)
+        from .evidence import save_context
+        save_context(state_dir, reader.context_id, value)
         write_pointer(
             base / f"current-{reader.stage if scope != 'task' else 'task'}.json", value
         )

@@ -336,12 +336,13 @@ class WorkflowTransitionsTests(unittest.TestCase):
         )
         after = tasks.snapshot(self.workflow.task_id)
         self.assertIsNone(after["integrity_error"])
-        for stage in ("original_review", "experiment", "experiment_review"):
-            self.assertEqual("invalidated", after["stages"][stage]["status"])
+        self.assertEqual("invalidated", after["stages"]["original_review"]["status"])
+        for stage in ("experiment", "experiment_review"):
+            self.assertEqual("retained", after["stages"][stage]["status"])
         for stage in ("simulation", "delivery"):
             self.assertEqual("pending", after["stages"][stage]["status"])
 
-    def test_ir_edit_still_invalidates_completed_simulation_and_delivery(self):
+    def test_ir_edit_retains_evidence_and_invalidates_current_delivery(self):
         with (
             patch.object(
                 GrcCompiler, "command", side_effect=fixtures._compiled_command
@@ -380,14 +381,10 @@ class WorkflowTransitionsTests(unittest.TestCase):
         self.assertIsNone(after["integrity_error"])
         self.assertIsNone(after["simulation"])
         self.assertIsNone(after["delivery"])
-        for stage in (
-            "original_review",
-            "experiment",
-            "experiment_review",
-            "simulation",
-            "delivery",
-        ):
+        for stage in ("original_review", "delivery"):
             self.assertEqual("invalidated", after["stages"][stage]["status"])
+        for stage in ("experiment", "experiment_review", "simulation"):
+            self.assertEqual("retained", after["stages"][stage]["status"])
 
 
 class AttemptTests(unittest.TestCase):

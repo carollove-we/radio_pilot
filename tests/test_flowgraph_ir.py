@@ -12,7 +12,6 @@ from pathlib import Path
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.cli import main as flowgraph_main
 
-
 BLOCK_INDEX = {
     "schema_version": "gnu-radio-block-index/v1",
     "snapshot_id": "blocks-real",
@@ -460,7 +459,10 @@ class FlowgraphIrCliTests(unittest.TestCase):
             self.assertEqual(2, second["active_ir"]["epoch"])
             self.assertNotEqual(first["artifact"]["ir_id"], second["artifact"]["ir_id"])
             self.assertEqual(before, immutable.read_bytes())
-            self.assertTrue(all(not (state / name).exists() for name in pointer_names))
+            for name in ("dsp-review.json", "reviewer-clearance.json"):
+                self.assertFalse((state / name).exists())
+            for name in ("dsp-experiment.json", "dsp-experiment-review.json", "dsp-analysis.json"):
+                self.assertTrue((state / name).exists())
 
             (state / "reviewer-clearance.json").write_text("{}", encoding="utf-8")
             repeated = emit(rebased_document)

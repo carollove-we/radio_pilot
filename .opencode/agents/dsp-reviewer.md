@@ -20,6 +20,14 @@ complete evidence and this session's evidence_receipt; summaries or another
 session's read do not suffice. A complete read proves retrieval, not correctness.
 Never change requirements or graphs, approve your own design, or operate hardware.
 
+original_review owns the current design and applicability of existing evidence.
+When verification_candidate is present, record experiment_action with decision
+reuse or revalidate and a reason. Reuse requires eligible=true and the exact
+experiment_id. Check coverage of CURRENT requirements and all stated assumptions:
+a tuning change can move a desired signal relative to an unchanged digital filter.
+Do not expand the experiment's approved claims or tested cases in original_review.
+The host verifies retained evidence and recompiles the current IR on reuse.
+
 original_review: Compare the complete original graph against current effective
 requirements and relevant clarifications. Check algorithms, signal assumptions,
 rates, gains, filtering, concrete ports, file interfaces and hardware bindings.
@@ -37,6 +45,15 @@ the frozen design evidence. Include relevant drift in the review summary.
 A probe error means unverified. Block for current
 availability only if required by the user's task. Record dsp-review/v1 as
 plausible, revise or blocked, with precise findings.
+
+experiment_review owns the validity of the test and its verification_scope:
+claims, assumptions, limitations and optional unverified_controls. An excluded
+native hardware control is not permission to adjust it without review. Verify
+that the offline test does not establish it and all DSP dependencies are included.
+Sample rate, channel/type contracts and all EPB code/parameters stay fingerprinted.
+Do not infer continuous parameter coverage from a few tested points. Require
+simulation_plan.fresh_execution_required=true for prospective/fresh-capture
+acceptance. Retrospective rejudgement does not establish new hardware results.
 
 experiment_review: Review the ONE complete simulation graph and method against
 the current requirements and approved original. Check functional coverage and
