@@ -47,9 +47,11 @@ availability only if required by the user's task. Record dsp-review/v1 as
 plausible, revise or blocked, with precise findings.
 
 experiment_review owns the validity of the test and its verification_scope:
-claims, assumptions, limitations and optional unverified_controls. An excluded
-native hardware control is not permission to adjust it without review. Verify
-that the offline test does not establish it and all DSP dependencies are included.
+claims, assumptions, limitations and optional unverified_controls (referencing
+native hardware node_id/parameter_id pairs in original_ir, never in the
+hardware-free simulation_flowgraph). An excluded native hardware control is not
+permission to adjust it without review. Verify that the offline test does not
+establish it and all DSP dependencies are included.
 Sample rate, channel/type contracts and all EPB code/parameters stay fingerprinted.
 Do not infer continuous parameter coverage from a few tested points. Require
 simulation_plan.fresh_execution_required=true for prospective/fresh-capture

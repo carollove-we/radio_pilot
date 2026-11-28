@@ -159,14 +159,25 @@ def subject(original, scope, index, environment, dependencies):
             exists = path.is_file()
             value["file_exists"] = exists
             value["sha256"] = file_digest(path) if exists else asset.get("sha256")
+        elif asset["direction"] == "output":
+            # Offline simulation always redirects outputs to task-private paths;
+            # output filename/directory changes are checked by original review
+            # and delivery/Runner gates, while extension and format contracts
+            # remain fingerprinted here.
+            raw_path = value.pop("path", "")
+            value["suffix"] = Path(raw_path).suffix.lower() if isinstance(raw_path, str) else ""
         declared.append(value)
+
+    binding = original.get("hardware_binding")
+    if isinstance(binding, dict):
+        binding = {key: value for key, value in binding.items() if key != "notes"}
 
     basis = {
         "nodes": normalized,
         "connections": original["connections"],
         "assets": declared,
         "target": original["target"],
-        "hardware_binding": original.get("hardware_binding"),
+        "hardware_binding": binding,
         "ports": FlowgraphReferenceValidator().resolve_ports(original, index),
         "block_definitions": definitions,
         "gnuradio_version": environment.get("gnuradio_version"),

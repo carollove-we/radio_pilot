@@ -621,7 +621,7 @@
           }
         }
       },
-      "description": "Analyst-authored claims and applicability assumptions, approved in experiment review. unverified_controls explicitly identifies native hardware controls not established by the offline experiment; all other design dependencies remain fingerprinted."
+      "description": "Analyst-authored claims and applicability assumptions, approved in experiment review. unverified_controls explicitly identifies native hardware node_id/parameter_id pairs from original_ir (not the hardware-free simulation_flowgraph) whose effects the offline experiment does not establish; all other design dependencies remain fingerprinted."
     }
   },
   "$defs": {

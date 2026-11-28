@@ -34,7 +34,7 @@ async function callRunner(
 
 export const run = jsonTool("gnu-radio-runner_run", {
   description:
-    "Run the selected delivered flowgraph on direct user request. Call action=preflight first to verify bound files and show the direct output paths and overwrite/append modes, with duration_seconds if requested. Starting replaces this task’s previous logs/report; files are written directly to IR destinations and partial files are kept on failure. Pass question_args verbatim to the native question tool. After approval, call action=run with confirmation_id. wait_policy=auto waits for finite graphs or a duration, otherwise returns starting/running and run_id. Use wait or background explicitly when needed. completion_policy controls GUI EOF versus window close. Duration is an independent maximum. Finished calls return logs and verified outputs. Query background results with runner_get.",
+    "Run the selected delivered flowgraph on direct user request. Call action=preflight first to verify bound files and show the direct output paths and overwrite/append modes, with duration_seconds if requested. Starting replaces this task’s previous logs/report; files are written directly to IR destinations and partial files are kept on failure. Pass question_args verbatim to the native question tool. After approval, call action=run with confirmation_id. wait_policy=auto waits for finite graphs or a duration, otherwise returns starting/running and run_id. Use wait or background explicitly when needed. completion_policy controls GUI EOF versus window close. Duration is an independent maximum. Finished calls return logs and verified outputs (including inline content or bounded preview for JSON/CSV/text outputs). Query background results with runner_get.",
 
   async execute({ task_id, ...request }, context) {
     return callRunner(task_id, request, context);
@@ -52,7 +52,7 @@ export const stop = jsonTool("gnu-radio-runner_stop", {
 
 export const get = jsonTool("gnu-radio-runner_get", {
   description:
-    "Read a flowgraph run without restarting it. Supply the current run_id, or omit it to discover the active/latest run. Old IDs return RUN_EXPIRED after a newer run starts. Returns starting/running/awaiting_window_close with current logs, or the persisted outcome, verified outputs and log tails after completion. No output files is a valid result.",
+    "Read a flowgraph run without restarting it. Supply the current run_id, or omit it to discover the active/latest run. Old IDs return RUN_EXPIRED after a newer run starts. Returns starting/running/awaiting_window_close with current logs, or the persisted outcome, verified outputs (with inline content or bounded preview for JSON/CSV/text outputs) and log tails after completion. No output files is a valid result.",
   async execute({ task_id, ...request }, context) {
     return callRunner(task_id, { action: "get", ...request }, context);
   },

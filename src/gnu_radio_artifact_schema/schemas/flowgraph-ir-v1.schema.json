@@ -228,9 +228,11 @@
       }
     },
     "parameter_binding": {
+      "description": "Parameter value binding. Use catalog_symbol (not literal) for any catalog block parameter with non-empty options and dtype enum or raw (except boolean True/False literals).",
       "oneOf": [
         {
           "type": "object",
+          "description": "Typed constant value for numeric, string, boolean, null, or numeric-array parameters that do not select from catalog options.",
           "additionalProperties": false,
           "required": ["kind", "value_type", "value"],
           "properties": {
@@ -260,6 +262,7 @@
         },
         {
           "type": "object",
+          "description": "Exact option key from blocks_describe parameters[].options; required for catalog enum/raw parameters with non-empty options (e.g., type, waveform, filter_source, gain1, rf_port_select).",
           "additionalProperties": false,
           "required": ["kind", "value"],
           "properties": {

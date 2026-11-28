@@ -49,7 +49,11 @@ Convert a user-specified run duration to duration_seconds for preflight.
 Any duration change requires a fresh preflight and approval.
 Auto waiting uses the graph lifecycle and duration; wait_policy can select wait
 or background during preflight. Use runner_get to query a background run and
-runner_stop with its run_id to stop it. Report from the returned evidence.
+runner_stop with its run_id to stop it. Report from the returned evidence:
+small JSON/CSV/text outputs written by the run are returned inline in
+outputs[].content (larger files include bounded outputs[].content_preview and
+content_truncated=true). Never delegate simulation-analyst merely to read
+output files.
 If preflight fails or approval is declined, report the reason and stop.
 On a request to stop the selected flowgraph, call gnu-radio-runner_stop with its run_id and use
 the returned runtime logs to report the result.
@@ -106,7 +110,10 @@ hardware_preflight capabilities before choosing hardware parameters.
 
 Author the entire IR, with a description for each node, typed
 literal/variable_ref/asset_ref/catalog_symbol bindings, every required parameter,
-exact ports and provenance. Python snippets
+exact ports and provenance. Use kind='catalog_symbol' (never 'literal') with the
+exact option string for any catalog block parameter whose blocks_describe entry
+has non-empty options (enum/raw, such as type, waveform, filter_source, gain1,
+rf_port_select), except boolean True/False literals. Python snippets
 are not parameter values. Set validation.status=not_run; emit validates schema
 and references, not DSP correctness. Correct rejected documents before emitting
 again using the current task_binding.epoch as expected_epoch. Preserve the returned parent task_id.

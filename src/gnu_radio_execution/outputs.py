@@ -9,6 +9,78 @@ from gnu_radio_flowgraph_ir.file_formats import encodings
 from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_validation import file_digest
 
+MAX_INLINE_BYTES = 8_192
+PREVIEW_BYTES = 2_048
+MAX_JSON_SUMMARY_BYTES = 262_144
+MAX_JSON_SUMMARY_KEYS = 32
+_TEXT_FORMATS = {"csv", "txt", "text", "tsv"}
+
+
+def _json_summary(value):
+    if isinstance(value, dict):
+        keys = list(value.keys())
+        return {
+            "type": "object",
+            "key_count": len(keys),
+            "keys": keys[:MAX_JSON_SUMMARY_KEYS],
+        }
+    if isinstance(value, list):
+        return {"type": "array", "length": len(value)}
+    return {"type": type(value).__name__}
+
+
+def _observe_content(path, state, encoding):
+    """Return bounded inline content or preview for updated JSON/text outputs."""
+    if state["bytes"] == 0:
+        return {}
+    suffix = path.suffix.lower()
+    is_json = "json" in encoding or suffix == ".json"
+    text_format = next((fmt for fmt in sorted(encoding) if fmt in _TEXT_FORMATS), None)
+    if text_format is None and suffix in {".csv", ".txt", ".tsv"}:
+        text_format = suffix.lstrip(".")
+    if not is_json and text_format is None:
+        return {}
+    if is_json:
+        if state["bytes"] <= MAX_INLINE_BYTES:
+            try:
+                parsed = json.loads(path.read_bytes().decode("utf-8"))
+            except (ValueError, UnicodeError):
+                return {}
+            return {
+                "content": parsed,
+                "content_format": "json",
+                "content_truncated": False,
+            }
+        with path.open("rb") as stream:
+            preview = stream.read(PREVIEW_BYTES).decode("utf-8", errors="replace")
+        result = {
+            "content_format": "json",
+            "content_truncated": True,
+            "content_preview": preview,
+        }
+        if state["bytes"] <= MAX_JSON_SUMMARY_BYTES:
+            try:
+                parsed = json.loads(path.read_bytes().decode("utf-8"))
+            except (ValueError, UnicodeError):
+                pass
+            else:
+                result["content_summary"] = _json_summary(parsed)
+        return result
+    limit = MAX_INLINE_BYTES if state["bytes"] <= MAX_INLINE_BYTES else PREVIEW_BYTES
+    with path.open("rb") as stream:
+        text = stream.read(limit).decode("utf-8", errors="replace")
+    if state["bytes"] <= MAX_INLINE_BYTES:
+        return {
+            "content": text,
+            "content_format": text_format,
+            "content_truncated": False,
+        }
+    return {
+        "content_format": text_format,
+        "content_truncated": True,
+        "content_preview": text,
+    }
+
 
 def _file_state(path):
     if path.resolve() != path:
@@ -153,6 +225,7 @@ class RunOutputs:
                         reasons = self._incomplete(item, path, state, metrics, error)
                         if reasons:
                             value.update(status="incomplete", issues=reasons)
+                        value.update(_observe_content(path, state, encoding))
                     after = path.stat()
                     if (
                         after.st_ino,

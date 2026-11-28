@@ -65,7 +65,7 @@ class VerificationReuseTests(unittest.TestCase):
             **evidence_args(self.workflow, "experiment"),
         )
 
-    def edit(self, change=None):
+    def edit(self, change=None, expected_epoch=2):
         raw = read_object(self.workflow.state_dir / "flowgraph-ir.json")
         raw.pop("artifact")
         if change:
@@ -83,7 +83,7 @@ class VerificationReuseTests(unittest.TestCase):
                     "--environment",
                     str(self.workflow.environment),
                     "--expected-epoch",
-                    "2",
+                    str(expected_epoch),
                     "--document",
                     json.dumps(raw),
                 ]
@@ -467,6 +467,66 @@ class VerificationReuseTests(unittest.TestCase):
         self.assertTrue(self.workflow.evidence_reader("original").covered(review_id))
         self.assertNotEqual(self.receipt["experiment_id"], receipt["experiment_id"])
 
+    def test_renaming_output_asset_filename_remains_eligible_for_reuse(self):
+        state = self.workflow.state_dir
+
+        def rename_output(graph):
+            for asset in graph["assets"]:
+                if asset["direction"] == "output":
+                    original_path = Path(asset["path"])
+                    asset["path"] = str(
+                        original_path.with_name(
+                            original_path.stem + "_v2" + original_path.suffix
+                        )
+                    )
+
+        original = self.edit(rename_output)
+        reader = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        self.assertTrue(
+            reader.content["verification_candidate"]["eligible"],
+            reader.content["verification_candidate"],
+        )
+        with patch.object(
+            ExperimentRunner,
+            "host_command",
+            side_effect=AssertionError("simulation must not rerun"),
+        ):
+            code, _, error = self.original_review("reuse")
+        self.assertEqual(0, code, error)
+        delivery = read_object(
+            self.workflow.experiment_directory(self.workflow.experiment())
+            / "delivery.json"
+        )
+        self.assertEqual(original["artifact"]["ir_id"], delivery["flowgraph_ir_id"])
+        self.assertEqual("release", stage_context(state)["phase"])
+
+    def test_hardware_binding_notes_edit_remains_eligible_for_reuse(self):
+        state = self.workflow.state_dir
+
+        def edit_notes(graph):
+            graph["hardware_binding"]["notes"] = "Updated descriptive hardware note only."
+
+        first = self.edit(edit_notes)
+        reader = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        self.assertTrue(
+            reader.content["verification_candidate"]["eligible"],
+            reader.content["verification_candidate"],
+        )
+
+        def edit_device(graph):
+            graph["hardware_binding"]["devices"] = [{"device_id": "sdr-1"}]
+            graph["lineage"] = {"parent_flowgraph_ir_id": first["artifact"]["ir_id"]}
+
+        self.edit(edit_device, expected_epoch=3)
+        reader = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        self.assertFalse(reader.content["verification_candidate"]["eligible"])
+
     def test_revise_original_review_does_not_freeze_stale_candidate(self):
         state = self.workflow.state_dir
         original = self.edit()
@@ -801,6 +861,51 @@ class ScopeDependencyTests(unittest.TestCase):
                 asset_file.unlink()
                 after = subject(graph, SCOPE, {"blocks": []}, {}, {})
             self.assertNotEqual(before, after)
+
+    def test_output_asset_stem_change_preserves_subject_but_suffix_or_format_change_invalidates(self):
+        graph = {
+            "target": {"backend": "grc", "gnuradio_version": "test"},
+            "hardware_binding": {"required": False, "devices": []},
+            "assets": [
+                {
+                    "id": "capture",
+                    "direction": "output",
+                    "kind": "file",
+                    "format": "cf32_le",
+                    "path": "outputs/capture_0.1.cf32",
+                    "metadata": {"channels": 1},
+                }
+            ],
+            "variables": [],
+            "nodes": [],
+            "connections": [],
+        }
+        with patch(
+            "gnu_radio_flowgraph_ir.validator.FlowgraphReferenceValidator.resolve_ports",
+            return_value={},
+        ):
+            baseline = subject(graph, SCOPE, {"blocks": []}, {}, {})
+            renamed = copy.deepcopy(graph)
+            renamed["assets"][0]["path"] = "other_dir/capture_0.2.cf32"
+            self.assertEqual(baseline, subject(renamed, SCOPE, {"blocks": []}, {}, {}))
+
+            changed_suffix = copy.deepcopy(graph)
+            changed_suffix["assets"][0]["path"] = "outputs/capture_0.1.wav"
+            self.assertNotEqual(
+                baseline, subject(changed_suffix, SCOPE, {"blocks": []}, {}, {})
+            )
+
+            changed_format = copy.deepcopy(graph)
+            changed_format["assets"][0]["format"] = "f32_le"
+            self.assertNotEqual(
+                baseline, subject(changed_format, SCOPE, {"blocks": []}, {}, {})
+            )
+
+            changed_metadata = copy.deepcopy(graph)
+            changed_metadata["assets"][0]["metadata"]["channels"] = 2
+            self.assertNotEqual(
+                baseline, subject(changed_metadata, SCOPE, {"blocks": []}, {}, {})
+            )
 
     def test_forged_clearance_experiment_action_is_rejected_by_resolver(self):
         from gnu_radio_review.clearance import ReviewerClearanceRecorder

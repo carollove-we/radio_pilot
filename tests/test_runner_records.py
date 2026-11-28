@@ -435,3 +435,94 @@ class task_1234567890abcdef:
                 flowgraph_ir_id="ir-test",
             )
         self.assertEqual([b""], observed_log)
+
+    def test_small_json_output_is_returned_inline_and_stale_json_is_not(self):
+        import json
+
+        self.target = self.root / "result.json"
+        payload = json.dumps({"peak_hz": 1000.0, "snr_db": 24.5, "ok": True}).encode()
+        runner = self.executor(payload=payload)
+        original_prepare = runner.prepare
+
+        def prepare_json():
+            ctx = original_prepare()
+            ctx["ir"]["assets"][0]["format"] = "json"
+            return ctx
+
+        runner.prepare = Mock(side_effect=prepare_json)
+        report = runner.run()
+        self.assertEqual("executed", report["outcome"], report)
+        output = report["outputs"][0]
+        self.assertEqual("json", output["content_format"])
+        self.assertFalse(output["content_truncated"])
+        self.assertEqual({"peak_hz": 1000.0, "snr_db": 24.5, "ok": True}, output["content"])
+        self.assertEqual(report, FinalFlowgraphExecutor.read(self.state, report["run_id"]))
+
+        # An untouched pre-existing JSON file must not be exposed as fresh output.
+        stale_runner = self.executor(emit=False)
+        stale_prepare = stale_runner.prepare
+        stale_runner.prepare = Mock(
+            side_effect=lambda: {
+                **stale_prepare(),
+                "ir": {
+                    **stale_prepare()["ir"],
+                    "assets": [{**stale_prepare()["ir"]["assets"][0], "format": "json"}],
+                },
+            }
+        )
+        stale = stale_runner.run()
+        self.assertEqual("unchanged", stale["outputs"][0]["status"])
+        self.assertNotIn("content", stale["outputs"][0])
+        self.assertNotIn("content_preview", stale["outputs"][0])
+
+    def test_large_json_invalid_json_and_csv_outputs_are_bounded_properly(self):
+        import json
+
+        from gnu_radio_execution.outputs import MAX_INLINE_BYTES, PREVIEW_BYTES
+
+        self.target = self.root / "large.json"
+        ctx = self.context()
+        ctx["ir"]["assets"][0]["format"] = "json"
+        outputs = RunOutputs(ctx)
+        big_data = {"meta": "ok", "items": list(range(2500))}
+        raw = json.dumps(big_data).encode()
+        self.assertGreater(len(raw), MAX_INLINE_BYTES)
+        self.target.write_bytes(raw)
+        observed = outputs.collect()["outputs"][0]
+        self.assertEqual("valid", observed["status"])
+        self.assertTrue(observed["content_truncated"])
+        self.assertNotIn("content", observed)
+        self.assertLessEqual(len(observed["content_preview"]), PREVIEW_BYTES)
+        self.assertEqual(
+            {"type": "object", "key_count": 2, "keys": ["meta", "items"]},
+            observed["content_summary"],
+        )
+
+        # Invalid JSON is marked incomplete without exposing bogus content.
+        self.target = self.root / "broken.json"
+        ctx = self.context()
+        ctx["ir"]["assets"][0]["format"] = "json"
+        outputs = RunOutputs(ctx)
+        self.target.write_bytes(b"{not valid json")
+        broken = outputs.collect()["outputs"][0]
+        self.assertEqual("incomplete", broken["status"])
+        self.assertNotIn("content", broken)
+
+        # Small CSV returns inline text; binary cf32 returns no content fields.
+        self.target = self.root / "table.csv"
+        ctx = self.context()
+        ctx["ir"]["assets"][0]["format"] = "csv"
+        outputs = RunOutputs(ctx)
+        self.target.write_text("freq_hz,db\n1000,-3.2\n", encoding="utf-8")
+        csv_obs = outputs.collect()["outputs"][0]
+        self.assertEqual("csv", csv_obs["content_format"])
+        self.assertFalse(csv_obs["content_truncated"])
+        self.assertEqual("freq_hz,db\n1000,-3.2\n", csv_obs["content"])
+
+        self.target = self.root / "iq.cf32"
+        ctx = self.context()
+        outputs = RunOutputs(ctx)
+        self.target.write_bytes(b"\x00" * 16)
+        iq_obs = outputs.collect()["outputs"][0]
+        self.assertNotIn("content", iq_obs)
+        self.assertNotIn("content_preview", iq_obs)

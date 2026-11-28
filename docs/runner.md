@@ -32,7 +32,7 @@ IR 输出 asset 的 `format` 与 `metadata` 定义文件约定。支持的可选
 | `channels` | 正整数；核验原始数据帧对齐或 WAV 通道数 |
 | `sample_rate_hz` | WAV 采样率；裸 IQ 文件自身不包含采样率，不能据此声称已实测采样率 |
 
-另外检查原始 CF32/F32 数据帧对齐、WAV 头与负载一致性、JSON 可解析性。格式有效与实测指标不等同于 DSP 或 RF 验收；未声明长度时，不能仅凭非空文件证明全部样本被消费。异常退出后的文件完整性未确认时标记 `incomplete`。
+另外检查原始 CF32/F32 数据帧对齐、WAV 头与负载一致性、JSON 可解析性。对本次新写入的 JSON/CSV/TXT 文本输出，8 KiB 以内直接随 `outputs[].content` 返回解析后的对象或文本（`content_truncated: false`）；超过 8 KiB 仅返回有界预览 `content_preview`（及中小 JSON 的顶层结构摘要 `content_summary`，`content_truncated: true`），不复制目标产物到内部目录。格式有效与实测指标不等同于 DSP 或 RF 验收；未声明长度时，不能仅凭非空文件证明全部样本被消费。异常退出后的文件完整性未确认时标记 `incomplete`。
 
 报告字段分别表达执行和文件状态：
 

@@ -97,7 +97,7 @@ function expectation(args: {
 
 export const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
   description:
-    "Submit one dsp-experiment/v3 with the complete hardware-free simulation_flowgraph, sourced requirements, generated fixtures, measurement code and frozen predictions. No core submission is used. Reviewer must approve the entire method before execution. External IQ is not a simulation fixture; no GRC is generated.",
+    "Submit one dsp-experiment/v3 with the complete hardware-free simulation_flowgraph, sourced requirements, generated fixtures, measurement code and frozen predictions. In simulation_flowgraph, catalog block parameters with non-empty options (e.g., type, waveform) must use kind='catalog_symbol' with the exact option string rather than kind='literal'. No core submission is used. Reviewer must approve the entire method before execution. External IQ is not a simulation fixture; no GRC is generated.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);

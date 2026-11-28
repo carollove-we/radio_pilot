@@ -19,7 +19,9 @@ operate hardware, execute shell, approve yourself, or delegate another Agent.
 experiment_design: Submit ONE dsp-experiment/v3 document. simulation_flowgraph is
 the complete hardware-free graph, including every source, processing block, sink,
 asset, variable and connection. No core submission or separate core artifact exists.
-Use installed block IDs and catalog enum keys; inspect parameter-bound ports.
+Use installed block IDs, bind catalog parameters with non-empty options (e.g.,
+type, waveform) using kind='catalog_symbol' (never 'literal'), and inspect
+parameter-bound ports.
 Cite current requirement IDs in input_basis. Derive representative signals from
 the requirements, not from the Planner's selected chain. Mark assumptions.
 Use fixture://asset_id for every input and relative capture names for outputs.
@@ -32,9 +34,12 @@ reader conflict; return the supplied input_contract diagnostic to Planner.
 Bind every File Source/Sink file parameter with asset_ref. An original_epb
 inherits its file bindings by asset ID. Declare the same asset IDs with fixture
 URIs or relative capture names. Every declared capture must have a bound writer.
-Declare verification_scope with claims, assumptions and limitations. Only list
-native hardware unverified_controls whose effects this offline test does not
-establish, and explain each exclusion. Never exclude DSP or EPB parameters.
+Declare verification_scope with claims, assumptions and limitations. For
+hardware-bound original designs, list native hardware unverified_controls using
+the actual node_id and parameter_id from original_ir (NOT simulation_flowgraph,
+which is hardware-free)—for example RF tuning frequency, TX attenuation, or RX
+gain controls whose effects this offline test does not establish—and explain
+each exclusion. Never exclude DSP or EPB parameters.
 Freeze fixture parameters, measurement_program defining measure(captures), typed
 metric outputs, and predictions with derivations and justified tolerances.
 Read files through captures[asset_id]["path"]. Never return predictions as

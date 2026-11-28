@@ -49,8 +49,11 @@ submission or core review is used. Only v3 experiments are supported; create a
 current design instead of resuming old core/v1/v2 or standalone simulation routes.
 
 Use the installed block search and describe tools for catalog blocks (use batch
-`queries` / `block_ids` to search or describe multiple blocks in one call). Create an
-Embedded Python Block directly in the original IR with `block_id: epy_block`, a
+`queries` / `block_ids` to search or describe multiple blocks in one call). For
+any catalog parameter whose `blocks_describe` entry has non-empty `options`
+(`enum`/`raw`, such as `type`, `waveform`, `filter_source`), bind it with
+`kind: "catalog_symbol"` and the exact option string rather than `kind: "literal"`.
+Create an Embedded Python Block directly in the original IR with `block_id: epy_block`, a
 node `description`, and the complete GNU Radio class in `embedded_python.source`.
 When multiple `epy_block` nodes in the original IR share the same Python class,
 declare `embedded_python` once on the first EPB node and set `original_epb` on
