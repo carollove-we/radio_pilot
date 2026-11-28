@@ -87,7 +87,10 @@ def verify_block(state, block_id, document):
 
         from .reads import load_item
         failure = load_item(state, document["failure_id"])
-        current_fault = failure.get("binding") == execution_binding(state)
+        current_fault = (
+            failure.get("kind") == "experiment-execution-failure/v1"
+            and failure.get("binding") == execution_binding(state)
+        )
     if (
         "epoch" in versions
         and filename == "dsp-review.json"

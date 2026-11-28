@@ -3,11 +3,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from gnu_radio_artifact_schema import validate_clearance_artifact
 from gnu_radio_artifacts import read_document
+from gnu_radio_artifacts.attempts import execution_lease
 from gnu_radio_environment.snapshots import load_snapshot
 from gnu_radio_flowgraph_ir.current import (
     invalidate_after,
@@ -184,7 +186,8 @@ def main(argv: list[str] | None = None) -> int:
             result = compare_environment(args.state_dir, args.index, args.environment, args.context_id)
             print(json.dumps(result, ensure_ascii=False))
             return 0
-        with task_state_lock(args.state_dir):
+        lease = execution_lease(args.state_dir) if args.command == "submit" else nullcontext()
+        with lease, task_state_lock(args.state_dir):
             return _run(args)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         json.dump({"error": type(error).__name__, "message": str(error),
@@ -238,6 +241,7 @@ def _run(args: argparse.Namespace) -> int:
         from .workflow_control import recovery_evidence
         context.update(recovery_evidence(args.state_dir, "original"))
         from gnu_radio_dsp_experiment.verification import (
+            original_approval_covered,
             review_candidate,
             validate_action,
         )
@@ -273,7 +277,7 @@ def _run(args: argparse.Namespace) -> int:
                       submitted["artifact"]["review_id"] == existing[0]["artifact"]["review_id"])
         if (existing is not None and existing[0]["verdict"] == "plausible"
                 and (context["hardware_review_issues"] or
-                     not (reaffirmed or reader.covered(existing[0]["artifact"]["review_id"])))):
+                     not (reaffirmed or original_approval_covered(args.state_dir, existing[0]["artifact"]["review_id"], reader)))):
             # Legacy approvals need complete current evidence before reuse.
             existing = None
         if args.command == "context":
@@ -304,7 +308,11 @@ def _run(args: argparse.Namespace) -> int:
                     args, flowgraph, review, index, environment, task_spec, active_ir,
                 ),
             }
-        elif existing is not None and submitted["verdict"] == existing[0]["verdict"]:
+        elif (
+            existing is not None
+            and submitted["verdict"] == existing[0]["verdict"]
+            and submitted.get("experiment_action") == existing[0].get("experiment_action")
+        ):
             review, path = existing
             result = {
                 **review,
@@ -343,11 +351,9 @@ def _run(args: argparse.Namespace) -> int:
             }
         if proof is not None:
             reader.bind(result["artifact"]["review_id"], proof)
-        if args.command == "submit" and submitted.get("verdict") == "plausible" and submitted.get("experiment_action", {}).get("decision") == "reuse":
-            from gnu_radio_artifacts.attempts import execution_lease
+        if args.command == "submit" and result.get("verdict") == "plausible" and result.get("experiment_action", {}).get("decision") == "reuse":
             from gnu_radio_dsp_experiment.verification import refresh_delivery
-            with execution_lease(args.state_dir):
-                delivery = refresh_delivery(args.state_dir, args.index, args.environment)
+            delivery = refresh_delivery(args.state_dir, args.index, args.environment)
             result["verification_reuse"] = delivery.get("verification_reuse") if delivery else None
             from gnu_radio_dsp_experiment.failures import current_failure, feedback
             failure = current_failure(args.state_dir)

@@ -83,7 +83,7 @@ def load_reader(
         if binding:
             context["write_basis"] = {
                 "expected_epoch": binding["epoch"], "expected_task_spec_id": spec["task_spec_id"],
-                "expected_experiment_id": workflow.get("retained_experiment_id") or workflow["artifact_refs"].get("experiment_id"),
+                "expected_experiment_id": workflow.get("current_experiment_id") or workflow["artifact_refs"].get("experiment_id"),
             }
     elif scope == "original":
         from gnu_radio_flowgraph_ir.current import read_active_ir
@@ -144,6 +144,9 @@ def require_approval(
     if scope == "experiment":
         from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
         reader = DspExperimentWorkflow(state_dir, state_dir.name, index, environment).evidence_reader(scope)
+    elif scope == "original":
+        from gnu_radio_dsp_experiment.verification import OriginalApprovalReader
+        reader = OriginalApprovalReader(state_dir, load_reader(state_dir, scope, index, environment))
     else:
         reader = load_reader(state_dir, scope, index, environment)
     if not reader.covered(review_id):

@@ -148,8 +148,7 @@
         },
         "mode": {
           "enum": [
-            "remeasured",
-            "rejudged"
+            "remeasured"
           ]
         }
       },

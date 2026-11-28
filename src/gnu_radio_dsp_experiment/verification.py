@@ -5,26 +5,73 @@ experiment's reviewed scope and deterministic dependencies cannot be expanded by
 that decision. Frozen source reports and read receipts are never rewritten.
 """
 
+from __future__ import annotations
+
 import copy
-import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from gnu_radio_artifacts import content_id, read_object
 from gnu_radio_flowgraph_ir.current import task_binding
 from gnu_radio_flowgraph_ir.embedded import EPB_ID, resolve_embedded_parameters
-from gnu_radio_flowgraph_ir.paths import absolute_path
+from gnu_radio_flowgraph_ir.paths import absolute_path, relative_path
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_review.evidence import EvidenceReader, digest
+from gnu_radio_review.hardware import HARDWARE_PREFIXES
 from gnu_radio_validation import file_digest
+
+_HARDWARE_INTERFACE_KEYS = (
+    "node_id",
+    "direction",
+    "channels",
+    "sample_rate_hz",
+    "cpu_format",
+    "otw_format",
+    "stream_args",
+    "filter_source",
+    "fpass_hz",
+    "fstop_hz",
+    "filter_path",
+)
 
 
 class RevalidationRequired(ValueError):
     """Evidence is intact but no longer applies to the current design/runtime."""
 
 
-def _resolved(value, variables):
+@dataclass(frozen=True)
+class FrozenSource:
+    """Explicit read-only handle to a frozen historical experiment and review."""
+
+    artifact: dict[str, Any]
+    review_id: str
+    original: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]] | None = None
+
+
+@dataclass(frozen=True)
+class FrozenApproval:
+    """Verified read-only snapshot of an approved review context."""
+
+    context_id: str
+    content: dict[str, Any]
+    review_id: str
+    scope: str
+
+    def covered(self, review_id: str) -> bool:
+        return review_id == self.review_id
+
+
+def _is_hardware_node(node: dict[str, Any], definition: dict[str, Any]) -> bool:
+    block_id = node.get("block_id", "")
+    return bool(
+        definition.get("semantics", {}).get("hardware_related")
+        or block_id.lower().startswith(tuple(HARDWARE_PREFIXES))
+    )
+
+
+def _resolved(value: dict[str, Any], variables: dict[str, Any]) -> dict[str, Any]:
     if value.get("kind") == "variable_ref":
         variable = variables[value["variable_id"]]
         return {
@@ -46,17 +93,17 @@ def subject(original, scope, index, environment, dependencies):
         key = control["node_id"], control["parameter_id"]
         node = nodes.get(key[0], {})
         definition = blocks.get(node.get("block_id"), {})
-        hardware = definition.get("semantics", {}).get("hardware_related")
         if (
             key in ignored
             or node.get("block_id") == EPB_ID
-            or not hardware
+            or not _is_hardware_node(node, definition)
             or key[1] not in node.get("parameters", {})
         ):
             raise ValueError(
                 "verification scope may exclude only existing native hardware controls, never DSP/EPB parameters"
             )
         ignored.add(key)
+
     normalized = []
     for node in original["nodes"]:
         parameters = node["parameters"]
@@ -76,6 +123,7 @@ def subject(original, scope, index, environment, dependencies):
         if node.get("original_epb"):
             item["original_epb"] = node["original_epb"]
         normalized.append(item)
+
     definitions = {}
     for name in {n["block_id"] for n in original["nodes"]} - {EPB_ID}:
         block = blocks[name]
@@ -83,6 +131,7 @@ def subject(original, scope, index, environment, dependencies):
         definitions[name] = (
             file_digest(source) if source.is_file() else content_id("block", block)
         )
+
     interfaces = []
     if ignored:
         from gnu_radio_hardware.configuration import requests
@@ -95,29 +144,23 @@ def subject(original, scope, index, environment, dependencies):
                 "unverified controls require a known hardware stream interface"
             )
         # Tuning controls may be outside an offline claim. The sample clock,
-        # channels and stream representation remain part of every such claim.
+        # channels, stream representation, and hardware FIR/filter settings
+        # remain part of every such claim.
         interfaces = [
-            {
-                key: device.get(key)
-                for key in (
-                    "node_id",
-                    "direction",
-                    "channels",
-                    "sample_rate_hz",
-                    "cpu_format",
-                )
-            }
+            {key: device.get(key) for key in _HARDWARE_INTERFACE_KEYS if key in device}
             for device in devices
         ]
+
     declared = []
     for asset in original["assets"]:
         value = copy.deepcopy(asset)
         if asset["direction"] == "input":
             path = absolute_path(asset["path"])
-            value["sha256"] = (
-                file_digest(path) if path.is_file() else asset.get("sha256")
-            )
+            exists = path.is_file()
+            value["file_exists"] = exists
+            value["sha256"] = file_digest(path) if exists else asset.get("sha256")
         declared.append(value)
+
     basis = {
         "nodes": normalized,
         "connections": original["connections"],
@@ -160,23 +203,21 @@ def execution_basis(graph, document, dependencies, index):
     )
 
 
-def _context(state, review_id):
+def _load_snapshot(state: Path, review_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     proof = read_object(state / "review-evidence" / "approvals" / f"{review_id}.json")
-    content = read_object(
-        state / "review-evidence" / "contexts" / f"{proof['context_id']}.json"
-    )["content"]
-    if digest(content) != proof["context_id"]:
-        raise ValueError("frozen review context was modified")
-    return proof, content
-
-
-def frozen_reader(state, review_id):
-    proof, content = _context(state, review_id)
-    reader = EvidenceReader(
-        state, proof["scope"], content, content["task_spec"], assembled=True
-    )
     snapshot = read_object(
         state / "review-evidence" / "contexts" / f"{proof['context_id']}.json"
+    )
+    if digest(snapshot["content"]) != proof["context_id"]:
+        raise ValueError("frozen review context was modified")
+    return proof, snapshot
+
+
+def frozen_reader(state: Path, review_id: str) -> FrozenApproval:
+    proof, snapshot = _load_snapshot(state, review_id)
+    content = snapshot["content"]
+    reader = EvidenceReader(
+        state, proof["scope"], content, content["task_spec"], assembled=True
     )
     saved = snapshot.get("approvals", {}).get(review_id)
     if saved:
@@ -193,22 +234,12 @@ def frozen_reader(state, review_id):
         valid = reader.covered(review_id)
     if not valid:
         raise ValueError(
-            "source experiment lacks a complete independent review receipt"
+            "source review lacks a complete independent review receipt"
         )
-    return FrozenApproval(reader.context_id, reader.content, review_id)
+    return FrozenApproval(reader.context_id, reader.content, review_id, proof["scope"])
 
 
-@dataclass(frozen=True)
-class FrozenApproval:
-    context_id: str
-    content: dict
-    review_id: str
-
-    def covered(self, review_id):
-        return review_id == self.review_id
-
-
-def _expand(content):
+def _expand(content: dict[str, Any]) -> dict[str, Any]:
     def visit(value, stack=()):
         if isinstance(value, dict):
             if set(value) == {"$ref"} and value["$ref"].startswith("#/definitions/"):
@@ -222,6 +253,46 @@ def _expand(content):
         )
 
     return visit(content)
+
+
+def _without_candidate(content: dict[str, Any]) -> dict[str, Any]:
+    expanded = _expand(content)
+    return {
+        key: value
+        for key, value in expanded.items()
+        if key not in {"verification_candidate", "definitions"}
+    }
+
+
+def original_approval_covered(
+    state: Path, review_id: str, live_reader: EvidenceReader
+) -> bool:
+    """Verify an original review approval even after downstream experiment edits."""
+    if live_reader.covered(review_id):
+        return True
+    try:
+        frozen = frozen_reader(state, review_id)
+    except (OSError, ValueError, KeyError):
+        return False
+    if frozen.scope != "original":
+        return False
+    return _without_candidate(frozen.content) == _without_candidate(live_reader.content)
+
+
+class OriginalApprovalReader:
+    """Adapter around an original-scope EvidenceReader supporting frozen coverage."""
+
+    def __init__(self, state: Path, live_reader: EvidenceReader):
+        self._state = state
+        self._live = live_reader
+        self.context_id = live_reader.context_id
+        self.content = live_reader.content
+
+    def covered(self, review_id: str) -> bool:
+        return original_approval_covered(self._state, review_id, self._live)
+
+    def __getattr__(self, name: str):
+        return getattr(self._live, name)
 
 
 def source_workflow(workflow, reference):
@@ -245,15 +316,36 @@ def source_workflow(workflow, reference):
         raise ValueError("source experiment identity changed")
     from .workflow import DspExperimentWorkflow
 
-    source = DspExperimentWorkflow(
-        workflow.state_dir, workflow.task_id, workflow.block_index, workflow.environment
+    inherited_original = (
+        workflow.frozen_source.original if workflow.frozen_source else None
     )
-    source._evidence_artifact = artifact
-    source._evidence_review_id = reference["review_id"]
-    if getattr(workflow, "_verification_original", None):
-        source._verification_original = workflow._verification_original
-        source.original = lambda: source._verification_original
-    return source
+    return DspExperimentWorkflow(
+        workflow.state_dir,
+        workflow.task_id,
+        workflow.block_index,
+        workflow.environment,
+        frozen_source=FrozenSource(
+            artifact=artifact,
+            review_id=reference["review_id"],
+            original=inherited_original,
+        ),
+    )
+
+
+def current_delivery(
+    workflow, experiment: dict[str, Any], original: dict[str, Any], clearance: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Return delivery.json only when it binds the active IR and clearance."""
+    path = workflow.experiment_directory(experiment) / "delivery.json"
+    if not path.is_file():
+        return None
+    delivery = read_object(path)
+    if (
+        delivery.get("flowgraph_ir_id") != original["artifact"]["ir_id"]
+        or delivery.get("original_clearance_id") != clearance["artifact"]["clearance_id"]
+    ):
+        return None
+    return delivery
 
 
 def current_application(workflow, artifact, original=None, clearance=None):
@@ -276,10 +368,6 @@ def current_application(workflow, artifact, original=None, clearance=None):
         raise ValueError("experiment cannot be reused across session/task identities")
     if origin["epoch"] > current["epoch"]:
         raise ValueError("experiment origin is newer than the current task epoch")
-    if artifact["document"]["simulation_plan"].get("fresh_execution_required"):
-        raise RevalidationRequired(
-            "prospective verification requires a fresh execution"
-        )
     action = clearance.get("experiment_action", {})
     if (
         action.get("decision") != "reuse"
@@ -316,6 +404,14 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
     if not path.is_file():
         return None
     artifact = read_object(path)
+    origin, current = artifact["artifact"].get("task_binding"), task_binding(state)
+    # An experiment created for the active IR and epoch is current work, not a
+    # cross-design reuse candidate.
+    if (
+        artifact["document"]["flowgraph_ir_id"] == original["artifact"]["ir_id"]
+        and origin == current
+    ):
+        return None
     identity = artifact["artifact"]["experiment_id"]
     base = state / "dsp-experiments" / identity
     info = {
@@ -325,7 +421,6 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
         "eligible": False,
     }
     try:
-        origin, current = artifact["artifact"].get("task_binding"), task_binding(state)
         if origin != current and (
             not origin
             or not current
@@ -338,8 +433,6 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
         review = read_object(state / "dsp-experiment-review.json")
         report = read_object(base / "simulation" / "report.json")
         analysis = read_object(state / "dsp-analysis.json")
-        if artifact["document"]["simulation_plan"].get("fresh_execution_required"):
-            raise ValueError("prospective verification requires a fresh execution")
         expected = subject(
             original, info["verification_scope"], index, environment, dependencies
         )
@@ -365,21 +458,27 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
             from .workflow import DspExperimentWorkflow
 
             source = DspExperimentWorkflow(
-                state, state.name, workflow.block_index, workflow.environment
+                state,
+                state.name,
+                workflow.block_index,
+                workflow.environment,
+                frozen_source=FrozenSource(
+                    artifact=artifact,
+                    review_id=review["review_id"],
+                    original=(
+                        original,
+                        {
+                            "artifact": {
+                                "clearance_id": artifact["artifact"][
+                                    "original_clearance_id"
+                                ]
+                            }
+                        },
+                        index,
+                        environment,
+                    ),
+                ),
             )
-            source._evidence_artifact = artifact
-            source._evidence_review_id = review["review_id"]
-            source._verification_original = (
-                original,
-                {
-                    "artifact": {
-                        "clearance_id": artifact["artifact"]["original_clearance_id"]
-                    }
-                },
-                index,
-                environment,
-            )
-            source.original = lambda: source._verification_original
             verified = source.run_get()
             if verified["report_id"] != report["report_id"] or analysis[
                 "analysis_id"
@@ -404,35 +503,6 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
     return info
 
 
-def attach_candidate(state, context, index, environment, dependencies, workflow=None):
-    """A first review's applicability evidence stays frozen across test-only edits."""
-    for name, field in (
-        ("dsp-review.json", "artifact"),
-        ("reviewer-clearance.json", None),
-    ):
-        path = state / name
-        if not path.is_file():
-            continue
-        review = read_object(path)
-        if review.get("review_state_id") == context["review_state_id"]:
-            try:
-                _, prior = _context(
-                    state, review[field]["review_id"] if field else review["review_id"]
-                )
-                if "verification_candidate" in prior:
-                    context["verification_candidate"] = _expand(prior)[
-                        "verification_candidate"
-                    ]
-                return
-            except (OSError, ValueError, KeyError):
-                pass
-    available = candidate(
-        state, context["flowgraph_ir"], index, environment, dependencies, workflow
-    )
-    if available is not None:
-        context["verification_candidate"] = available
-
-
 def review_candidate(state, context, index_path, environment_path):
     from gnu_radio_environment.snapshots import load_snapshot
 
@@ -440,14 +510,16 @@ def review_candidate(state, context, index_path, environment_path):
 
     workflow = DspExperimentWorkflow(state, state.name, index_path, environment_path)
     environment = load_snapshot(environment_path, context["environment_snapshot_id"])
-    attach_candidate(
+    available = candidate(
         state,
-        context,
+        context["flowgraph_ir"],
         read_object(index_path),
         environment,
         workflow.execution_dependencies(),
         workflow,
     )
+    if available is not None:
+        context["verification_candidate"] = available
 
 
 def validate_action(state, context, action):
@@ -475,10 +547,18 @@ def refresh_delivery(state, index, environment):
 
 
 def execution_source(workflow, current, document, graph):
+    """Identify reusable verified captures for a method revision of the same IR."""
     if (
         not current
         or document["simulation_plan"].get("fresh_execution_required")
         or current["document"]["simulation_plan"].get("fresh_execution_required")
+    ):
+        return None
+    # Capture reuse applies only to experiment-method revisions of the same IR
+    # and task generation, never across a revalidate decision on a new IR.
+    if (
+        current["document"]["flowgraph_ir_id"] != document["flowgraph_ir_id"]
+        or current["artifact"].get("task_binding") != task_binding(workflow.state_dir)
     ):
         return None
     metadata = current["artifact"].get("verification", {})
@@ -494,7 +574,9 @@ def execution_source(workflow, current, document, graph):
         reference = current["artifact"].get("execution_source")
         if reference is None:
             review = read_object(workflow.state_dir / "dsp-experiment-review.json")
-            proof, _ = _context(workflow.state_dir, review["review_id"])
+            if review["document"]["experiment_id"] != identity:
+                return None
+            proof, _ = _load_snapshot(workflow.state_dir, review["review_id"])
             report = read_object(
                 workflow.experiment_directory(current) / "simulation" / "report.json"
             )
@@ -520,22 +602,19 @@ def execution_source(workflow, current, document, graph):
 
 
 def reassess(workflow, experiment, review, compilation, inputs, outputs, stage):
-    """Derive new observations/judgement from verified old captures, explicitly."""
-    from gnu_radio_artifacts import utc_now
+    """Re-evaluate measurements and predictions from verified saved captures."""
     from gnu_radio_artifacts.attempts import (
+        attempt_directory,
         attempt_workspace,
         new_attempt,
         publish_attempt,
     )
-    from gnu_radio_artifacts.storage import write_immutable
 
-    from .measurements import measure_program
-    from .workflow import _capture_contract, _prediction_checks, _simulation_outcome
+    from .workflow import _finalize_simulation_attempt
 
-    source = source_workflow(workflow, experiment["artifact"]["execution_source"])
+    source_ref = experiment["artifact"]["execution_source"]
+    source = source_workflow(workflow, source_ref)
     report = source.run_get()
-    from gnu_radio_artifacts.attempts import attempt_directory
-
     source_dir = attempt_directory(
         source.experiment_directory(source.experiment()) / "simulation", report
     )
@@ -551,56 +630,23 @@ def reassess(workflow, experiment, review, compilation, inputs, outputs, stage):
             # Measurements receive a private copy so a faulty method cannot
             # corrupt the approved source capture through a hard link.
             shutil.copyfile(absolute_path(item["artifact"]), target)
-            item["artifact"] = str(destination / item["runtime_path"])
+            item["artifact"] = relative_path(destination / item["runtime_path"])
+            item["metrics"] = {}
+            item.pop("measurement_error", None)
         shutil.copyfile(source_dir / "runtime.log", folder / "runtime.log")
-        plan = experiment["document"]["simulation_plan"]
-        same_measurement = plan.get("measurement_program") == source.experiment()[
-            "document"
-        ]["simulation_plan"].get("measurement_program")
-        if same_measurement:
-            measurement = report.get("measurement")
-            if (source_dir / "measurement").exists():
-                shutil.copytree(source_dir / "measurement", folder / "measurement")
-        else:
-            metrics, measurement = measure_program(
-                plan, _capture_contract(outputs), folder
-            )
-            for item in observed:
-                item.pop("measurement_error", None)
-                item["metrics"] = metrics.get(item["asset_id"], {})
-                if measurement["status"] != "passed":
-                    item["measurement_error"] = measurement["error"]
-        for item in observed:
-            if file_digest(folder / item["runtime_path"]) != item["sha256"]:
-                error = ValueError("measurement program changed captured output")
-                error.details = {
-                    "failure_code": "MEASUREMENT_CAPTURE_CHANGED",
-                    "failure_owner": "analyst",
-                    "operation": "measurement",
-                }
-                raise error
-        checks = _prediction_checks(plan, observed)
-        value = {
-            "schema_version": "dsp-simulation-run/v1",
-            "task_id": workflow.task_id,
-            "attempt_id": attempt_id,
-            "experiment_id": experiment["artifact"]["experiment_id"],
-            "experiment_review_id": review["review_id"],
-            "compile_report_id": compilation["report_id"],
-            "inputs": inputs,
-            "outputs": observed,
-            "runtime": report["runtime"],
-            "prediction_checks": checks,
-            "measurement": measurement,
-            "outcome": _simulation_outcome(report["runtime"], observed, checks),
-            "execution_reuse": {
-                **experiment["artifact"]["execution_source"],
-                "mode": "rejudged" if same_measurement else "remeasured",
-            },
-            "recorded_at": utc_now(),
-        }
-        value["report_id"] = content_id("dsp-simulation-report", value)
-        write_immutable(folder / "report.json", value)
-        os.replace(folder, destination)
+        value = _finalize_simulation_attempt(
+            workflow=workflow,
+            experiment=experiment,
+            review=review,
+            compilation=compilation,
+            inputs=inputs,
+            outputs=outputs,
+            observed=observed,
+            runtime=report["runtime"],
+            staging=folder,
+            destination=destination,
+            attempt_id=attempt_id,
+            execution_reuse={**source_ref, "mode": "remeasured"},
+        )
     publish_attempt(stage, value)
     return value

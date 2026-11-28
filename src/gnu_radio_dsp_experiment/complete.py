@@ -129,18 +129,47 @@ def validate(workflow, document, *, check_writers=False, reused=False):
     return graph, clearance
 
 
-def experiment_id(workflow, document, clearance, binding, epoch, verification=None, execution_source=None):
+def experiment_content_id(
+    document,
+    clearance_id,
+    fixture_generator,
+    capture_layout,
+    binding,
+    epoch,
+    verification=None,
+    execution_source=None,
+):
+    inner = content_id(
+        "dsp-experiment",
+        {
+            "document": document,
+            "original_clearance_id": clearance_id,
+            "fixture_generator": fixture_generator,
+            "capture_layout": capture_layout,
+        },
+    )
     return content_id(
         "dsp-experiment",
         {
-            "content_id": workflow._experiment_id(
-                document, clearance["artifact"]["clearance_id"]
-            ),
+            "content_id": inner,
             "task_binding": binding,
             "experiment_epoch": epoch,
             **({"verification": verification} if verification is not None else {}),
             **({"execution_source": execution_source} if execution_source else {}),
         },
+    )
+
+
+def experiment_id(workflow, document, clearance, binding, epoch, verification=None, execution_source=None):
+    return experiment_content_id(
+        document,
+        clearance["artifact"]["clearance_id"],
+        workflow.fixture_generator(document),
+        workflow.CAPTURE_LAYOUT,
+        binding,
+        epoch,
+        verification,
+        execution_source,
     )
 
 
@@ -221,7 +250,7 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
 def experiment(workflow, artifact, *, verify_assets=True):
     from .verification import current_application
     original, clearance, _, _ = workflow.original()
-    historical = getattr(workflow, "_evidence_artifact", None) is not None
+    historical = workflow.frozen_source is not None
     reused = True if historical else current_application(workflow, artifact, original, clearance)
     graph, _ = validate(workflow, artifact["document"], reused=reused)
     origin = artifact["artifact"]

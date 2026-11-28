@@ -107,9 +107,10 @@ hardware unverified_controls). After design edits, a new original review can cho
 experiment_action=reuse with an eligible candidate experiment_id; the host verifies
 retained evidence and recompiles current delivery. Otherwise choose revalidate and
 use the normal Analyst path. Never rewrite source report IDs or epochs.
-Test-only revisions retain original review. After new experiment review the host
-may remeasure saved captures or rejudge observations. Set simulation_plan.fresh_execution_required
-for prospective acceptance. Pass current expected_epoch for every experiment write.
+Test-only revisions of the same IR retain original review. After new experiment review
+the host may remeasure saved captures without rerunning GNU Radio. Set
+simulation_plan.fresh_execution_required for prospective acceptance. Pass current
+expected_epoch for every experiment write.
 Actual hardware retains explicit operator approval,
 preflight and a separate runner. Offline success proves no hardware behavior.
 

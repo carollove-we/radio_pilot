@@ -42,8 +42,8 @@ observations.
 Stop after submit until independent complete-experiment approval.
 
 Set simulation_plan.fresh_execution_required=true for prospective/precommitted acceptance.
-After test-only revisions the host can reuse verified captures: changed measurement
-source is remeasured, unchanged measurement with new predictions is rejudged.
+After test-only revisions of the same IR, the host can reuse verified captures and
+remeasure/recheck them without rerunning GNU Radio.
 Report execution_reuse explicitly instead of claiming a new simulation or RF run.
 Fixture, graph or execution dependency changes require fresh execution. Pass
 expected_epoch from write_basis on every experiment mutation.

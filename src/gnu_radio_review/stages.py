@@ -82,7 +82,8 @@ def release_ready(delivery, analysis):
     reused = delivery.get("verification_reuse")
     if reused:
         from gnu_radio_artifacts import content_id
-        return ((same_compile or reused.get("source_analysis_id") == content_id("dsp-analysis", document))
+        source_analysis_id = reused.get("source_analysis_id")
+        return ((same_compile or (source_analysis_id is not None and source_analysis_id == content_id("dsp-analysis", document)))
                 and document.get("flowgraph_ir_id") is not None
                 and reused.get("source_flowgraph_ir_id") == document["flowgraph_ir_id"]
                 and reused.get("original_clearance_id") == delivery.get("original_clearance_id")

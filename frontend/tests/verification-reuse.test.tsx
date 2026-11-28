@@ -51,37 +51,28 @@ it("distinguishes reused validation from current design review", () => {
   expect(screen.getByText("approved")).toBeTruthy();
 });
 
-it.each(["remeasured", "rejudged"] as const)(
-  "labels %s results with their source execution",
-  (mode) => {
-    render(
-      <ExperimentResults
-        state={
-          {
-            stages: { experiment_review: { status: "approved" } },
-            context: {
-              experiment: {
-                verification_reuse: { source_flowgraph_ir_id: "source-ir" },
-              },
+it("labels remeasured results with their source execution", () => {
+  render(
+    <ExperimentResults
+      state={
+        {
+          stages: { experiment_review: { status: "approved" } },
+          context: {
+            experiment: {
+              verification_reuse: { source_flowgraph_ir_id: "source-ir" },
             },
-            simulation: {
-              outcome: "passed",
-              report_id: "derived-report",
-              prediction_checks: [],
-              execution_reuse: { mode, report_id: "source-execution" },
-            },
-          } as unknown as State
-        }
-      />,
-    );
-    expect(screen.getByText("source-execution")).toBeTruthy();
-    expect(screen.getByText("source-ir")).toBeTruthy();
-    expect(
-      screen.getByText(
-        mode === "remeasured"
-          ? /Remeasured saved captures/
-          : /Rejudged saved observations/,
-      ),
-    ).toBeTruthy();
-  },
-);
+          },
+          simulation: {
+            outcome: "passed",
+            report_id: "derived-report",
+            prediction_checks: [],
+            execution_reuse: { mode: "remeasured", report_id: "source-execution" },
+          },
+        } as unknown as State
+      }
+    />,
+  );
+  expect(screen.getByText("source-execution")).toBeTruthy();
+  expect(screen.getByText("source-ir")).toBeTruthy();
+  expect(screen.getByText(/Remeasured saved captures/)).toBeTruthy();
+});

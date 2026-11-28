@@ -70,7 +70,13 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
             "recorded": [],
             "instruction": PLANNING_INSTRUCTION,
         }
-    retained = json.loads(experiment_path.read_text()).get("artifact", {}).get("experiment_id") if experiment_path.is_file() else None
+    experiment_doc = json.loads(experiment_path.read_text()) if experiment_path.is_file() else None
+    current_experiment_id = (experiment_doc or {}).get("artifact", {}).get("experiment_id")
+    retained = (
+        current_experiment_id
+        if experiment_doc and experiment_doc.get("document", {}).get("flowgraph_ir_id") != active["flowgraph_ir_id"]
+        else None
+    )
     values = {
         key: json.loads((state_dir / filename).read_text())
         for key, filename in POINTERS.items()
@@ -149,16 +155,21 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
             value = values.get(pointer, {})
             review_id = value.get(id_key, value.get("artifact", {}).get(id_key))
             if verdict(pointer) == positive and review_id:
-                reader = load_reader(
-                    state_dir,
-                    review_scope,
-                    Path(".cache/gnu-radio-blocks/index.json"),
-                    Path(".cache/gnu-radio-environment/snapshot.json"),
-                )
                 if review_scope == "experiment":
                     from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
                     reader = DspExperimentWorkflow(state_dir, state_dir.name,
                         Path(".cache/gnu-radio-blocks/index.json"), Path(".cache/gnu-radio-environment/snapshot.json")).evidence_reader(review_scope)
+                else:
+                    from gnu_radio_dsp_experiment.verification import (
+                        OriginalApprovalReader,
+                    )
+                    live = load_reader(
+                        state_dir,
+                        review_scope,
+                        Path(".cache/gnu-radio-blocks/index.json"),
+                        Path(".cache/gnu-radio-environment/snapshot.json"),
+                    )
+                    reader = OriginalApprovalReader(state_dir, live)
                 if not reader.covered(review_id):
                     phase, agent = pointer, STAGES[pointer][0]
                     feedback = {
@@ -239,6 +250,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         "handoff": handoff,
         "feedback": feedback.get("document", feedback) if feedback else None,
         "recommended_next_step": phase,
+        "current_experiment_id": current_experiment_id,
         "retained_experiment_id": retained,
         "approval_status": {key: verdict(key) for key in ("original_review", "experiment_review")},
         "blocked_reason": feedback.get("document", feedback) if phase == "blocked" and feedback else None,
@@ -393,6 +405,11 @@ def persisted_result(
             verdict = document.get("verdict")
             if role == "dsp-reviewer" and verdict in {"plausible", "approved"}:
                 reader = load_reader(state_dir, scope, index, environment)
+                if scope == "original":
+                    from gnu_radio_dsp_experiment.verification import (
+                        OriginalApprovalReader,
+                    )
+                    reader = OriginalApprovalReader(state_dir, reader)
                 review_id = refs.get("review_id")
                 proof = read_json(
                     state_dir / "review-evidence" / "approvals" / f"{review_id}.json"
@@ -417,7 +434,9 @@ def persisted_result(
                 result["next_stage"] = next_stages[(stage, route)]
             if stage == "original_review" and route == "plausible" and document.get("experiment_action", {}).get("decision") == "reuse":
                 from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
-                workflow = DspExperimentWorkflow(state_dir, state_dir.name, index, environment)
+                workflow = DspExperimentWorkflow(
+                    state_dir, TaskSpecStore().load(state_dir)["task_id"], index, environment
+                )
                 from gnu_radio_dsp_experiment.failures import current_failure
                 from gnu_radio_dsp_experiment.failures import (
                     feedback as failure_feedback,

@@ -120,6 +120,63 @@ def _prediction_checks(plan: dict[str, Any], observed: list[dict[str, Any]]) -> 
     return checks
 
 
+def _finalize_simulation_attempt(
+    *,
+    workflow: DspExperimentWorkflow,
+    experiment: dict[str, Any],
+    review: dict[str, Any],
+    compilation: dict[str, Any],
+    inputs: list[dict[str, Any]],
+    outputs: list[dict[str, Any]],
+    observed: list[dict[str, Any]],
+    runtime: dict[str, Any],
+    staging: Path,
+    destination: Path,
+    attempt_id: str,
+    execution_reuse: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    plan = experiment["document"]["simulation_plan"]
+    measurement = None
+    if plan.get("measurement_program"):
+        if not _missing_outputs(observed):
+            measured, measurement = measure_program(plan, _capture_contract(outputs), staging)
+            for item in observed:
+                item["metrics"] = measured.get(item["asset_id"], {})
+                if measurement["status"] != "passed":
+                    item["measurement_error"] = measurement["error"]
+                if _sha256(staging / item["runtime_path"]) != item["sha256"]:
+                    error = ValueError("measurement program changed captured output")
+                    error.details = {
+                        "failure_code": "MEASUREMENT_CAPTURE_CHANGED",
+                        "failure_owner": "analyst", "operation": "measurement",
+                    }
+                    raise error
+        else:
+            measurement = {"status": "not_run", "reason": "output_missing"}
+    checks = _prediction_checks(plan, observed)
+    outcome = _simulation_outcome(runtime, observed, checks)
+    if any(_sha256(absolute_path(item["path"])) != item["sha256"] for item in inputs):
+        raise ValueError("simulation input changed during run")
+    report: dict[str, Any] = {
+        "schema_version": "dsp-simulation-run/v1", "task_id": workflow.task_id,
+        "attempt_id": attempt_id,
+        "experiment_id": experiment["artifact"]["experiment_id"],
+        "experiment_review_id": review["review_id"],
+        "compile_report_id": compilation["report_id"],
+        "inputs": inputs, "outputs": observed, "prediction_checks": checks,
+        "runtime": runtime, "outcome": outcome, "recorded_at": _now(),
+    }
+    if measurement is not None:
+        report["measurement"] = measurement
+    if execution_reuse is not None:
+        report["execution_reuse"] = execution_reuse
+    report["report_id"] = _id("dsp-simulation-report", report)
+    validate_dsp_simulation_report(report)
+    _write_new(staging / "report.json", report)
+    os.replace(staging, destination)
+    return report
+
+
 def _fixture_bytes(spec: dict[str, Any]) -> bytes:
     numbers = (spec["sample_rate_hz"], spec["frequency_hz"], spec["amplitude"],
                spec["offset_real"], spec["offset_imag"], spec["phase_rad"])
@@ -182,7 +239,8 @@ class DspExperimentWorkflow:
                  expected_ir_id: str | None = None,
                  expected_experiment_id: str | None = None,
                  expected_review_id: str | None = None,
-                 output_callback=None):
+                 output_callback=None,
+                 frozen_source=None):
         self.state_dir = Path(state_dir).resolve()
         self.task_id = task_id
         self.block_index = Path(block_index)
@@ -191,6 +249,7 @@ class DspExperimentWorkflow:
         self.expected_ir_id = expected_ir_id
         self.expected_experiment_id = expected_experiment_id
         self.expected_review_id = expected_review_id
+        self.frozen_source = frozen_source
         if self.state_dir.name != task_id:
             raise ValueError("state directory name does not match task ID")
         GrcEmitter._graph_id(task_id)
@@ -200,6 +259,8 @@ class DspExperimentWorkflow:
 
     @verified
     def original(self) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+        if self.frozen_source is not None and self.frozen_source.original is not None:
+            return self.frozen_source.original
         clearance = _json(self.state_dir / "reviewer-clearance.json")
         index = _json(self.block_index)
         environment = load_snapshot(self.environment, clearance.get("provenance", {}).get("environment_snapshot_id"))
@@ -346,7 +407,12 @@ class DspExperimentWorkflow:
     @verified
     def experiment(self) -> dict[str, Any]:
         from .complete import experiment
-        return experiment(self, getattr(self, "_evidence_artifact", None) or _json(self.state_dir / "dsp-experiment.json"))
+        artifact = (
+            self.frozen_source.artifact
+            if self.frozen_source is not None
+            else _json(self.state_dir / "dsp-experiment.json")
+        )
+        return experiment(self, artifact)
 
 
     @verified
@@ -361,8 +427,8 @@ class DspExperimentWorkflow:
 
     def _read_review(self, experiment: dict[str, Any], optional: bool = False) -> dict[str, Any] | None:
         path = self.state_dir / "dsp-experiment-review.json"
-        if getattr(self, "_evidence_review_id", None):
-            path = self.experiment_directory(experiment) / "reviews" / f"{self._evidence_review_id}.json"
+        if self.frozen_source is not None:
+            path = self.experiment_directory(experiment) / "reviews" / f"{self.frozen_source.review_id}.json"
         depend(path)
         if not path.is_file():
             if optional:
@@ -434,14 +500,20 @@ class DspExperimentWorkflow:
                 "artifact_path": relative_path(path)}
 
     def evidence_reader(self, scope):
+        from .verification import (
+            OriginalApprovalReader,
+            current_application,
+            frozen_reader,
+        )
+
         if scope == "original":
             from gnu_radio_review.reader import load_reader
 
             self.original()
-            return load_reader(self.state_dir, scope, self.block_index, self.environment)
-        from .verification import current_application, frozen_reader
+            live = load_reader(self.state_dir, scope, self.block_index, self.environment)
+            return OriginalApprovalReader(self.state_dir, live)
         experiment = self.experiment()
-        if getattr(self, "_evidence_artifact", None) or current_application(self, experiment):
+        if self.frozen_source is not None or current_application(self, experiment):
             review = self._read_review(experiment)
             try:
                 return frozen_reader(self.state_dir, review["review_id"])
@@ -453,7 +525,7 @@ class DspExperimentWorkflow:
 
     @verified
     def approved(self, *, for_execution: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
-        if for_execution and getattr(self, "_evidence_artifact", None):
+        if for_execution and self.frozen_source is not None:
             raise ValueError("frozen source evidence is read-only")
         if for_execution and not getattr(self, "_resuming", False):
             require_execution(self.state_dir)
@@ -554,6 +626,9 @@ class DspExperimentWorkflow:
             source = source_workflow(self, experiment["artifact"]["execution_source"])
             source.compile_get()
             return _json(source.experiment_directory(source.experiment()) / "generation" / "report.json")
+        if experiment.get("verification_reuse"):
+            self.compile_get()
+            return _json(self.experiment_directory(experiment) / "generation" / "report.json")
         output = self.experiment_directory(experiment) / "generated" / f"{self.task_id}.grc"
         stage = self.experiment_directory(experiment) / "generation"
         attempt_id, destination = new_attempt(stage)
@@ -592,7 +667,7 @@ class DspExperimentWorkflow:
     @execution_step("compile", "dsp_compile")
     def compile(self, *, retry: bool = False) -> dict[str, Any]:
         experiment, review = self.approved(for_execution=True)
-        if experiment["artifact"].get("execution_source"):
+        if experiment["artifact"].get("execution_source") or experiment.get("verification_reuse"):
             return self.compile_get()
         grc = self._grc(experiment)
         stage = self.experiment_directory(experiment) / "compilation"
@@ -703,6 +778,8 @@ class DspExperimentWorkflow:
         inputs, outputs = self._assets(experiment)
         plan = experiment["document"]["simulation_plan"]
         stage = self.experiment_directory(experiment) / "simulation"
+        if experiment.get("verification_reuse"):
+            return self.run_get()
         if (stage / "report.json").is_file():
             previous = self.run_get()
             if not retry or previous["outcome"] == "passed":
@@ -744,45 +821,25 @@ class DspExperimentWorkflow:
                     item.update({"bytes": file.stat().st_size, "sha256": _sha256(file),
                                  "metrics": {}})
                 observed.append(item)
-            measurement = None
-            if plan.get("measurement_program"):
-                if not _missing_outputs(observed):
-                    measured, measurement = measure_program(plan, _capture_contract(outputs), staging)
-                    for item in observed:
-                        item["metrics"] = measured.get(item["asset_id"], {})
-                        if measurement["status"] != "passed":
-                            item["measurement_error"] = measurement["error"]
-                        if _sha256(staging / item["runtime_path"]) != item["sha256"]:
-                            error = ValueError("measurement program changed captured output")
-                            error.details = {
-                                "failure_code": "MEASUREMENT_CAPTURE_CHANGED",
-                                "failure_owner": "analyst", "operation": "measurement",
-                            }
-                            raise error
-                else:
-                    measurement = {"status": "not_run", "reason": "output_missing"}
-            checks = _prediction_checks(plan, observed)
-            outcome = _simulation_outcome(result, observed, checks)
-            if any(_sha256(absolute_path(item["path"])) != item["sha256"] for item in inputs):
-                raise ValueError("simulation input changed during run")
-            report = {
-                "schema_version": "dsp-simulation-run/v1", "task_id": self.task_id, "attempt_id": attempt_id,
-                "experiment_id": experiment["artifact"]["experiment_id"],
-                "experiment_review_id": review["review_id"],
-                "compile_report_id": compilation["report_id"],
-                "inputs": inputs, "outputs": observed, "prediction_checks": checks,
-                "runtime": {"exit_code": result["exit_code"], "timed_out": result["timed_out"],
-                            "log_sha256": _sha256(log), "execution_mode": execution_mode,
-                            "python_executable": python,
-                            **({"failure_kind": result["failure_kind"]} if result.get("failure_kind") else {})},
-                "outcome": outcome, "recorded_at": _now(),
+            runtime = {
+                "exit_code": result["exit_code"], "timed_out": result["timed_out"],
+                "log_sha256": _sha256(log), "execution_mode": execution_mode,
+                "python_executable": python,
+                **({"failure_kind": result["failure_kind"]} if result.get("failure_kind") else {}),
             }
-            if measurement is not None:
-                report["measurement"] = measurement
-            report["report_id"] = _id("dsp-simulation-report", report)
-            validate_dsp_simulation_report(report)
-            _write_new(staging / "report.json", report)
-            os.replace(staging, destination)
+            report = _finalize_simulation_attempt(
+                workflow=self,
+                experiment=experiment,
+                review=review,
+                compilation=compilation,
+                inputs=inputs,
+                outputs=outputs,
+                observed=observed,
+                runtime=runtime,
+                staging=staging,
+                destination=destination,
+                attempt_id=attempt_id,
+            )
         publish_attempt(stage, report)
         return report
 
@@ -807,7 +864,7 @@ class DspExperimentWorkflow:
         if experiment["artifact"].get("execution_source"):
             from .verification import source_workflow
             source_ref = experiment["artifact"]["execution_source"]
-            if report.get("execution_reuse", {}) != {**source_ref, "mode": report.get("execution_reuse", {}).get("mode")}:
+            if report.get("execution_reuse") != {**source_ref, "mode": "remeasured"}:
                 raise ValueError("reassessment source identity changed")
             source_report = source_workflow(self, source_ref).run_get()
             if source_report["report_id"] != source_ref["report_id"] or report["runtime"] != source_report["runtime"]:
@@ -887,9 +944,20 @@ class DspExperimentWorkflow:
             "diagnostic_excerpt": compilation["diagnostic_excerpt"],
         }
         if reused:
+            source_analysis_id = None
+            if analysis_path.is_file():
+                prior = _json(analysis_path)
+                prior_doc = prior.get("document", {})
+                if (
+                    prior_doc.get("route") == "release"
+                    and prior_doc.get("experiment_id") == experiment["artifact"]["experiment_id"]
+                    and prior_doc.get("flowgraph_ir_id") == experiment["document"]["flowgraph_ir_id"]
+                    and prior.get("analysis_id") == _id("dsp-analysis", prior_doc)
+                ):
+                    source_analysis_id = prior["analysis_id"]
             result["verification_reuse"] = {
                 "source_flowgraph_ir_id": experiment["document"]["flowgraph_ir_id"],
-                "source_analysis_id": _json(analysis_path)["analysis_id"],
+                "source_analysis_id": source_analysis_id,
                 "original_clearance_id": clearance["artifact"]["clearance_id"],
                 "subject_id": experiment["artifact"]["verification"]["subject_id"],
             }
@@ -920,24 +988,40 @@ class DspExperimentWorkflow:
                 raise ValueError("Analyst simulation report ID does not match verified evidence")
             if experiment["document"]["simulation_plan"].get("measurement_program") and document.get("prediction_results") != simulation["prediction_checks"]:
                 raise ValueError("prediction_results differs from verified simulation; omit it and cite simulation_report_id to attach the exact frozen predicted types/values and actual observations")
+        from .verification import current_application, current_delivery
+        original, clearance, _, _ = self.original()
+        reused = current_application(self, experiment, original, clearance)
+        delivery = current_delivery(self, experiment, original, clearance)
         full_compile = None
         if document["original_compile_report_id"] is not None:
             full_compile = GrcCompiler(self.state_dir, self.task_id, self.block_index,
                                        self.environment, self.timeout_seconds).get()
-            from .verification import current_application
-            if not current_application(self, experiment) and document["original_compile_report_id"] != full_compile["report_id"]:
-                raise ValueError("Analyst original compile report ID does not match verified evidence")
         route, stage = document["route"], document["stage"]
         if route == "release":
-            delivery = _json(self.experiment_directory(experiment) / "delivery.json")
             if (stage != "delivery" or review is None or
                 review["document"]["verdict"] != "approved" or
                 dsp_compile is None or dsp_compile["outcome"] != "compiled" or
                 simulation is None or simulation["outcome"] != "passed" or
                 simulation["compile_report_id"] != dsp_compile["report_id"] or
                 full_compile is None or full_compile["outcome"] != "compiled" or
+                delivery is None or
+                delivery.get("compile_report_id") != full_compile["report_id"] or
                 not release_ready(delivery, document)):
                 raise ValueError("Analyst cannot release without verified DSP pass and full compile")
+        if document["original_compile_report_id"] is not None:
+            source_analysis_id = (
+                (delivery or {}).get("verification_reuse", {}).get("source_analysis_id")
+            )
+            reused_source_release = (
+                reused
+                and route == "release"
+                and delivery is not None
+                and delivery.get("compile_report_id") == full_compile["report_id"]
+                and source_analysis_id is not None
+                and source_analysis_id == _id("dsp-analysis", document)
+            )
+            if not reused_source_release and document["original_compile_report_id"] != full_compile["report_id"]:
+                raise ValueError("Analyst original compile report ID does not match verified evidence")
         elif route == "revise_planner":
             supported = (
                 document.get("failure_id") is not None or
@@ -987,8 +1071,10 @@ class DspExperimentWorkflow:
             if field not in document:
                 document[field] = reader()["report_id"] if (base / stage / "report.json").exists() else None
         if "original_compile_report_id" not in document:
-            delivery = base / "delivery.json"
-            document["original_compile_report_id"] = _json(delivery)["compile_report_id"] if delivery.exists() else None
+            from .verification import current_delivery
+            original, clearance, _, _ = self.original()
+            delivery = current_delivery(self, experiment, original, clearance)
+            document["original_compile_report_id"] = delivery["compile_report_id"] if delivery else None
         if document.get("simulation_report_id") is not None and "prediction_results" not in document:
             simulation = self.run_get()
             if document["simulation_report_id"] != simulation["report_id"]:

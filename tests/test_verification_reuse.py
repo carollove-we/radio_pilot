@@ -286,6 +286,26 @@ class VerificationReuseTests(unittest.TestCase):
         compilation = GrcCompiler(
             state, state.name, self.workflow.block_index, self.workflow.environment
         ).get()
+        with self.assertRaisesRegex(ValueError, "original compile report ID"):
+            self.workflow.report(
+                {
+                    "schema_version": "dsp-analysis/v1",
+                    "route": "blocked",
+                    "stage": "original_compile",
+                    "summary": "Bogus compile report ID must be rejected",
+                    "evidence": [compilation["report_id"]],
+                    "self_check": ["Checked current compiler log"],
+                    "remaining_uncertainty": [],
+                    "original_compile_report_id": "compile-report-" + "0" * 16,
+                    "blockage": {
+                        "reason_code": "execution_environment",
+                        "reason": "Temporary compiler failure",
+                        "conditions": [
+                            {"kind": "executable", "value": "/usr/bin/python3"}
+                        ],
+                    },
+                }
+            )
         blocked = self.workflow.report(
             {
                 "schema_version": "dsp-analysis/v1",
@@ -313,12 +333,24 @@ class VerificationReuseTests(unittest.TestCase):
             environment=self.workflow.environment,
         )
         self.assertEqual("resumable", recovery["status"])
+        generation_report = (
+            self.workflow.experiment_directory(self.workflow.experiment())
+            / "generation"
+            / "report.json"
+        )
+        prior_generation = generation_report.read_bytes()
         with patch.object(
             ExperimentRunner,
             "host_command",
             side_effect=AssertionError("must reuse simulation"),
         ):
             self.workflow.execute(retry=True)
+        self.assertEqual(prior_generation, generation_report.read_bytes())
+        delivery = read_object(
+            self.workflow.experiment_directory(self.workflow.experiment())
+            / "delivery.json"
+        )
+        self.assertIsNone(delivery["verification_reuse"]["source_analysis_id"])
         self.workflow.report(
             {
                 "schema_version": "dsp-analysis/v1",
@@ -368,7 +400,7 @@ class VerificationReuseTests(unittest.TestCase):
         self.assertFalse(reader.content["verification_candidate"]["eligible"])
         self.assertEqual(2, self.original_review("reuse")[0])
 
-    def test_prediction_change_rejudges_without_running_or_measuring_again(self):
+    def test_prediction_change_remeasures_without_rerunning_simulation(self):
         draft = copy.deepcopy(self.document)
         draft["simulation_plan"]["predictions"][0]["expected"] = 127
         receipt = self.workflow.submit(
@@ -380,20 +412,14 @@ class VerificationReuseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "independent review"):
             self.workflow.execute()
         self.review(draft, receipt)
-        with (
-            patch.object(
-                ExperimentRunner,
-                "host_command",
-                side_effect=AssertionError("must reuse raw capture"),
-            ),
-            patch(
-                "gnu_radio_dsp_experiment.measurements.measure_program",
-                side_effect=AssertionError("must reuse observations"),
-            ),
+        with patch.object(
+            ExperimentRunner,
+            "host_command",
+            side_effect=AssertionError("must reuse raw capture"),
         ):
             self.workflow.execute()
         report = self.workflow.run_get()
-        self.assertEqual("rejudged", report["execution_reuse"]["mode"])
+        self.assertEqual("remeasured", report["execution_reuse"]["mode"])
         self.assertEqual("prediction_mismatch", report["outcome"])
         self.assertEqual(128, report["prediction_checks"][0]["observed"])
         self.assertEqual(
@@ -404,6 +430,110 @@ class VerificationReuseTests(unittest.TestCase):
         self.assertEqual(
             report["report_id"], results(self.workflow)["simulation"]["report_id"]
         )
+
+    def test_rereview_can_switch_experiment_action_on_same_state(self):
+        state = self.workflow.state_dir
+        self.edit()
+        code, _, error = self.original_review("revalidate")
+        self.assertEqual(0, code, error)
+        self.assertEqual("experiment_design", stage_context(state)["phase"])
+
+        with patch.object(
+            ExperimentRunner,
+            "host_command",
+            side_effect=AssertionError("simulation must not rerun"),
+        ):
+            code, _, error = self.original_review("reuse")
+        self.assertEqual(0, code, error)
+        self.assertEqual("release", stage_context(state)["phase"])
+
+        code, _, error = self.original_review("revalidate")
+        self.assertEqual(0, code, error)
+        self.assertEqual("experiment_design", stage_context(state)["phase"])
+
+    def test_revalidate_does_not_attach_prior_ir_as_execution_source(self):
+        original = self.edit()
+        code, _, error = self.original_review("revalidate")
+        self.assertEqual(0, code, error)
+        draft = copy.deepcopy(self.document)
+        draft["flowgraph_ir_id"] = original["artifact"]["ir_id"]
+        receipt = self.workflow.submit(
+            draft,
+            expected_epoch=3,
+            expected_experiment_id=self.receipt["experiment_id"],
+        )
+        self.assertNotIn("execution_source", self.workflow.experiment()["artifact"])
+        review_id = read_object(self.workflow.state_dir / "dsp-review.json")["artifact"]["review_id"]
+        self.assertTrue(self.workflow.evidence_reader("original").covered(review_id))
+        self.assertNotEqual(self.receipt["experiment_id"], receipt["experiment_id"])
+
+    def test_revise_original_review_does_not_freeze_stale_candidate(self):
+        state = self.workflow.state_dir
+        original = self.edit()
+        draft = review_document(original["artifact"]["ir_id"])
+        draft.update(provenance=original["provenance"])
+        args = cli_evidence_args(
+            state, self.workflow.block_index, self.workflow.environment
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = review_main(
+                [
+                    "submit",
+                    "--state-dir",
+                    str(state),
+                    "--index",
+                    str(self.workflow.block_index),
+                    "--environment",
+                    str(self.workflow.environment),
+                    "--document",
+                    json.dumps(draft),
+                    *args,
+                ]
+            )
+        self.assertEqual(0, code, err.getvalue())
+        Path(self.source["outputs"][0]["artifact"]).write_bytes(b"corrupted")
+        reader = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        self.assertFalse(reader.content["verification_candidate"]["eligible"])
+
+    def test_reassess_uses_project_relative_artifact_paths(self):
+        from gnu_radio_flowgraph_ir.paths import project_root
+
+        cache_dir = project_root() / ".cache"
+        cache_dir.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache_dir) as folder:
+            workflow, doc = complete_fixture(Path(folder))
+            doc["verification_scope"] = copy.deepcopy(SCOPE)
+            first = workflow.submit(doc, expected_epoch=2)
+            workflow.review(
+                _review(doc, first["experiment_id"]),
+                **evidence_args(workflow, "experiment"),
+            )
+            workflow.execute()
+
+            draft = copy.deepcopy(doc)
+            draft["simulation_plan"]["predictions"][0]["abs_tolerance"] = 5
+            second = workflow.submit(
+                draft,
+                expected_epoch=2,
+                expected_experiment_id=first["experiment_id"],
+            )
+            workflow.review(
+                _review(draft, second["experiment_id"]),
+                **evidence_args(workflow, "experiment"),
+            )
+            with patch.object(
+                ExperimentRunner,
+                "host_command",
+                side_effect=AssertionError("must reuse raw capture"),
+            ):
+                workflow.execute()
+            report = workflow.run_get()
+            self.assertEqual("passed", report["outcome"])
+            self.assertEqual("remeasured", report["execution_reuse"]["mode"])
+            self.assertFalse(Path(report["outputs"][0]["artifact"]).is_absolute())
 
     def test_measurement_change_remeasures_saved_capture(self):
         draft = copy.deepcopy(self.document)
@@ -641,3 +771,61 @@ class ScopeDependencyTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "native hardware"):
                 subject(graph, scope, index, {}, {})
+
+    def test_deleted_input_asset_invalidates_verification_subject(self):
+        with tempfile.TemporaryDirectory() as folder:
+            asset_file = Path(folder) / "in.cf32"
+            asset_file.write_bytes(b"\x00" * 16)
+            from gnu_radio_validation import file_digest
+
+            graph = {
+                "target": {"backend": "grc", "gnuradio_version": "test"},
+                "hardware_binding": {"required": False, "devices": []},
+                "assets": [
+                    {
+                        "id": "src",
+                        "direction": "input",
+                        "path": str(asset_file),
+                        "sha256": file_digest(asset_file),
+                    }
+                ],
+                "variables": [],
+                "nodes": [],
+                "connections": [],
+            }
+            with patch(
+                "gnu_radio_flowgraph_ir.validator.FlowgraphReferenceValidator.resolve_ports",
+                return_value={},
+            ):
+                before = subject(graph, SCOPE, {"blocks": []}, {}, {})
+                asset_file.unlink()
+                after = subject(graph, SCOPE, {"blocks": []}, {}, {})
+            self.assertNotEqual(before, after)
+
+    def test_forged_clearance_experiment_action_is_rejected_by_resolver(self):
+        from gnu_radio_review.clearance import ReviewerClearanceRecorder
+        from gnu_radio_review.resolver import ReviewerClearanceResolver
+
+        with tempfile.TemporaryDirectory() as folder:
+            workflow, _ = complete_fixture(Path(folder))
+            original, clearance, index, environment = workflow.original()
+            review = read_object(workflow.state_dir / "dsp-review.json")
+            forged = copy.deepcopy(clearance)
+            forged["experiment_action"] = {
+                "decision": "reuse",
+                "experiment_id": "dsp-experiment-" + "a" * 16,
+                "reason": "forged",
+            }
+            forged["artifact"]["clearance_id"] = ReviewerClearanceRecorder.content_id(
+                forged
+            )
+            with self.assertRaisesRegex(ValueError, "experiment_action"):
+                ReviewerClearanceResolver().resolve(
+                    forged,
+                    original,
+                    review,
+                    index,
+                    environment,
+                    read_object(workflow.state_dir / "task-spec.json"),
+                    read_object(workflow.state_dir / "active-ir.json"),
+                )

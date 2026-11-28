@@ -50,7 +50,7 @@ export function ExperimentResults({ state }: { state: State }) {
   const report = state.simulation as {
     outcome: string;
     report_id: string;
-    execution_reuse?: { mode: "remeasured" | "rejudged"; report_id: string };
+    execution_reuse?: { mode: "remeasured"; report_id: string };
     prediction_checks: {
       observed: unknown;
       passed: boolean;
@@ -102,10 +102,7 @@ export function ExperimentResults({ state }: { state: State }) {
           )}
           {report.execution_reuse && (
             <p className="notice">
-              {report.execution_reuse.mode === "remeasured"
-                ? "Remeasured saved captures"
-                : "Rejudged saved observations"}
-              . Source execution:{" "}
+              Remeasured saved captures. Source execution:{" "}
               <code>{report.execution_reuse.report_id}</code>.
             </p>
           )}

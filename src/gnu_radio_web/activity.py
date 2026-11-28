@@ -278,26 +278,19 @@ class ActivityEvidence:
                 )
             source_time = metadata.get("recorded_at")
         elif kind == "experiment":
+            from gnu_radio_dsp_experiment.complete import experiment_content_id
+
             validate_dsp_experiment(document)
             identity = metadata["experiment_id"]
-            expected = _id(
-                "dsp-experiment",
-                {
-                    "document": document,
-                    "original_clearance_id": metadata["original_clearance_id"],
-                    "fixture_generator": metadata["fixture_generator"],
-                    "capture_layout": DspExperimentWorkflow.CAPTURE_LAYOUT,
-                },
-            )
-            expected = _id(
-                "dsp-experiment",
-                {
-                    "content_id": expected,
-                    "task_binding": metadata["task_binding"],
-                    "experiment_epoch": metadata["experiment_epoch"],
-                    **({"verification": metadata["verification"]} if metadata.get("verification") is not None else {}),
-                    **({"execution_source": metadata["execution_source"]} if metadata.get("execution_source") else {}),
-                },
+            expected = experiment_content_id(
+                document,
+                metadata["original_clearance_id"],
+                metadata["fixture_generator"],
+                DspExperimentWorkflow.CAPTURE_LAYOUT,
+                metadata["task_binding"],
+                metadata["experiment_epoch"],
+                metadata.get("verification"),
+                metadata.get("execution_source"),
             )
             source_time, history = metadata.get("recorded_at"), "dsp-experiment.json"
         elif kind in _DOCUMENTS:

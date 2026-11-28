@@ -143,6 +143,8 @@ class ReviewerClearanceResolver:
             raise ValueError("resolved review provenance does not match clearance")
         if review.get("verdict") != "plausible":
             raise ValueError("resolved review is not plausible")
+        if clearance.get("experiment_action") != review.get("experiment_action"):
+            raise ValueError("resolved review experiment_action does not match clearance")
         issues = hardware_review_issues(flowgraph, block_index, environment)
         if issues:
             raise ValueError(
