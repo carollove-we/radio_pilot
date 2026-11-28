@@ -503,6 +503,7 @@ class ApprovalRunnerTests(unittest.TestCase):
         self.assertTrue(report["lifecycle"]["stop_called"])
         self.assertTrue(report["lifecycle"]["wait_completed"])
         self.assertEqual(report, HardwareExecution.read(self.state, "runtime"))
+        self.assertEqual(1, len(list((self.state / "hardware-preflights").iterdir())))
         with self.assertRaisesRegex(ValueError, "consumed"):
             self.service.run(preflight["preflight_id"], approval["approval_id"])
         Path(report["runtime"]["stdout_log"]).write_text("tampered")

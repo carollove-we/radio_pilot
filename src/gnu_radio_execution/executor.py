@@ -37,7 +37,7 @@ from gnu_radio_validation import validated
 
 from .lifecycle import completion_policy, graph_lifecycle
 from .outputs import RunOutputs, output_contracts
-from .records import RunRecord
+from .records import RunRecord, validate_output_destination
 
 COMPLETED_OUTCOMES = {"executed", "duration_reached"}
 
@@ -322,6 +322,7 @@ class FinalFlowgraphExecutor:
         ):
             raise ValueError("QtGUI execution requires a host display session")
         used = bound_asset_ids(ir)
+        record_directory = RunRecord(self.state).directory
         inputs, outputs = [], []
         for asset in ir["assets"]:
             if asset["id"] not in used:
@@ -342,6 +343,7 @@ class FinalFlowgraphExecutor:
                     )
                 inputs.append(item)
             else:
+                validate_output_destination(self.state, record_directory, path)
                 if (
                     not path.parent.is_dir()
                     or not os.access(path.parent, os.W_OK | os.X_OK)
@@ -481,7 +483,8 @@ class FinalFlowgraphExecutor:
                                     else "starting"
                                 ),
                             )
-                            record.save(report)
+                            with task_state_lock(self.state):
+                                record.save(report)
 
                 runtime = host_process(
                     [
@@ -600,21 +603,22 @@ class FinalFlowgraphExecutor:
                             )
                         )
                     )
-            report.update(
-                status="finished",
-                outcome=with_output_outcome(outcome, evidence),
-                process_outcome=process_outcome,
-                runtime=runtime,
-                lifecycle=lifecycle,
-                error=error,
-                **evidence,
-                driver_diagnostics=diagnostics[:100],
-                log_sha256={
-                    name: _sha256(record.directory / name)
-                    for name in ("stdout.log", "stderr.log")
-                },
-            )
-            record.save(report)
+            with task_state_lock(self.state):
+                report.update(
+                    status="finished",
+                    outcome=with_output_outcome(outcome, evidence),
+                    process_outcome=process_outcome,
+                    runtime=runtime,
+                    lifecycle=lifecycle,
+                    error=error,
+                    **evidence,
+                    driver_diagnostics=diagnostics[:100],
+                    log_sha256={
+                        name: _sha256(record.directory / name)
+                        for name in ("stdout.log", "stderr.log")
+                    },
+                )
+                record.save(report)
             self.workspace = None
             return report
 

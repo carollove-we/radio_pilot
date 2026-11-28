@@ -161,7 +161,7 @@ class GrcEmitter:
         if path.is_symlink():
             raise ValueError(f"refusing to overwrite a symlinked GRC file: {path}")
         if not path.exists():
-            return cls(runtime_outputs=True)
+            return cls(runtime_outputs=False)
         try:
             outputs = cls.recorded_output_parameters(ir, semantic_grc(path))
         except (ValueError, TypeError, KeyError, YAMLError) as error:

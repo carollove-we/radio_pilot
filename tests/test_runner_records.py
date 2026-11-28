@@ -368,3 +368,70 @@ class task_1234567890abcdef:
         report = outputs.collect()
         self.assertEqual("incomplete", report["output_status"])
         self.assertIn("WAV payload", " ".join(report["outputs"][0]["issues"]))
+
+    def test_output_destination_rejects_internal_state_other_tasks_and_protected_repo_dirs(self):
+        from gnu_radio_flowgraph_ir.paths import project_root
+
+        record = RunRecord(self.state)
+        other = self.root / "task-fedcba0987654321"
+        other.mkdir()
+        write_pointer(other / "task-spec.json", {"source_session_id": "other"})
+        other_record = RunRecord(other)
+        forbidden = [
+            self.state / "dsp-review.json",
+            record.directory / "report.json",
+            other / "flowgraph-ir.json",
+            other_record.directory / "stdout.log",
+            project_root() / "src" / "injected.py",
+            project_root() / ".cache" / "injected.cf32",
+            project_root() / ".git" / "HEAD",
+        ]
+        for path in forbidden:
+            with self.subTest(path=str(path)):
+                with self.assertRaisesRegex(ValueError, "cannot target"):
+                    with record.lease([{"asset_id": "bad", "path": str(path)}]):
+                        self.fail(f"forbidden output path was accepted: {path}")
+
+    def test_input_shared_locks_allow_concurrent_reads_but_block_concurrent_writer(self):
+        first = RunRecord(self.state)
+        other = self.root / "task-fedcba0987654321"
+        other.mkdir()
+        write_pointer(other / "task-spec.json", {"source_session_id": "other"})
+        second = RunRecord(other)
+        shared = [{"asset_id": "shared", "path": str(self.target)}]
+
+        with first.lease([], inputs=shared), second.lease([], inputs=shared):
+            pass
+
+        with (
+            first.lease(shared),
+            self.assertRaises(RunnerBusy),
+            second.lease([], inputs=shared),
+        ):
+            self.fail("reader must contend with an active writer")
+
+        with (
+            second.lease([], inputs=shared),
+            self.assertRaises(RunnerBusy),
+            first.lease(shared),
+        ):
+            self.fail("writer must contend with an active reader")
+
+    def test_start_clears_logs_before_publishing_new_report(self):
+        record = RunRecord(self.state)
+        record.directory.mkdir(parents=True, exist_ok=True)
+        (record.directory / "stdout.log").write_bytes(b"stale log bytes")
+        observed_log = []
+        original_save = record.save
+
+        def spy_save(report):
+            observed_log.append((record.directory / "stdout.log").read_bytes())
+            return original_save(report)
+
+        with patch.object(record, "save", side_effect=spy_save):
+            record.start(
+                run_id="execution-" + "a" * 16,
+                mode="software",
+                flowgraph_ir_id="ir-test",
+            )
+        self.assertEqual([b""], observed_log)

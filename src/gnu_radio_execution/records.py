@@ -12,8 +12,34 @@ from pathlib import Path
 
 from gnu_radio_artifacts import content_id, read_object, utc_now
 from gnu_radio_flowgraph_ir.current import task_binding, task_state_lock, write_pointer
-from gnu_radio_flowgraph_ir.paths import absolute_path, relative_path
+from gnu_radio_flowgraph_ir.paths import absolute_path, project_root, relative_path
 from gnu_radio_validation import file_digest
+
+_PROTECTED_PROJECT_DIRS = (".git", ".cache", "src", "frontend", ".opencode", ".venv")
+_INTERNAL_RUN_CHILD = re.compile(r"(?:task-[0-9a-f]{16}|[0-9a-f]{64})\Z")
+
+
+def validate_output_destination(state: Path, record_directory: Path, path: str | Path) -> Path:
+    """Reject output paths targeting internal task/runner state or project code."""
+    resolved = absolute_path(path).resolve()
+    state_resolved = Path(state).resolve()
+    runs_root = state_resolved.parent
+    protected = [
+        state_resolved,
+        Path(record_directory).resolve(),
+        *(project_root() / name for name in _PROTECTED_PROJECT_DIRS),
+    ]
+    if any(resolved.is_relative_to(directory) for directory in protected):
+        raise ValueError(
+            f"IR output cannot target internal state or protected repository directories: {path}"
+        )
+    if resolved.is_relative_to(runs_root) and resolved != runs_root:
+        child = resolved.relative_to(runs_root).parts[0]
+        if _INTERNAL_RUN_CHILD.fullmatch(child):
+            raise ValueError(
+                f"IR output cannot target another task or Runner record directory: {path}"
+            )
+    return resolved
 
 
 class RunExpired(ValueError):
@@ -37,19 +63,26 @@ def _check_log(path, digest, file_state):
 
 
 @contextmanager
-def _locks(keys):
+def _locks(entries):
     # Shared across this user's checkouts and CLI runs, independent of runs root.
+    merged = {}
+    for key, exclusive, description in entries:
+        previous = merged.get(key)
+        if previous is None or (exclusive and not previous[0]):
+            merged[key] = (exclusive, description)
     directory = Path("/tmp") / f"gnu-radio-runner-locks-{os.getuid()}"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with ExitStack() as stack:
-        for key, description in sorted(keys):
+        for key in sorted(merged):
+            exclusive, description = merged[key]
             stream = stack.enter_context(
                 (directory / (hashlib.sha256(key.encode()).hexdigest() + ".lock")).open(
                     "a+b"
                 )
             )
+            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
             try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(stream, mode | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise RunnerBusy(description) from error
         yield
@@ -86,30 +119,53 @@ class RunRecord:
 
     @contextmanager
     def lease(self, outputs, inputs=()):
-        internal = [
+        internal_inputs = [
             self.directory,
             self.state / "executions",
             self.state / "hardware-runs",
         ]
-        if any(
-            any(
-                absolute_path(item["path"]).resolve().is_relative_to(directory)
-                for directory in internal
+        output_paths = set()
+        for item in outputs:
+            output_paths.add(
+                validate_output_destination(self.state, self.directory, item["path"])
             )
-            for item in [*outputs, *inputs]
-        ):
-            raise ValueError(
-                "IR assets cannot be stored in internal Runner record directories"
-            )
-        keys = [("task:" + self.task_hash, "This task already has an active Runner")]
-        keys.extend(
+        input_paths = set()
+        for item in inputs:
+            resolved = absolute_path(item["path"]).resolve()
+            if any(
+                resolved.is_relative_to(directory) for directory in internal_inputs
+            ):
+                raise ValueError(
+                    "IR assets cannot be stored in internal Runner record directories"
+                )
+            input_paths.add(resolved)
+        if output_paths & input_paths:
+            raise ValueError("input and output asset paths must be distinct")
+        entries = [
+            ("task:" + self.task_hash, True, "This task already has an active Runner")
+        ]
+        entries.extend(
             (
-                "output:" + str(absolute_path(item["path"]).resolve()),
+                "asset:" + str(resolved),
+                True,
                 "Output path is already in use by another Runner: " + item["path"],
             )
-            for item in outputs
+            for item, resolved in (
+                (item, absolute_path(item["path"]).resolve()) for item in outputs
+            )
         )
-        with _locks(set(keys)):
+        entries.extend(
+            (
+                "asset:" + str(resolved),
+                False,
+                "Input path is currently being written by another Runner: "
+                + item["path"],
+            )
+            for item, resolved in (
+                (item, absolute_path(item["path"]).resolve()) for item in inputs
+            )
+        )
+        with _locks(entries):
             yield
 
     def discard_legacy(self):
@@ -160,9 +216,9 @@ class RunRecord:
             .split()[19],
             **fields,
         }
-        self.save(report)
         for stream in ("stdout", "stderr"):
             (self.directory / (stream + ".log")).write_bytes(b"")
+        self.save(report)
         return report
 
     def save(self, report):

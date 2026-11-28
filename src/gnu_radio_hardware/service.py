@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -312,6 +313,9 @@ class HardwareExecution:
             write_pointer(directory / "report.json", report)
             write_pointer(self.state / "hardware-preflight.json", report)
             (self.state / "hardware-approval.json").unlink(missing_ok=True)
+            for old in (self.state / "hardware-preflights").iterdir():
+                if old.name != preflight_id and old.is_dir():
+                    shutil.rmtree(old)
             return report
 
     def checked_preflight(self, preflight_id):
@@ -365,6 +369,9 @@ class HardwareExecution:
                 approval,
             )
             write_pointer(self.state / "hardware-approval.json", approval)
+            for old in (self.state / "hardware-approvals").iterdir():
+                if not old.name.startswith(approval["approval_id"] + ".") and old.is_file():
+                    old.unlink()
             return approval
 
     def check_approval(self, preflight_id, approval_id):

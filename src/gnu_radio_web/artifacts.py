@@ -57,9 +57,17 @@ class Artifacts:
     def read(self, task_id, name):
         path = self.path(task_id, name)
         depend(path)
-        if path.stat().st_size > 2_000_000:
-            raise WebError("ARTIFACT_TOO_LARGE", "Artifact exceeds preview limit")
-        data = path.read_bytes()
+        if Path(name).parts[:1] == ("runner",):
+            from gnu_radio_flowgraph_ir.current import task_state_lock
+
+            with task_state_lock(self.state(task_id)):
+                if path.stat().st_size > 2_000_000:
+                    raise WebError("ARTIFACT_TOO_LARGE", "Artifact exceeds preview limit")
+                data = path.read_bytes()
+        else:
+            if path.stat().st_size > 2_000_000:
+                raise WebError("ARTIFACT_TOO_LARGE", "Artifact exceeds preview limit")
+            data = path.read_bytes()
         return {
             "path": name,
             "sha256": hashlib.sha256(data).hexdigest(),
@@ -81,31 +89,21 @@ class Artifacts:
     def list(self, task_id):
         state = self.state(task_id)
         result = []
-        if not state.exists():
-            from gnu_radio_execution.records import RunRecord
-        try:
-            record = RunRecord(state)
-        except FileNotFoundError:
-            return result
-        if record.exists:
-            for name in ("report.json", "stdout.log", "stderr.log"):
-                path = self.path(task_id, "runner/" + name)
-                result.append({"path": "runner/" + name, "bytes": path.stat().st_size})
-        return result
-        for path in sorted(state.rglob("*")):
-            if (
-                path.is_file()
-                and not path.name.startswith(".")
-                and path.suffix in {".json", ".grc", ".py", ".log", ".txt"}
-            ):
-                name = path.relative_to(state).as_posix()
-                self.path(task_id, name)
-                result.append({"path": name, "bytes": path.stat().st_size})
+        if state.exists():
+            for path in sorted(state.rglob("*")):
+                if (
+                    path.is_file()
+                    and not path.name.startswith(".")
+                    and path.suffix in {".json", ".grc", ".py", ".log", ".txt"}
+                ):
+                    name = path.relative_to(state).as_posix()
+                    self.path(task_id, name)
+                    result.append({"path": name, "bytes": path.stat().st_size})
         from gnu_radio_execution.records import RunRecord
 
         try:
             record = RunRecord(state)
-        except FileNotFoundError:
+        except (FileNotFoundError, ValueError):
             return result
         if record.exists:
             for name in ("report.json", "stdout.log", "stderr.log"):

@@ -172,7 +172,7 @@ class DesignStore:
             if current:
                 for name in ("flowgraph-ir.json", "active-ir.json"):
                     (state / name).unlink(missing_ok=True)
-                for name in ("flowgraphs", "reviews", "clearances", "generated", "compilations"):
+                for name in ("flowgraphs", "reviews", "clearances", "generated", "compilations", "hardware-preflights", "hardware-approvals"):
                     path = state / name
                     if path.exists():
                         shutil.rmtree(path)

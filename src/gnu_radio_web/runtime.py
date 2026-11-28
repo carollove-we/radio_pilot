@@ -245,11 +245,15 @@ class Runtime:
                 # Rejected gates/locks must leave the last run intact. An
                 # exception after the record switched is persisted in that record.
                 record = RunRecord(tasks.artifacts.state(task_id))
+                persisted_this_run = False
                 with task_state_lock(record.state):
                     if record.exists:
                         current = record._read()
                         if current["run_id"] == run_id:
-                            with (record.directory / "stderr.log").open("a") as stream:
+                            stderr_path = record.directory / "stderr.log"
+                            if stderr_path.is_symlink():
+                                raise ValueError("Runner record files must not be symlinks")
+                            with stderr_path.open("a") as stream:
                                 stream.write(str(error) + "\n")
                             current.update(
                                 status="finished",
@@ -264,7 +268,9 @@ class Runtime:
                                 for name in ("stdout.log", "stderr.log")
                             }
                             report = record.save(current)
-                tasks.repository.run(task_id, action, "blocked", report)
+                            persisted_this_run = True
+                if persisted_this_run:
+                    tasks.repository.run(task_id, action, "blocked", report)
                 tasks.events.publish(
                     task_id, "blocked", error=str(error), run_id=run_id
                 )
@@ -278,9 +284,6 @@ class Runtime:
                 self.release(task_id, token)
                 await tasks.refresh(task_id)
 
-        tasks.repository.run(
-            task_id, action, "starting", {"run_id": run_id, "mode": mode}
-        )
         active = GraphRun(mode, executor, spawn(run()), run_id)
         self.graph_runs[task_id] = active
         tasks.events.publish(task_id, event + "_started", run_id=run_id)
@@ -295,7 +298,11 @@ class Runtime:
         if not record.exists:
             return None
         report = record.read()
-        return report if report["mode"] == mode else None
+        if report["mode"] != mode:
+            return None
+        if report.get("status") != "finished" and not record.owner_alive(report):
+            report = {**report, "status": "interrupted"}
+        return report
 
     async def stop_with_logs(self, task_id, run_id):
         run = self.graph_runs.get(task_id)

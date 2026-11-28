@@ -317,3 +317,35 @@ class RunnerLifecycleApiTests(unittest.TestCase):
         record.save(report)
         restored = Runtime(self.app.state.tasks)
         self.assertEqual("interrupted", restored._stored_run(self.task, run_id)["status"])
+        self.assertEqual("interrupted", restored.final_report(self.task)["report"]["status"])
+
+    def test_artifacts_list_returns_task_and_runner_files(self):
+        self.setup_runner(finite=True)
+        result = self.start()
+        self.assertEqual("executed", result["outcome"])
+        response = self.client.get(self.url + "/artifacts")
+        self.assertEqual(200, response.status_code, response.text)
+        paths = {item["path"] for item in response.json()}
+        self.assertIn("flowgraph-ir.json", paths)
+        self.assertTrue(
+            {"runner/report.json", "runner/stdout.log", "runner/stderr.log"}.issubset(
+                paths
+            )
+        )
+
+    def test_rejected_run_start_preserves_previous_run_history_in_db(self):
+        from gnu_radio_execution.records import RunnerBusy
+
+        self.setup_runner(finite=True)
+        first = self.start()
+        self.assertEqual("executed", first["outcome"])
+        before = self.app.state.tasks.repository.history(self.task)
+        with patch.object(
+            FinalFlowgraphExecutor,
+            "run",
+            side_effect=RunnerBusy("Output path is already in use"),
+        ):
+            failed = self.start()
+        self.assertEqual("blocked", failed["outcome"])
+        after = self.app.state.tasks.repository.history(self.task)
+        self.assertEqual(before, after)
