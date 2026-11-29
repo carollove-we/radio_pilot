@@ -143,6 +143,7 @@
         "decision": {
           "enum": [
             "reuse",
+            "rerun_method",
             "revalidate"
           ]
         },
@@ -160,7 +161,10 @@
           "if": {
             "properties": {
               "decision": {
-                "const": "reuse"
+                "enum": [
+                  "reuse",
+                  "rerun_method"
+                ]
               }
             }
           },

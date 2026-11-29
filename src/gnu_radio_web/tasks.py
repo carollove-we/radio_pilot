@@ -493,9 +493,13 @@ class Tasks:
                             "artifact_id": simulation["report_id"],
                         }
                     reused = (context.get("experiment") or {}).get("verification_reuse") if context else None
+                    method_rerun = (context.get("experiment") or {}).get("artifact", {}).get("method_rerun") if context else None
                     execution_source = (context.get("experiment") or {}).get("artifact", {}).get("execution_source") if context else None
                     if reused:
                         for name in ("experiment", "experiment_review", "simulation"):
+                            stages[name]["status"] = "reused"
+                    elif method_rerun:
+                        for name in ("experiment", "experiment_review"):
                             stages[name]["status"] = "reused"
                     elif context and context.get("retained_experiment_id"):
                         for name in ("experiment", "experiment_review", "simulation"):

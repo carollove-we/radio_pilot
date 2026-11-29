@@ -426,6 +426,34 @@ class DspExperimentWorkflow:
         return self._read_review(self.experiment(), optional)
 
     def _read_review(self, experiment: dict[str, Any], optional: bool = False) -> dict[str, Any] | None:
+        rerun = experiment["artifact"].get("method_rerun")
+        if isinstance(rerun, dict):
+            source_exp_id = rerun["source_experiment_id"]
+            source_review_id = rerun["source_experiment_review_id"]
+            path = (
+                self.state_dir
+                / "dsp-experiments"
+                / source_exp_id
+                / "reviews"
+                / f"{source_review_id}.json"
+            )
+            depend(path)
+            if not path.is_file():
+                if optional:
+                    return None
+                raise ValueError("method rerun source experiment review is missing")
+            review = _json(path)
+            document = review["document"]
+            validate_dsp_experiment_review(document)
+            if (
+                document["experiment_id"] != source_exp_id
+                or review["review_id"] != source_review_id
+                or review["review_id"] != _id("dsp-experiment-review", document)
+            ):
+                raise ValueError("method rerun source experiment review was modified")
+            if self.expected_review_id is not None and self.expected_review_id != review["review_id"]:
+                raise ValueError("expected review ID differs from the current experiment review")
+            return review
         path = self.state_dir / "dsp-experiment-review.json"
         if self.frozen_source is not None:
             path = self.experiment_directory(experiment) / "reviews" / f"{self.frozen_source.review_id}.json"
@@ -513,7 +541,11 @@ class DspExperimentWorkflow:
             live = load_reader(self.state_dir, scope, self.block_index, self.environment)
             return OriginalApprovalReader(self.state_dir, live)
         experiment = self.experiment()
-        if self.frozen_source is not None or current_application(self, experiment):
+        if (
+            self.frozen_source is not None
+            or current_application(self, experiment)
+            or experiment["artifact"].get("method_rerun")
+        ):
             review = self._read_review(experiment)
             try:
                 return frozen_reader(self.state_dir, review["review_id"])

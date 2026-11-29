@@ -14,6 +14,7 @@ from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 from gnu_radio_dsp_experiment.verification import (
     RevalidationRequired,
     current_application,
+    design_diff,
     execution_basis,
     subject,
 )
@@ -934,3 +935,396 @@ class ScopeDependencyTests(unittest.TestCase):
                     read_object(workflow.state_dir / "task-spec.json"),
                     read_object(workflow.state_dir / "active-ir.json"),
                 )
+
+    def test_hardware_binding_tuning_fields_ignored_but_device_identity_fingerprinted(self):
+        graph = {
+            "target": {"backend": "grc", "gnuradio_version": "test"},
+            "hardware_binding": {
+                "required": True,
+                "devices": [
+                    {
+                        "device_id": "device-1",
+                        "driver": "iio",
+                        "kind": "sdr",
+                        "serial": "abc123",
+                        "tx_attenuation_db": 10,
+                        "rx_gain_db": 20,
+                        "center_frequency_hz": 430000000,
+                        "loopback": "40 dB pad",
+                    }
+                ],
+                "notes": "initial run",
+            },
+            "assets": [],
+            "variables": [],
+            "nodes": [],
+            "connections": [],
+        }
+        with patch(
+            "gnu_radio_flowgraph_ir.validator.FlowgraphReferenceValidator.resolve_ports",
+            return_value={},
+        ):
+            baseline = subject(graph, SCOPE, {"blocks": []}, {}, {})
+            tuned = copy.deepcopy(graph)
+            tuned["hardware_binding"]["devices"][0]["tx_attenuation_db"] = 20
+            tuned["hardware_binding"]["devices"][0]["rx_gain_db"] = 30
+            tuned["hardware_binding"]["devices"][0]["center_frequency_hz"] = 435000000
+            tuned["hardware_binding"]["notes"] = "updated notes"
+            self.assertEqual(baseline, subject(tuned, SCOPE, {"blocks": []}, {}, {}))
+
+            changed_serial = copy.deepcopy(graph)
+            changed_serial["hardware_binding"]["devices"][0]["serial"] = "xyz999"
+            self.assertNotEqual(
+                baseline, subject(changed_serial, SCOPE, {"blocks": []}, {}, {})
+            )
+
+            changed_required = copy.deepcopy(graph)
+            changed_required["hardware_binding"]["required"] = False
+            self.assertNotEqual(
+                baseline, subject(changed_required, SCOPE, {"blocks": []}, {}, {})
+            )
+
+    def test_design_diff_reports_parameter_and_epb_source_changes(self):
+        old_ir = {
+            "artifact": {"ir_id": "flowgraph-ir-" + "a" * 16},
+            "target": {"backend": "grc", "gnuradio_version": "3.10"},
+            "hardware_binding": {
+                "required": True,
+                "devices": [{"device_id": "dev-1", "tx_attenuation_db": 10}],
+            },
+            "variables": [{"id": "atten", "value_type": "number", "value": 10}],
+            "assets": [
+                {"id": "out", "direction": "output", "path": "outputs/run1.cf32"}
+            ],
+            "nodes": [
+                {
+                    "id": "tx",
+                    "block_id": "iio_fmcomms2_sink",
+                    "parameters": {
+                        "attenuation1": {"kind": "variable_ref", "variable_id": "atten"}
+                    },
+                },
+                {
+                    "id": "analyzer",
+                    "block_id": "epy_block",
+                    "parameters": {
+                        "tx_atten_db": {"kind": "variable_ref", "variable_id": "atten"}
+                    },
+                    "embedded_python": {
+                        "source": "title = '10 dB'\n",
+                        "inputs": [],
+                        "outputs": [],
+                    },
+                },
+            ],
+            "connections": [],
+        }
+        new_ir = copy.deepcopy(old_ir)
+        new_ir["artifact"]["ir_id"] = "flowgraph-ir-" + "b" * 16
+        new_ir["variables"][0]["value"] = 20
+        new_ir["hardware_binding"]["devices"][0]["tx_attenuation_db"] = 20
+        new_ir["assets"][0]["path"] = "outputs/run2.cf32"
+        new_ir["nodes"][1]["embedded_python"]["source"] = "title = '20 dB'\n"
+        scope = {
+            **SCOPE,
+            "unverified_controls": [
+                {"node_id": "tx", "parameter_id": "attenuation1", "reason": "rf"}
+            ],
+        }
+        diff = design_diff(old_ir, new_ir, scope)
+        self.assertEqual(2, diff["summary"]["parameter_changes"])
+        self.assertEqual(1, diff["summary"]["epb_source_changes"])
+        self.assertEqual(1, diff["summary"]["asset_changes"])
+        self.assertFalse(diff["hardware_binding_changes"]["identity_changed"])
+        by_key = {
+            (c["node_id"], c["parameter_id"]): c for c in diff["parameter_changes"]
+        }
+        self.assertTrue(by_key[("tx", "attenuation1")]["unverified_control"])
+        self.assertFalse(by_key[("analyzer", "tx_atten_db")]["unverified_control"])
+        self.assertTrue(by_key[("analyzer", "tx_atten_db")]["is_epb"])
+        self.assertIn("-title = '10 dB'", diff["epb_source_diffs"][0]["diff"])
+        self.assertIn("+title = '20 dB'", diff["epb_source_diffs"][0]["diff"])
+
+
+@unittest.skipUnless(_installed_grc(), "requires installed GNU Radio")
+class MethodRerunTests(unittest.TestCase):
+    EPB_SOURCE = (
+        "import numpy as np\n"
+        "from gnuradio import gr\n"
+        "class blk(gr.sync_block):\n"
+        "    def __init__(self, label='run1', gain=1.0):\n"
+        "        gr.sync_block.__init__(self, name='epb_pass', in_sig=[np.float32], out_sig=[np.float32])\n"
+        "        self.label = str(label)\n"
+        "        self.gain = float(gain)\n"
+        "    def work(self, input_items, output_items):\n"
+        "        # label note: initial\n"
+        "        output_items[0][:] = input_items[0] * self.gain\n"
+        "        return len(output_items[0])\n"
+    )
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+
+        def add_epb(ir):
+            ir["nodes"].append(
+                {
+                    "id": "epb_pass",
+                    "block_id": "epy_block",
+                    "description": "Metadata-tagged passthrough EPB",
+                    "parameters": {
+                        "label": {
+                            "kind": "literal",
+                            "value_type": "string",
+                            "value": "run1",
+                        },
+                        "gain": {
+                            "kind": "literal",
+                            "value_type": "number",
+                            "value": 1.0,
+                        },
+                    },
+                    "embedded_python": {
+                        "source": self.EPB_SOURCE,
+                        "inputs": [
+                            {"id": "0", "domain": "stream", "dtype": "float", "vlen": 1}
+                        ],
+                        "outputs": [
+                            {"id": "0", "domain": "stream", "dtype": "float", "vlen": 1}
+                        ],
+                    },
+                }
+            )
+            for conn in ir["connections"]:
+                if conn["to"]["node"] == "sink":
+                    conn["to"] = {"node": "epb_pass", "port": "0"}
+            ir["connections"].append(
+                {
+                    "from": {"node": "epb_pass", "port": "0"},
+                    "to": {"node": "sink", "port": "0"},
+                }
+            )
+
+        self.workflow, self.document = complete_fixture(
+            Path(self.temp.name), edit_ir=add_epb
+        )
+        for node in self.document["simulation_flowgraph"]["nodes"]:
+            if node["id"] == "epb_pass":
+                node.pop("embedded_python", None)
+                node["parameters"] = {}
+                node["original_epb"] = "epb_pass"
+        self.document["verification_scope"] = copy.deepcopy(SCOPE)
+        self.receipt = self.workflow.submit(self.document, expected_epoch=2)
+        self.workflow.review(
+            _review(self.document, self.receipt["experiment_id"]),
+            **evidence_args(self.workflow, "experiment"),
+        )
+        self.workflow.execute()
+        self.workflow.report(
+            {
+                "schema_version": "dsp-analysis/v1",
+                "route": "release",
+                "stage": "delivery",
+                "summary": "EPB passthrough and magnitude verified",
+                "evidence": [self.workflow.run_get()["report_id"]],
+                "self_check": ["Observed values came from captured WAV samples"],
+                "remaining_uncertainty": ["Synthetic input coverage only"],
+            }
+        )
+
+    def edit_ir(self, change, expected_epoch=2, parent_ir_id=None):
+        raw = read_object(self.workflow.state_dir / "flowgraph-ir.json")
+        raw.pop("artifact")
+        if parent_ir_id:
+            raw["lineage"] = {"parent_flowgraph_ir_id": parent_ir_id}
+        change(raw)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            result = ir_main(
+                [
+                    "--state-dir",
+                    str(self.workflow.state_dir),
+                    "--index",
+                    str(self.workflow.block_index),
+                    "--environment",
+                    str(self.workflow.environment),
+                    "--expected-epoch",
+                    str(expected_epoch),
+                    "--document",
+                    json.dumps(raw),
+                ]
+            )
+        self.assertEqual(0, result, err.getvalue())
+        return read_object(self.workflow.state_dir / "flowgraph-ir.json")
+
+    def submit_original_review(self, decision, experiment_id):
+        original = read_object(self.workflow.state_dir / "flowgraph-ir.json")
+        draft = review_document(original["artifact"]["ir_id"])
+        draft.update(
+            verdict="plausible",
+            contradictions=[],
+            questions=[],
+            provenance=original["provenance"],
+            experiment_action={
+                "decision": decision,
+                "experiment_id": experiment_id,
+                "reason": "Checked design_diff against current requirements and approved method",
+            },
+        )
+        args = cli_evidence_args(
+            self.workflow.state_dir,
+            self.workflow.block_index,
+            self.workflow.environment,
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            result = review_main(
+                [
+                    "submit",
+                    "--state-dir",
+                    str(self.workflow.state_dir),
+                    "--index",
+                    str(self.workflow.block_index),
+                    "--environment",
+                    str(self.workflow.environment),
+                    "--document",
+                    json.dumps(draft),
+                    *args,
+                ]
+            )
+        return result, out.getvalue(), err.getvalue()
+
+    def test_epb_edit_enables_rerun_method_and_supports_chained_reruns(self):
+        from gnu_radio_web.recorded import results as recorded_results
+
+        state = self.workflow.state_dir
+
+        def edit_epb_meta(graph):
+            for node in graph["nodes"]:
+                if node["id"] == "epb_pass":
+                    node["parameters"]["label"]["value"] = "run2_20db"
+                    node["embedded_python"]["source"] = node["embedded_python"][
+                        "source"
+                    ].replace("# label note: initial", "# label note: tx atten 20 dB")
+
+        first_edit = self.edit_ir(edit_epb_meta, expected_epoch=2)
+        reader = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        cand = reader.content["verification_candidate"]
+        self.assertFalse(cand["eligible"])
+        self.assertTrue(cand["rerun_eligible"], cand)
+        self.assertIn("design_diff", cand)
+        self.assertEqual(1, cand["design_diff"]["summary"]["epb_source_changes"])
+        self.assertIn(
+            "+        # label note: tx atten 20 dB",
+            cand["design_diff"]["epb_source_diffs"][0]["diff"],
+        )
+
+        # Direct reuse must still be rejected because EPB changed.
+        code, _, err = self.submit_original_review("reuse", cand["experiment_id"])
+        self.assertEqual(2, code)
+        self.assertIn("rerun_method", err)
+
+        # rerun_method derives a fresh experiment, runs GNU Radio, passes predictions, and releases.
+        code, out, err = self.submit_original_review(
+            "rerun_method", cand["experiment_id"]
+        )
+        self.assertEqual(0, code, err)
+        payload = json.loads(out)
+        self.assertEqual("released", payload["method_rerun"]["status"])
+        rerun_exp_id = payload["method_rerun"]["experiment_id"]
+        self.assertNotEqual(self.receipt["experiment_id"], rerun_exp_id)
+        self.assertEqual("release", stage_context(state)["phase"])
+        analysis = self.workflow.analysis_get()
+        self.assertEqual("release", analysis["document"]["route"])
+        self.assertEqual(rerun_exp_id, analysis["document"]["experiment_id"])
+        recorded = recorded_results(self.workflow)
+        self.assertEqual("passed", recorded["simulation"]["outcome"])
+        self.assertEqual("release", recorded["delivery"]["route"])
+        handoff = persisted_result(
+            state,
+            "original_review",
+            "test-independent-reviewer",
+            index=self.workflow.block_index,
+            environment=self.workflow.environment,
+        )
+        self.assertEqual("release", handoff["next_stage"]["stage"], handoff)
+        self.assertEqual("passed", handoff["delivery"]["simulation"])
+
+        # Chained second EPB edit also remains rerun_eligible and releases cleanly.
+        def edit_epb_again(graph):
+            for node in graph["nodes"]:
+                if node["id"] == "epb_pass":
+                    node["parameters"]["label"]["value"] = "run3_30db"
+
+        self.edit_ir(
+            edit_epb_again,
+            expected_epoch=3,
+            parent_ir_id=first_edit["artifact"]["ir_id"],
+        )
+        reader2 = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        cand2 = reader2.content["verification_candidate"]
+        self.assertFalse(cand2["eligible"])
+        self.assertTrue(cand2["rerun_eligible"], cand2)
+        self.assertEqual(rerun_exp_id, cand2["experiment_id"])
+        code2, out2, err2 = self.submit_original_review(
+            "rerun_method", cand2["experiment_id"]
+        )
+        self.assertEqual(0, code2, err2)
+        self.assertEqual("released", json.loads(out2)["method_rerun"]["status"])
+        self.assertEqual("release", stage_context(state)["phase"])
+
+    def test_non_epb_dsp_change_rejects_rerun_method(self):
+        state = self.workflow.state_dir
+
+        def change_dsp(graph):
+            graph["variables"][0]["value"] = 44100
+
+        self.edit_ir(change_dsp, expected_epoch=2)
+        reader = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        cand = reader.content["verification_candidate"]
+        self.assertFalse(cand["eligible"])
+        self.assertFalse(cand["rerun_eligible"])
+        self.assertIn("design_diff", cand)
+        code, _, err = self.submit_original_review(
+            "rerun_method", cand["experiment_id"]
+        )
+        self.assertEqual(2, code)
+        self.assertIn("revalidate", err)
+
+    def test_failing_epb_edit_in_rerun_method_does_not_release(self):
+        state = self.workflow.state_dir
+
+        def break_epb_gain(graph):
+            for node in graph["nodes"]:
+                if node["id"] == "epb_pass":
+                    node["parameters"]["gain"]["value"] = 3.0
+
+        self.edit_ir(break_epb_gain, expected_epoch=2)
+        reader = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        cand = reader.content["verification_candidate"]
+        self.assertTrue(cand["rerun_eligible"])
+        code, out, err = self.submit_original_review(
+            "rerun_method", cand["experiment_id"]
+        )
+        self.assertEqual(0, code, err)
+        payload = json.loads(out)
+        self.assertEqual("failed", payload["method_rerun"]["status"])
+        self.assertEqual("prediction", payload["method_rerun"]["failed_stage"])
+        self.assertFalse((state / "dsp-analysis.json").exists())
+        self.assertEqual("experiment_execution", stage_context(state)["phase"])
+        handoff = persisted_result(
+            state,
+            "original_review",
+            "test-independent-reviewer",
+            index=self.workflow.block_index,
+            environment=self.workflow.environment,
+        )
+        self.assertEqual("experiment_execution", handoff["next_stage"]["stage"], handoff)

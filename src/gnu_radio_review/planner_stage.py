@@ -432,7 +432,8 @@ def persisted_result(
             }
             if (stage, route) in next_stages:
                 result["next_stage"] = next_stages[(stage, route)]
-            if stage == "original_review" and route == "plausible" and document.get("experiment_action", {}).get("decision") == "reuse":
+            decision = document.get("experiment_action", {}).get("decision")
+            if stage == "original_review" and route == "plausible" and decision in {"reuse", "rerun_method"}:
                 from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
                 workflow = DspExperimentWorkflow(
                     state_dir, TaskSpecStore().load(state_dir)["task_id"], index, environment
@@ -445,13 +446,31 @@ def persisted_result(
                 if failure:
                     result["next_stage"] = {"stage": "experiment_execution", "subagent_type": "simulation-analyst"}
                     result["execution_failure"] = failure_feedback(state_dir, failure)
-                    result["instruction"] = "Existing simulation evidence applies, but current delivery compilation failed. Read diagnostics and submit one attributed report; do not rerun simulation."
+                    result["instruction"] = (
+                        "Existing simulation evidence applies, but current delivery compilation failed. Read diagnostics and submit one attributed report; do not rerun simulation."
+                        if decision == "reuse"
+                        else "Derived method rerun encountered an execution failure. Read diagnostics and submit one attributed report (revise_planner for EPB faults, revise_analyst to redesign the experiment)."
+                    )
                     return result
-                analysis = workflow.analysis_get()
-                result["artifact_refs"]["analysis_id"] = analysis["analysis_id"]
-                result["next_stage"] = {"stage": "release", "role": "gnu-radio-block-planner"}
-                result["verification_reuse"] = workflow.experiment().get("verification_reuse")
-                result["instruction"] = "The current original review applied existing verified experiment evidence. Current delivery was recompiled; report reuse explicitly and await a direct run request."
+                if decision == "rerun_method":
+                    experiment = workflow.experiment()
+                    result["artifact_refs"]["experiment_id"] = experiment["artifact"]["experiment_id"]
+                    result["method_rerun"] = experiment["artifact"].get("method_rerun")
+                    analysis_path = state_dir / "dsp-analysis.json"
+                    if not analysis_path.is_file():
+                        result["next_stage"] = {"stage": "experiment_execution", "subagent_type": "simulation-analyst"}
+                        result["instruction"] = "Derived method rerun did not pass all checks. Inspect the new compilation/simulation report and logs, then submit one attributed report (revise_planner or revise_analyst)."
+                        return result
+                    analysis = workflow.analysis_get()
+                    result["artifact_refs"]["analysis_id"] = analysis["analysis_id"]
+                    result["next_stage"] = {"stage": "release", "role": "gnu-radio-block-planner"}
+                    result["instruction"] = "The current original review approved rerun_method; the host re-executed the approved experiment with the updated EPB, all frozen predictions passed, and current delivery was compiled. Report the rerun explicitly and await a direct run request."
+                else:
+                    analysis = workflow.analysis_get()
+                    result["artifact_refs"]["analysis_id"] = analysis["analysis_id"]
+                    result["next_stage"] = {"stage": "release", "role": "gnu-radio-block-planner"}
+                    result["verification_reuse"] = workflow.experiment().get("verification_reuse")
+                    result["instruction"] = "The current original review applied existing verified experiment evidence. Current delivery was recompiled; report reuse explicitly and await a direct run request."
             if stage == "experiment_execution" and route == "blocked":
                 blockage = document.get("blockage", {})
                 reason = blockage.get("reason") or document["summary"]
@@ -465,7 +484,7 @@ def persisted_result(
                     "failure evidence. Explain the failed stage, cause, impact and "
                     "recovery options in your final chat reply, then end the turn."
                 )
-            if (stage == "experiment_execution" and route == "release") or result.get("verification_reuse"):
+            if (stage == "experiment_execution" and route == "release") or result.get("verification_reuse") or result.get("method_rerun"):
                 # analysis_get already verified these reports, IDs and delivery.
                 simulation = workflow.run_get()
                 from gnu_radio_compile.compiler import GrcCompiler
@@ -488,7 +507,7 @@ def persisted_result(
                     "python_sha256": compilation["python_sha256"],
                     "grc_path": compilation["grc_path"],
                     "grc_sha256": compilation["grc_sha256"],
-                    "remaining_uncertainty": (analysis["document"] if result.get("verification_reuse") else document)["remaining_uncertainty"],
+                    "remaining_uncertainty": (analysis["document"] if (result.get("verification_reuse") or result.get("method_rerun")) else document)["remaining_uncertainty"],
                 }
     except (OSError, ValueError, KeyError) as error:
         result["error"] = str(error)[:240]

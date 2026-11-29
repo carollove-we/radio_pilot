@@ -51,8 +51,19 @@ def current_artifacts(values, ir_id):
         document = value.get("document", value)
         if document.get("flowgraph_ir_id", ir_id) != ir_id:
             action = values.get("clearance", {}).get("experiment_action", {})
-            experiment_id = values.get("experiment", {}).get("artifact", {}).get("experiment_id")
-            retained = key in {"experiment", "experiment_review", "analysis"} and action.get("decision") == "reuse" and action.get("experiment_id") == experiment_id
+            exp_artifact = values.get("experiment", {}).get("artifact", {})
+            experiment_id = exp_artifact.get("experiment_id")
+            rerun = exp_artifact.get("method_rerun")
+            retained = (
+                key in {"experiment", "experiment_review", "analysis"}
+                and action.get("decision") == "reuse"
+                and action.get("experiment_id") == experiment_id
+            ) or (
+                key == "experiment_review"
+                and isinstance(rerun, dict)
+                and value.get("review_id") == rerun.get("source_experiment_review_id")
+                and document.get("experiment_id") == rerun.get("source_experiment_id")
+            )
             if not retained:
                 values.pop(key)
     for child, parent, field, identity in (
@@ -63,7 +74,10 @@ def current_artifacts(values, ir_id):
         if child not in values:
             continue
         parent_value = values.get(parent, {})
-        expected = parent_value.get("artifact", parent_value).get(identity)
+        parent_artifact = parent_value.get("artifact", parent_value)
+        expected = parent_artifact.get(identity)
+        if child == "experiment_review" and isinstance(parent_artifact.get("method_rerun"), dict):
+            expected = parent_artifact["method_rerun"].get("source_experiment_id")
         document = values[child].get("document", values[child])
         if field in document and document[field] != expected:
             values.pop(child)

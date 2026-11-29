@@ -138,6 +138,7 @@ def experiment_content_id(
     epoch,
     verification=None,
     execution_source=None,
+    method_rerun=None,
 ):
     inner = content_id(
         "dsp-experiment",
@@ -156,11 +157,21 @@ def experiment_content_id(
             "experiment_epoch": epoch,
             **({"verification": verification} if verification is not None else {}),
             **({"execution_source": execution_source} if execution_source else {}),
+            **({"method_rerun": method_rerun} if method_rerun else {}),
         },
     )
 
 
-def experiment_id(workflow, document, clearance, binding, epoch, verification=None, execution_source=None):
+def experiment_id(
+    workflow,
+    document,
+    clearance,
+    binding,
+    epoch,
+    verification=None,
+    execution_source=None,
+    method_rerun=None,
+):
     return experiment_content_id(
         document,
         clearance["artifact"]["clearance_id"],
@@ -170,6 +181,7 @@ def experiment_id(workflow, document, clearance, binding, epoch, verification=No
         epoch,
         verification,
         execution_source,
+        method_rerun,
     )
 
 
@@ -248,12 +260,15 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
 
 
 def experiment(workflow, artifact, *, verify_assets=True):
-    from .verification import current_application
+    from .verification import current_application, verify_method_rerun
     original, clearance, _, _ = workflow.original()
     historical = workflow.frozen_source is not None
     reused = True if historical else current_application(workflow, artifact, original, clearance)
-    graph, _ = validate(workflow, artifact["document"], reused=reused)
     origin = artifact["artifact"]
+    is_rerun = bool(origin.get("method_rerun"))
+    if not historical and is_rerun:
+        verify_method_rerun(workflow, artifact, original, clearance)
+    graph, _ = validate(workflow, artifact["document"], reused=(reused or is_rerun))
     binding = task_binding(workflow.state_dir)
     epoch = read_object(workflow.state_dir / "experiment-epoch.json")["epoch"]
     if not historical and origin.get("experiment_epoch") != epoch:
@@ -263,7 +278,8 @@ def experiment(workflow, artifact, *, verify_assets=True):
     identity = experiment_id(workflow, artifact["document"],
                              {"artifact": {"clearance_id": origin["original_clearance_id"]}},
                              origin.get("task_binding"), origin.get("experiment_epoch"),
-                             origin.get("verification"), origin.get("execution_source"))
+                             origin.get("verification"), origin.get("execution_source"),
+                             origin.get("method_rerun"))
     if origin["experiment_id"] != identity:
         raise ValueError("experiment content changed after recording")
     if origin.get("verification"):

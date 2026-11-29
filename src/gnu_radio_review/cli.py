@@ -351,20 +351,28 @@ def _run(args: argparse.Namespace) -> int:
             }
         if proof is not None:
             reader.bind(result["artifact"]["review_id"], proof)
-        if args.command == "submit" and result.get("verdict") == "plausible" and result.get("experiment_action", {}).get("decision") == "reuse":
-            from gnu_radio_dsp_experiment.verification import refresh_delivery
-            delivery = refresh_delivery(args.state_dir, args.index, args.environment)
-            result["verification_reuse"] = delivery.get("verification_reuse") if delivery else None
-            from gnu_radio_dsp_experiment.failures import current_failure, feedback
-            failure = current_failure(args.state_dir)
-            if failure:
-                result["execution_failure"] = feedback(args.state_dir, failure)
+        if args.command == "submit" and result.get("verdict") == "plausible":
+            decision = result.get("experiment_action", {}).get("decision")
+            if decision == "reuse":
+                from gnu_radio_dsp_experiment.verification import refresh_delivery
+                delivery = refresh_delivery(args.state_dir, args.index, args.environment)
+                result["verification_reuse"] = delivery.get("verification_reuse") if delivery else None
+            elif decision == "rerun_method":
+                from gnu_radio_dsp_experiment.verification import rerun_delivery
+                rerun = rerun_delivery(args.state_dir, args.index, args.environment)
+                result["method_rerun"] = rerun
+            if decision in {"reuse", "rerun_method"}:
+                from gnu_radio_dsp_experiment.failures import current_failure, feedback
+                failure = current_failure(args.state_dir)
+                if failure:
+                    result["execution_failure"] = feedback(args.state_dir, failure)
         if args.command == "submit" and args.receipt:
             result = {
                 **_receipt(result, args.output),
                 "clearance_output": result.get("clearance_output"),
                 "reused": result.get("reused", False),
                 **({"verification_reuse": result["verification_reuse"]} if result.get("verification_reuse") else {}),
+                **({"method_rerun": result["method_rerun"]} if result.get("method_rerun") else {}),
                 **({"execution_failure": result["execution_failure"]} if result.get("execution_failure") else {}),
                 "read_with": {"task_id": args.state_dir.name, "scope": "task"},
             }

@@ -103,7 +103,11 @@ and required sample_rate_hz/channels in metadata. EPB file readers must match
 these declarations. Fixture encoding failures identify a host capability gap or
 an input-reader conflict; use the tool's input_contract to distinguish them.
 Use project-relative asset paths (root is the project directory); the backend
-resolves paths for generation and execution. Use webfetch for a known source URL.
+resolves paths for generation and execution. Avoid hardcoding unrelated RF
+tuning parameters (center frequency, TX attenuation, RX gain) or run-specific
+notes into EPB source or parameters, and bind asset paths via `asset_ref` rather
+than duplicating filenames as `literal` strings so pure RF tuning or filename
+edits preserve experiment reuse. Use webfetch for a known source URL.
 Ask necessary signal clarifications before review. Never invent hardware or
 replace a requested real receiver with an offline source. Consult the scan's
 hardware_preflight capabilities before choosing hardware parameters.

@@ -8,13 +8,14 @@ that decision. Frozen source reports and read receipts are never rewritten.
 from __future__ import annotations
 
 import copy
+import difflib
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from gnu_radio_artifacts import content_id, read_object
-from gnu_radio_flowgraph_ir.current import task_binding
+from gnu_radio_artifacts import content_id, read_object, utc_now
+from gnu_radio_flowgraph_ir.current import invalidate_after, task_binding
 from gnu_radio_flowgraph_ir.embedded import EPB_ID, resolve_embedded_parameters
 from gnu_radio_flowgraph_ir.paths import absolute_path, relative_path
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
@@ -35,6 +36,21 @@ _HARDWARE_INTERFACE_KEYS = (
     "fstop_hz",
     "filter_path",
 )
+
+_HARDWARE_BINDING_DEVICE_KEYS = (
+    "device_id",
+    "kind",
+    "driver",
+    "discovery_backend",
+    "model",
+    "address",
+    "serial",
+    "capabilities",
+)
+
+_MAX_PARAM_DIFFS = 50
+_MAX_EPB_DIFF_CHARS = 4000
+_MAX_CONNECTION_DIFFS = 20
 
 
 class RevalidationRequired(ValueError):
@@ -82,7 +98,279 @@ def _resolved(value: dict[str, Any], variables: dict[str, Any]) -> dict[str, Any
     return copy.deepcopy(value)
 
 
-def subject(original, scope, index, environment, dependencies):
+def _normalized_hardware_binding(binding: Any) -> Any:
+    """Fingerprint only structured device identity fields actually used by backend checks."""
+    if not isinstance(binding, dict):
+        return binding
+    devices = binding.get("devices")
+    normalized_devices = [
+        {key: dev[key] for key in _HARDWARE_BINDING_DEVICE_KEYS if key in dev}
+        if isinstance(dev, dict)
+        else dev
+        for dev in (devices if isinstance(devices, list) else [])
+    ]
+    return {
+        "required": binding.get("required"),
+        "devices": normalized_devices,
+    }
+
+
+def _exercised_epbs(document: dict[str, Any]) -> frozenset[str]:
+    nodes = (document.get("simulation_flowgraph") or {}).get("nodes") or []
+    return frozenset(
+        node["original_epb"]
+        for node in nodes
+        if isinstance(node, dict)
+        and node.get("block_id") == EPB_ID
+        and isinstance(node.get("original_epb"), str)
+    )
+
+
+def _load_source_ir(
+    state: Path,
+    source_ir_id: str,
+    frozen_content: dict[str, Any] | None = None,
+    *,
+    original_review_id: str | None = None,
+) -> dict[str, Any] | None:
+    history = state / "flowgraphs" / f"{source_ir_id}.json"
+    if history.is_file():
+        try:
+            loaded = read_object(history)
+            if loaded.get("artifact", {}).get("ir_id") == source_ir_id:
+                return loaded
+        except (OSError, ValueError):
+            pass
+    if isinstance(frozen_content, dict):
+        for key in ("original_ir", "flowgraph_ir"):
+            candidate_ir = frozen_content.get(key)
+            if (
+                isinstance(candidate_ir, dict)
+                and candidate_ir.get("artifact", {}).get("ir_id") == source_ir_id
+            ):
+                return candidate_ir
+    if original_review_id:
+        try:
+            orig_frozen = frozen_reader(state, original_review_id)
+            orig_content = _expand(orig_frozen.content)
+            candidate_ir = orig_content.get("flowgraph_ir")
+            if (
+                isinstance(candidate_ir, dict)
+                and candidate_ir.get("artifact", {}).get("ir_id") == source_ir_id
+            ):
+                return candidate_ir
+        except (OSError, ValueError, KeyError):
+            pass
+    return None
+
+
+def design_diff(
+    source_ir: dict[str, Any],
+    current_ir: dict[str, Any],
+    scope: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute a compact, bounded machine diff between two flowgraph IRs for review."""
+    ignored = {
+        (c["node_id"], c["parameter_id"])
+        for c in (scope or {}).get("unverified_controls", [])
+        if isinstance(c, dict) and "node_id" in c and "parameter_id" in c
+    }
+    old_vars = {v["id"]: v for v in source_ir.get("variables", [])}
+    new_vars = {v["id"]: v for v in current_ir.get("variables", [])}
+    old_nodes = {n["id"]: n for n in source_ir.get("nodes", [])}
+    new_nodes = {n["id"]: n for n in current_ir.get("nodes", [])}
+
+    nodes_added = [
+        {"id": nid, "block_id": new_nodes[nid]["block_id"]}
+        for nid in sorted(set(new_nodes) - set(old_nodes))
+    ]
+    nodes_removed = [
+        {"id": nid, "block_id": old_nodes[nid]["block_id"]}
+        for nid in sorted(set(old_nodes) - set(new_nodes))
+    ]
+    node_block_changes = []
+    parameter_changes = []
+    parameter_changes_truncated = False
+    epb_source_diffs = []
+    epb_port_changes = []
+
+    for nid in sorted(set(old_nodes) & set(new_nodes)):
+        on, nn = old_nodes[nid], new_nodes[nid]
+        if on["block_id"] != nn["block_id"]:
+            node_block_changes.append(
+                {
+                    "id": nid,
+                    "old_block_id": on["block_id"],
+                    "new_block_id": nn["block_id"],
+                }
+            )
+        is_epb = on["block_id"] == EPB_ID or nn["block_id"] == EPB_ID
+        op = on.get("parameters", {})
+        np = nn.get("parameters", {})
+        for pid in sorted(set(op) | set(np)):
+            ov = _resolved(op[pid], old_vars) if pid in op else None
+            nv = _resolved(np[pid], new_vars) if pid in np else None
+            if ov != nv:
+                if len(parameter_changes) < _MAX_PARAM_DIFFS:
+                    parameter_changes.append(
+                        {
+                            "node_id": nid,
+                            "parameter_id": pid,
+                            "old": ov,
+                            "new": nv,
+                            "unverified_control": (nid, pid) in ignored,
+                            "is_epb": is_epb,
+                        }
+                    )
+                else:
+                    parameter_changes_truncated = True
+        old_ep = on.get("embedded_python")
+        new_ep = nn.get("embedded_python")
+        if old_ep != new_ep and (isinstance(old_ep, dict) or isinstance(new_ep, dict)):
+            old_src = (old_ep or {}).get("source", "")
+            new_src = (new_ep or {}).get("source", "")
+            if old_src != new_src:
+                diff_text = "\n".join(
+                    difflib.unified_diff(
+                        old_src.splitlines(),
+                        new_src.splitlines(),
+                        fromfile=f"{nid}:source(old)",
+                        tofile=f"{nid}:source(new)",
+                        n=2,
+                        lineterm="",
+                    )
+                )
+                truncated = len(diff_text) > _MAX_EPB_DIFF_CHARS
+                epb_source_diffs.append(
+                    {
+                        "node_id": nid,
+                        "diff": diff_text[:_MAX_EPB_DIFF_CHARS],
+                        "truncated": truncated,
+                    }
+                )
+            if (old_ep or {}).get("inputs") != (new_ep or {}).get("inputs") or (
+                old_ep or {}
+            ).get("outputs") != (new_ep or {}).get("outputs"):
+                epb_port_changes.append(
+                    {
+                        "node_id": nid,
+                        "old_inputs": (old_ep or {}).get("inputs"),
+                        "new_inputs": (new_ep or {}).get("inputs"),
+                        "old_outputs": (old_ep or {}).get("outputs"),
+                        "new_outputs": (new_ep or {}).get("outputs"),
+                    }
+                )
+
+    old_conns = {
+        (c["from"]["node"], c["from"]["port"], c["to"]["node"], c["to"]["port"])
+        for c in source_ir.get("connections", [])
+    }
+    new_conns = {
+        (c["from"]["node"], c["from"]["port"], c["to"]["node"], c["to"]["port"])
+        for c in current_ir.get("connections", [])
+    }
+    conns_added = [
+        {"from": f"{a}:{b}", "to": f"{c}:{d}"}
+        for a, b, c, d in sorted(new_conns - old_conns)[:_MAX_CONNECTION_DIFFS]
+    ]
+    conns_removed = [
+        {"from": f"{a}:{b}", "to": f"{c}:{d}"}
+        for a, b, c, d in sorted(old_conns - new_conns)[:_MAX_CONNECTION_DIFFS]
+    ]
+    connections_changed = old_conns != new_conns
+
+    old_assets = {a["id"]: a for a in source_ir.get("assets", [])}
+    new_assets = {a["id"]: a for a in current_ir.get("assets", [])}
+    asset_changes = []
+    for aid in sorted(set(old_assets) | set(new_assets)):
+        oa, na = old_assets.get(aid), new_assets.get(aid)
+        if oa == na:
+            continue
+        if oa is None:
+            asset_changes.append({"asset_id": aid, "change": "added", "new": na})
+        elif na is None:
+            asset_changes.append({"asset_id": aid, "change": "removed", "old": oa})
+        else:
+            fields = {
+                k: {"old": oa.get(k), "new": na.get(k)}
+                for k in sorted(set(oa) | set(na))
+                if oa.get(k) != na.get(k)
+            }
+            asset_changes.append(
+                {
+                    "asset_id": aid,
+                    "direction": na.get("direction", oa.get("direction")),
+                    "fields_changed": fields,
+                }
+            )
+
+    old_hb = source_ir.get("hardware_binding")
+    new_hb = current_ir.get("hardware_binding")
+    hb_changes: dict[str, Any] = {}
+    if old_hb != new_hb:
+        hb_changes["identity_changed"] = _normalized_hardware_binding(
+            old_hb
+        ) != _normalized_hardware_binding(new_hb)
+        if (old_hb or {}).get("required") != (new_hb or {}).get("required"):
+            hb_changes["required"] = {
+                "old": (old_hb or {}).get("required"),
+                "new": (new_hb or {}).get("required"),
+            }
+        if (old_hb or {}).get("notes") != (new_hb or {}).get("notes"):
+            hb_changes["notes_changed"] = True
+        if (old_hb or {}).get("devices") != (new_hb or {}).get("devices"):
+            hb_changes["devices_changed"] = {
+                "old": (old_hb or {}).get("devices"),
+                "new": (new_hb or {}).get("devices"),
+            }
+
+    target_changed = source_ir.get("target") != current_ir.get("target")
+    result: dict[str, Any] = {
+        "source_flowgraph_ir_id": source_ir.get("artifact", {}).get("ir_id"),
+        "current_flowgraph_ir_id": current_ir.get("artifact", {}).get("ir_id"),
+        "summary": {
+            "nodes_added": len(nodes_added),
+            "nodes_removed": len(nodes_removed),
+            "node_block_changes": len(node_block_changes),
+            "parameter_changes": len(parameter_changes),
+            "epb_source_changes": len(epb_source_diffs),
+            "epb_port_changes": len(epb_port_changes),
+            "connections_changed": connections_changed,
+            "asset_changes": len(asset_changes),
+            "hardware_binding_changed": bool(hb_changes),
+            "target_changed": target_changed,
+        },
+    }
+    if nodes_added:
+        result["nodes_added"] = nodes_added
+    if nodes_removed:
+        result["nodes_removed"] = nodes_removed
+    if node_block_changes:
+        result["node_block_changes"] = node_block_changes
+    if parameter_changes:
+        result["parameter_changes"] = parameter_changes
+    if parameter_changes_truncated:
+        result["parameter_changes_truncated"] = True
+    if epb_source_diffs:
+        result["epb_source_diffs"] = epb_source_diffs
+    if epb_port_changes:
+        result["epb_port_changes"] = epb_port_changes
+    if connections_changed:
+        result["connections_added"] = conns_added
+        result["connections_removed"] = conns_removed
+    if asset_changes:
+        result["asset_changes"] = asset_changes
+    if hb_changes:
+        result["hardware_binding_changes"] = hb_changes
+    if target_changed:
+        result["target_changes"] = {
+            "old": source_ir.get("target"),
+            "new": current_ir.get("target"),
+        }
+    return result
+
+
+def subject(original, scope, index, environment, dependencies, *, ignore_epb_nodes=None):
     """Conservative full-design basis with reviewed hardware-control exclusions."""
     blocks = {b["id"]: b for b in index["blocks"]}
     variables = {v["id"]: v for v in original["variables"]}
@@ -104,11 +392,32 @@ def subject(original, scope, index, environment, dependencies):
             )
         ignored.add(key)
 
+    ignore_epbs = set(ignore_epb_nodes or ())
     normalized = []
     for node in original["nodes"]:
         parameters = node["parameters"]
         if node["block_id"] == EPB_ID:
             parameters = resolve_embedded_parameters(node, variables, assets)
+            if node["id"] in ignore_epbs:
+                # For rerun_method eligibility, allow inherited original_epb source
+                # and non-asset parameter edits while keeping port signatures,
+                # asset_ref bindings (and resolved vlen ports in basis["ports"]) locked.
+                ep = node.get("embedded_python") or {}
+                item = {
+                    "id": node["id"],
+                    "block_id": node["block_id"],
+                    "parameters": {
+                        name: _resolved(value, variables)
+                        for name, value in parameters.items()
+                        if value.get("kind") == "asset_ref"
+                    },
+                    "embedded_python_ports": {
+                        "inputs": ep.get("inputs"),
+                        "outputs": ep.get("outputs"),
+                    },
+                }
+                normalized.append(item)
+                continue
         item = {
             "id": node["id"],
             "block_id": node["block_id"],
@@ -168,17 +477,24 @@ def subject(original, scope, index, environment, dependencies):
             value["suffix"] = Path(raw_path).suffix.lower() if isinstance(raw_path, str) else ""
         declared.append(value)
 
-    binding = original.get("hardware_binding")
-    if isinstance(binding, dict):
-        binding = {key: value for key, value in binding.items() if key != "notes"}
+    resolved_ports = FlowgraphReferenceValidator().resolve_ports(original, index)
+    if ignore_epbs:
+        resolved_ports = {
+            nid: (
+                {k: v for k, v in port_info.items() if k != "parameter_values"}
+                if nid in ignore_epbs and isinstance(port_info, dict)
+                else port_info
+            )
+            for nid, port_info in resolved_ports.items()
+        }
 
     basis = {
         "nodes": normalized,
         "connections": original["connections"],
         "assets": declared,
         "target": original["target"],
-        "hardware_binding": binding,
-        "ports": FlowgraphReferenceValidator().resolve_ports(original, index),
+        "hardware_binding": _normalized_hardware_binding(original.get("hardware_binding")),
+        "ports": resolved_ports,
         "block_definitions": definitions,
         "gnuradio_version": environment.get("gnuradio_version"),
         "hardware_interfaces": interfaces,
@@ -410,6 +726,93 @@ def current_application(workflow, artifact, original=None, clearance=None):
     return True
 
 
+def verify_method_rerun(workflow, artifact, original, clearance):
+    """Verify a derived method_rerun experiment against its frozen source approval."""
+    rerun = artifact["artifact"].get("method_rerun")
+    if not isinstance(rerun, dict):
+        return False
+    action = clearance.get("experiment_action", {})
+    if (
+        action.get("decision") != "rerun_method"
+        or action.get("experiment_id") != rerun.get("parent_experiment_id")
+    ):
+        raise RevalidationRequired(
+            "current original review must explicitly approve rerun_method"
+        )
+    if (
+        rerun.get("original_clearance_id") != clearance["artifact"]["clearance_id"]
+        or rerun.get("original_review_id") != clearance["review_id"]
+        or artifact["document"]["flowgraph_ir_id"] != original["artifact"]["ir_id"]
+    ):
+        raise RevalidationRequired("derived method rerun does not bind current original approval")
+    frozen = frozen_reader(workflow.state_dir, rerun["source_experiment_review_id"])
+    if frozen.context_id != rerun.get("source_context_id"):
+        raise ValueError("method rerun source review context identity changed")
+    frozen_content = _expand(frozen.content)
+    frozen_exp = frozen_content["experiment"]
+    if frozen_exp["artifact"]["experiment_id"] != rerun.get("source_experiment_id"):
+        raise ValueError("method rerun source experiment identity changed")
+    expected_doc = copy.deepcopy(frozen_exp["document"])
+    if "simulation_graph" in frozen_content:
+        expected_doc["simulation_flowgraph"] = copy.deepcopy(
+            frozen_content["simulation_graph"]
+        )
+    expected_doc["flowgraph_ir_id"] = original["artifact"]["ir_id"]
+    if artifact["document"] != expected_doc:
+        raise ValueError("method rerun experiment document differs from frozen source method")
+    source_ir = _load_source_ir(
+        workflow.state_dir,
+        rerun["source_flowgraph_ir_id"],
+        frozen_content,
+        original_review_id=rerun.get("source_original_review_id"),
+    )
+    if source_ir is None:
+        raise RevalidationRequired("method rerun source flowgraph IR is unavailable")
+    from gnu_radio_environment.snapshots import load_snapshot
+
+    index = read_object(workflow.block_index)
+    environment = load_snapshot(
+        workflow.environment, original["provenance"]["environment_snapshot_id"]
+    )
+    scope = artifact["document"].get("verification_scope")
+    if not scope:
+        raise RevalidationRequired("method rerun requires an approved verification scope")
+    epbs = _exercised_epbs(artifact["document"])
+    dependencies = workflow.execution_dependencies()
+    if subject(
+        source_ir, scope, index, environment, dependencies, ignore_epb_nodes=epbs
+    ) != subject(
+        original, scope, index, environment, dependencies, ignore_epb_nodes=epbs
+    ):
+        raise RevalidationRequired(
+            "current design has non-EPB changes outside rerun_method scope; revalidate the experiment"
+        )
+    return True
+
+
+def _rerun_graph_valid(state, original, artifact, review_id, index, environment, block_index_path, env_path):
+    """Dry-run complete.validate against the derived simulation graph without writing files."""
+    from .complete import validate as validate_complete
+    from .workflow import DspExperimentWorkflow
+
+    derived_doc = {
+        **copy.deepcopy(artifact["document"]),
+        "flowgraph_ir_id": original["artifact"]["ir_id"],
+    }
+    probe = DspExperimentWorkflow(
+        state,
+        state.name,
+        block_index_path,
+        env_path,
+        frozen_source=FrozenSource(
+            artifact=artifact,
+            review_id=review_id,
+            original=(original, {"artifact": {"clearance_id": "probe"}}, index, environment),
+        ),
+    )
+    validate_complete(probe, derived_doc, check_writers=True, reused=True)
+
+
 def candidate(state, original, index, environment, dependencies, workflow=None):
     path = state / "dsp-experiment.json"
     if not path.is_file():
@@ -425,11 +828,12 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
         return None
     identity = artifact["artifact"]["experiment_id"]
     base = state / "dsp-experiments" / identity
-    info = {
+    info: dict[str, Any] = {
         "experiment_id": identity,
         "source_flowgraph_ir_id": artifact["document"]["flowgraph_ir_id"],
         "verification_scope": artifact["document"].get("verification_scope"),
         "eligible": False,
+        "rerun_eligible": False,
     }
     try:
         if origin != current and (
@@ -441,22 +845,27 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
             raise ValueError(
                 "source experiment does not belong to this task generation"
             )
-        review = read_object(state / "dsp-experiment-review.json")
+        prior_rerun = artifact["artifact"].get("method_rerun")
+        review_exp_id = (
+            prior_rerun["source_experiment_id"]
+            if isinstance(prior_rerun, dict)
+            else identity
+        )
+        if isinstance(prior_rerun, dict):
+            review_path = (
+                state
+                / "dsp-experiments"
+                / review_exp_id
+                / "reviews"
+                / f"{prior_rerun['source_experiment_review_id']}.json"
+            )
+            review = read_object(review_path)
+        else:
+            review = read_object(state / "dsp-experiment-review.json")
         report = read_object(base / "simulation" / "report.json")
         analysis = read_object(state / "dsp-analysis.json")
-        expected = subject(
-            original, info["verification_scope"], index, environment, dependencies
-        )
         if (
-            not info["verification_scope"]
-            or artifact["artifact"].get("verification", {}).get("subject_id")
-            != expected
-        ):
-            raise ValueError(
-                "tested design dependencies changed or no approved verification scope exists"
-            )
-        if (
-            review["document"]["experiment_id"] != identity
+            review["document"]["experiment_id"] != review_exp_id
             or review["document"]["verdict"] != "approved"
             or report["outcome"] != "passed"
             or analysis["document"]["route"] != "release"
@@ -464,10 +873,22 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
             raise ValueError(
                 "reusing a design requires a completed, passing and released experiment"
             )
-        frozen_reader(state, review["review_id"])
+        frozen = frozen_reader(state, review["review_id"])
+        frozen_content = _expand(frozen.content)
+        source_ir = _load_source_ir(
+            state,
+            artifact["document"]["flowgraph_ir_id"],
+            frozen_content,
+            original_review_id=(
+                prior_rerun.get("original_review_id")
+                if isinstance(prior_rerun, dict)
+                else None
+            ),
+        )
         if workflow is not None:
             from .workflow import DspExperimentWorkflow
 
+            verify_original = source_ir if source_ir is not None else original
             source = DspExperimentWorkflow(
                 state,
                 state.name,
@@ -477,7 +898,7 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
                     artifact=artifact,
                     review_id=review["review_id"],
                     original=(
-                        original,
+                        verify_original,
                         {
                             "artifact": {
                                 "clearance_id": artifact["artifact"][
@@ -503,12 +924,63 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
                 raise ValueError(
                     "retained release does not match the passing simulation"
                 )
+        if source_ir is not None:
+            info["design_diff"] = design_diff(
+                source_ir, original, info["verification_scope"]
+            )
+        scope = info["verification_scope"]
+        expected = subject(original, scope, index, environment, dependencies)
+        exact_match = bool(scope) and (
+            artifact["artifact"].get("verification", {}).get("subject_id") == expected
+        )
+        rerun_match = exact_match
+        if not rerun_match and scope and source_ir is not None:
+            epbs = _exercised_epbs(artifact["document"])
+            if epbs:
+                try:
+                    same_non_epb = subject(
+                        source_ir,
+                        scope,
+                        index,
+                        environment,
+                        dependencies,
+                        ignore_epb_nodes=epbs,
+                    ) == subject(
+                        original,
+                        scope,
+                        index,
+                        environment,
+                        dependencies,
+                        ignore_epb_nodes=epbs,
+                    )
+                    if same_non_epb:
+                        if workflow is not None:
+                            _rerun_graph_valid(
+                                state,
+                                original,
+                                artifact,
+                                review["review_id"],
+                                index,
+                                environment,
+                                workflow.block_index,
+                                workflow.environment,
+                            )
+                        rerun_match = True
+                except (OSError, ValueError, KeyError):
+                    rerun_match = False
         info.update(
-            eligible=True,
+            eligible=exact_match,
+            rerun_eligible=rerun_match,
             experiment_review_id=review["review_id"],
             simulation_report_id=report["report_id"],
             source_task_binding=artifact["artifact"].get("task_binding"),
         )
+        if not exact_match:
+            info["reason"] = (
+                "only inherited original_epb source/parameters changed; reuse requires an exact subject match, while rerun_method is eligible to re-execute the approved experiment with the updated EPB"
+                if rerun_match
+                else "tested design dependencies changed or no approved verification scope exists"
+            )
     except (OSError, ValueError, KeyError) as error:
         info["reason"] = str(error)
     return info
@@ -534,15 +1006,24 @@ def review_candidate(state, context, index_path, environment_path):
 
 
 def validate_action(state, context, action):
-    if action.get("decision") != "reuse":
+    decision = action.get("decision")
+    if decision not in {"reuse", "rerun_method"}:
         return
     available = context.get("verification_candidate") or {}
-    if not available.get("eligible") or available.get("experiment_id") != action.get(
-        "experiment_id"
-    ):
-        raise ValueError(
-            "experiment reuse is outside its reviewed scope or lacks passing evidence; choose revalidate"
-        )
+    if decision == "reuse":
+        if not available.get("eligible") or available.get("experiment_id") != action.get(
+            "experiment_id"
+        ):
+            raise ValueError(
+                "experiment reuse is outside its reviewed scope or lacks passing evidence; choose rerun_method or revalidate"
+            )
+    elif decision == "rerun_method":
+        if not available.get("rerun_eligible") or available.get(
+            "experiment_id"
+        ) != action.get("experiment_id"):
+            raise ValueError(
+                "rerun_method is only allowed when changes are confined to inherited original_epb source/parameters; choose revalidate"
+            )
 
 
 def refresh_delivery(state, index, environment):
@@ -555,6 +1036,222 @@ def refresh_delivery(state, index, environment):
         return None
     workflow.run_get()  # Verify actual retained captures, metrics and source logs.
     return workflow.finalize()
+
+
+def rerun_delivery(state, index, environment):
+    """Derive a rerun experiment for updated EPBs, re-execute simulation, and finalize on pass."""
+    from gnu_radio_artifacts.storage import write_pointer
+
+    from .complete import experiment_id
+    from .complete import validate as validate_complete
+    from .failures import current_failure
+    from .workflow import DspExperimentWorkflow
+
+    workflow = DspExperimentWorkflow(state, state.name, index, environment)
+    original, clearance, idx, env = workflow.original()
+    action = clearance.get("experiment_action", {})
+    if action.get("decision") != "rerun_method":
+        return None
+
+    pointer = state / "dsp-experiment.json"
+    source_exp = read_object(pointer)
+    existing_rerun = source_exp["artifact"].get("method_rerun")
+    if (
+        isinstance(existing_rerun, dict)
+        and source_exp["document"]["flowgraph_ir_id"] == original["artifact"]["ir_id"]
+        and source_exp["artifact"].get("original_clearance_id")
+        == clearance["artifact"]["clearance_id"]
+    ):
+        delivery = current_delivery(workflow, source_exp, original, clearance)
+        return {
+            "method_rerun": existing_rerun,
+            "experiment_id": source_exp["artifact"]["experiment_id"],
+            "status": "released" if delivery and delivery.get("route") == "release" else "failed",
+            "delivery": delivery,
+        }
+
+    dependencies = workflow.execution_dependencies()
+    avail = candidate(state, original, idx, env, dependencies, workflow)
+    if (
+        not avail
+        or not avail.get("rerun_eligible")
+        or avail.get("experiment_id") != action.get("experiment_id")
+    ):
+        raise RevalidationRequired(
+            "rerun_method candidate is no longer eligible; revalidate the experiment"
+        )
+
+    prior_rerun = source_exp["artifact"].get("method_rerun")
+    if isinstance(prior_rerun, dict):
+        root_exp_id = prior_rerun["source_experiment_id"]
+        root_review_id = prior_rerun["source_experiment_review_id"]
+        root_context_id = prior_rerun["source_context_id"]
+    else:
+        root_exp_id = source_exp["artifact"]["experiment_id"]
+        source_review = read_object(state / "dsp-experiment-review.json")
+        root_review_id = source_review["review_id"]
+        proof, _ = _load_snapshot(state, root_review_id)
+        root_context_id = proof["context_id"]
+    source_analysis = read_object(state / "dsp-analysis.json")
+    source_analysis_doc = source_analysis["document"]
+
+    derived_doc = {
+        **copy.deepcopy(source_exp["document"]),
+        "flowgraph_ir_id": original["artifact"]["ir_id"],
+    }
+    graph, _ = validate_complete(workflow, derived_doc, check_writers=True, reused=True)
+    binding = task_binding(state)
+    generation = state / "experiment-epoch.json"
+    epoch = (read_object(generation)["epoch"] if generation.exists() else 0) + 1
+    verification = {
+        "subject_id": subject(
+            original,
+            derived_doc.get("verification_scope"),
+            idx,
+            env,
+            dependencies,
+        ),
+        "execution_id": execution_basis(graph, derived_doc, dependencies, idx),
+    }
+    method_rerun = {
+        "parent_experiment_id": source_exp["artifact"]["experiment_id"],
+        "source_experiment_id": root_exp_id,
+        "source_experiment_review_id": root_review_id,
+        "source_context_id": root_context_id,
+        "source_flowgraph_ir_id": source_exp["document"]["flowgraph_ir_id"],
+        "source_analysis_id": source_analysis["analysis_id"],
+        **(
+            {"source_original_review_id": prior_rerun["original_review_id"]}
+            if isinstance(prior_rerun, dict) and prior_rerun.get("original_review_id")
+            else {}
+        ),
+        "original_review_id": clearance["review_id"],
+        "original_clearance_id": clearance["artifact"]["clearance_id"],
+    }
+    identity = experiment_id(
+        workflow,
+        derived_doc,
+        clearance,
+        binding,
+        epoch,
+        verification,
+        method_rerun=method_rerun,
+    )
+    workflow._attach_fixtures(derived_doc, graph, identity, create=True)
+    workflow._attach_output_paths(derived_doc, graph)
+    graph["artifact"] = {"ir_id": identity}
+    workflow._assets(
+        {
+            "document": derived_doc,
+            "simulation_flowgraph": graph,
+            "artifact": {"experiment_id": identity},
+        }
+    )
+    artifact = {
+        "document": copy.deepcopy(derived_doc),
+        "artifact": {
+            "experiment_id": identity,
+            "original_clearance_id": clearance["artifact"]["clearance_id"],
+            "task_binding": binding,
+            "experiment_epoch": epoch,
+            "verification": verification,
+            "method_rerun": method_rerun,
+            "fixture_generator": workflow.fixture_generator(derived_doc),
+            "recorded_at": utc_now(),
+        },
+    }
+    # Clear stale analysis and hardware preflight while preserving the frozen
+    # source experiment review pointer.
+    invalidate_after(state, "experiment_review")
+    write_pointer(generation, {"epoch": epoch})
+    write_pointer(pointer, artifact)
+    if (state / "design.json").exists():
+        for old in (state / "dsp-experiments").iterdir():
+            if old.name not in {identity, root_exp_id} and old.is_dir():
+                shutil.rmtree(old)
+
+    try:
+        workflow.generate()
+        compilation = workflow.compile()
+        if compilation["outcome"] != "compiled":
+            return {
+                "method_rerun": method_rerun,
+                "experiment_id": identity,
+                "status": "failed",
+                "failed_stage": "dsp_compile",
+                "dsp_compile": compilation,
+            }
+        simulation = workflow.run()
+        if simulation["outcome"] != "passed":
+            return {
+                "method_rerun": method_rerun,
+                "experiment_id": identity,
+                "status": "failed",
+                "failed_stage": (
+                    "prediction"
+                    if simulation["outcome"] == "prediction_mismatch"
+                    else "dsp_runtime"
+                ),
+                "dsp_compile": compilation,
+                "simulation": simulation,
+            }
+        delivery = workflow.finalize()
+        if delivery["route"] != "release":
+            return {
+                "method_rerun": method_rerun,
+                "experiment_id": identity,
+                "status": "failed",
+                "failed_stage": "original_compile",
+                "dsp_compile": compilation,
+                "simulation": simulation,
+                "delivery": delivery,
+            }
+        checks = simulation["prediction_checks"]
+        uncertainty = list(source_analysis_doc.get("remaining_uncertainty") or [])
+        if not uncertainty:
+            uncertainty = [
+                "Offline method rerun verified the updated EPB and DSP chain; hardware behavior remains unverified offline."
+            ]
+        report_result = workflow.report(
+            {
+                "schema_version": "dsp-analysis/v1",
+                "route": "release",
+                "stage": "delivery",
+                "summary": (
+                    f"Derived method rerun ({identity}) from {source_exp['artifact']['experiment_id']} "
+                    f"executed with updated EPB on {original['artifact']['ir_id']}: "
+                    f"{sum(c['passed'] for c in checks)}/{len(checks)} frozen predictions passed and original IR compiled."
+                ),
+                "evidence": [
+                    clearance["artifact"]["clearance_id"],
+                    source_exp["artifact"]["experiment_id"],
+                    root_review_id,
+                    compilation["report_id"],
+                    simulation["report_id"],
+                    delivery["compile_report_id"],
+                ],
+                "self_check": [
+                    "Derived rerun re-executed the approved hardware-free simulation method with the updated original EPB and verified all frozen predictions against fresh captures."
+                ],
+                "remaining_uncertainty": uncertainty,
+            }
+        )
+        return {
+            "method_rerun": method_rerun,
+            "experiment_id": identity,
+            "status": "released",
+            "analysis_id": report_result["analysis_id"],
+            "delivery": delivery,
+        }
+    except (OSError, ValueError):
+        if current_failure(state):
+            return {
+                "method_rerun": method_rerun,
+                "experiment_id": identity,
+                "status": "failed",
+                "failed_stage": "execution_failure",
+            }
+        raise
 
 
 def execution_source(workflow, current, document, graph):

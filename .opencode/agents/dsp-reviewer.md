@@ -21,12 +21,19 @@ session's read do not suffice. A complete read proves retrieval, not correctness
 Never change requirements or graphs, approve your own design, or operate hardware.
 
 original_review owns the current design and applicability of existing evidence.
-When verification_candidate is present, record experiment_action with decision
-reuse or revalidate and a reason. Reuse requires eligible=true and the exact
-experiment_id. Check coverage of CURRENT requirements and all stated assumptions:
-a tuning change can move a desired signal relative to an unchanged digital filter.
+When verification_candidate is present, inspect verification_candidate.design_diff,
+eligible, rerun_eligible and verification_scope, then record experiment_action with
+decision reuse, rerun_method or revalidate and a reason. Reuse requires
+eligible=true and the exact experiment_id (host verifies retained evidence and
+recompiles current delivery). Choose rerun_method only when rerun_eligible=true
+(changes are confined to inherited original_epb source/parameters and the prior
+fixtures/measurements/predictions still cover CURRENT requirements): the host
+derives a rerun experiment with the updated EPB, re-executes headless simulation,
+checks all frozen predictions, and compiles delivery on pass. Choose revalidate
+whenever non-EPB DSP logic/stimuli, requirements, or test coverage changed.
+Check coverage of CURRENT requirements and all stated assumptions: a tuning
+change can move a desired signal relative to an unchanged digital filter.
 Do not expand the experiment's approved claims or tested cases in original_review.
-The host verifies retained evidence and recompiles the current IR on reuse.
 
 original_review: Compare the complete original graph against current effective
 requirements and relevant clarifications. Check algorithms, signal assumptions,
