@@ -53,6 +53,9 @@ class CompleteExperimentTests(unittest.TestCase):
     def test_one_document_without_core_can_be_reviewed_compiled_and_simulated(self):
         with tempfile.TemporaryDirectory() as tmp:
             workflow, document = complete_fixture(Path(tmp))
+            contract = workflow.design_context()["fixture_contract"]
+            self.assertEqual(1_000_000, contract["max_sample_count"])
+            self.assertIn("max_sample_count", contract["duration_policy"])
             receipt = workflow.submit(document, expected_epoch=2)
             self.assertFalse(hasattr(workflow, "core_submit"))
             stored = json.loads((workflow.state_dir / "dsp-experiment.json").read_text())

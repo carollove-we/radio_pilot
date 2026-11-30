@@ -177,6 +177,9 @@ def _finalize_simulation_attempt(
     return report
 
 
+MAX_FIXTURE_SAMPLE_COUNT = 1_000_000
+
+
 def _fixture_bytes(spec: dict[str, Any]) -> bytes:
     numbers = (spec["sample_rate_hz"], spec["frequency_hz"], spec["amplitude"],
                spec["offset_real"], spec["offset_imag"], spec["phase_rad"])
@@ -185,7 +188,7 @@ def _fixture_bytes(spec: dict[str, Any]) -> bytes:
     rate, frequency = spec["sample_rate_hz"], spec["frequency_hz"]
     if rate <= 0:
         raise ValueError("fixture sample rate must be positive")
-    if spec["amplitude"] < 0 or not 1 <= spec["sample_count"] <= 1_000_000:
+    if spec["amplitude"] < 0 or not 1 <= spec["sample_count"] <= MAX_FIXTURE_SAMPLE_COUNT:
         raise ValueError("fixture amplitude/sample_count is outside supported range")
     if spec["waveform"] == BURST_WAVEFORM:
         return burst_bytes(spec)
@@ -310,6 +313,14 @@ class DspExperimentWorkflow:
             "block_descriptions": [block for block in index['blocks'] if block['id'] in selected],
             "fixture_contract": {
                 "capabilities": CAPABILITIES,
+                "max_sample_count": MAX_FIXTURE_SAMPLE_COUNT,
+                "duration_policy": (
+                    "Each generated fixture file is capped at max_sample_count samples. "
+                    "Offline simulation verifies DSP/EPB correctness over a representative finite window and need not match full hardware capture duration, "
+                    "provided the offline window still exercises all required algorithm paths (past startup/guard skip, filter settling, required FFT/frame/Welch segmentation, or requested events) "
+                    "and predictions and verification_scope.limitations state the offline length explicitly. "
+                    "When a periodic fixture needs more samples to reach a minimum valid algorithm window, repeat=True bounded by blocks_head may be used."
+                ),
                 "inputs": input_contracts(original, FlowgraphReferenceValidator().resolve_ports(original, index)),
                 "signal": "theta=2*pi*frequency_hz*n/sample_rate_hz+phase_rad; real=offset_real+amplitude*cos(theta); complex_exponential adds amplitude*sin(theta) to offset_imag",
                 "selection": "Choose each fixture sample_format from its input's allowed_encodings. default_encoding is supplied for one choice. Input adapters may differ in a proposed experiment; the host recomputes contracts from its actual readers. Check inherited EPBs and required file semantics.",

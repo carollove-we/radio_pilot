@@ -27,7 +27,12 @@ the requirements, not from the Planner's selected chain. Mark assumptions.
 Use fixture://asset_id for every input and relative capture names for outputs.
 Choose sample_format from fixture_contract.inputs[].allowed_encodings and a waveform
 from that input's generators. A single choice has default_encoding. Respect the
-declared rate and channels. A raw f32 stream and a PCM16 WAV both decode to float,
+declared rate and channels, and keep each generated fixture within
+fixture_contract.max_sample_count. For longer hardware captures, select a
+representative finite window (or repeat=True on a periodic fixture bounded by
+blocks_head) that still exercises startup/guard skip, filter settling and required
+FFT/frame/Welch segmentation, and state the offline length explicitly in
+verification_scope.limitations and predictions. A raw f32 stream and a PCM16 WAV both decode to float,
 so inspect the file reader contract. For a proposed adapter the host recomputes
 compatibility at submit. Empty choices identify an unsupported encoding or a
 reader conflict; return the supplied input_contract diagnostic to Planner.

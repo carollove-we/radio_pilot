@@ -79,8 +79,17 @@ Check fixture_contract for every reader of an input. File format and decoded str
 dtype are separate constraints. Account for PCM16 quantization in WAV predictions.
 A chain-consistency or zero-event test cannot cover requested event values.
 For burst measurements, require a positive fixture with known time and signed
-center frequency and checks of populated capture fields. If required coverage
-cannot be supplied, record blocked with the missing evidence.
+center frequency and checks of populated capture fields. Offline fixtures are
+capped by fixture_contract.max_sample_count and need not match full hardware
+capture duration: approve a shorter offline window when it still exercises all
+required DSP/EPB paths (past startup/guard skip, filter settling, and enough
+samples for required FFT/frame/Welch segmentation or events) with self-consistent
+predictions and stated verification_scope.limitations; reject (revise_analyst) if
+the window is too short to trigger the real algorithm (e.g., falls into empty,
+degraded, or zero-segment fallback); record blocked only when the minimum valid
+algorithm window genuinely cannot be represented within max_sample_count even
+with periodic repeat=True. If other required coverage cannot be supplied, record
+blocked with the missing evidence.
 No separate core artifact or core approval is used. Record dsp-experiment-review/v1.
 
 Route experiment/measurement faults to revise_analyst, demonstrated original faults
