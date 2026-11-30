@@ -107,12 +107,14 @@ content revokes its approval. Original review checks the current design and the
 applicability of existing evidence. Experiment review checks the test method and
 approves verification_scope (claims, assumptions, limitations and optional native
 hardware unverified_controls). After design edits, a new original review inspects `verification_candidate.design_diff`
-and chooses `experiment_action`: `reuse` (when `eligible=true`: host verifies retained
-evidence and recompiles current delivery), `rerun_method` (when `rerun_eligible=true`,
-i.e. changes are confined to inherited `original_epb` source/parameters and the prior
-method still covers current requirements: host derives a rerun with the updated EPB,
-re-executes simulation, and delivers on pass), or `revalidate` (normal Analyst path,
-passing only the concise gap reason). Never rewrite source report IDs or epochs.
+and frozen `verification_candidate.predictions`, then chooses `experiment_action`:
+`reuse` (when `eligible=true`: host verifies retained evidence and recompiles current
+delivery), `rerun_method` (when `rerun_eligible=true` AND no frozen prediction asserts a
+changed EPB metadata value: Reviewer records the decision only, and after Original Review
+returns the host executes the derived rerun with the updated EPB and delivers on pass, or
+rolls back cleanly to `experiment_design` with failure diagnostics on mismatch), or
+`revalidate` (normal Analyst path, passing only the concise gap reason). Never rewrite
+source report IDs or epochs.
 Test-only revisions of the same IR retain original review. After new experiment review
 the host may remeasure saved captures without rerunning GNU Radio. Set
 simulation_plan.fresh_execution_required for prospective acceptance. Pass current

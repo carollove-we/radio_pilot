@@ -1215,6 +1215,9 @@ class MethodRerunTests(unittest.TestCase):
         self.assertFalse(cand["eligible"])
         self.assertTrue(cand["rerun_eligible"], cand)
         self.assertIn("design_diff", cand)
+        self.assertIn("predictions", cand)
+        self.assertEqual(2, len(cand["predictions"]))
+        self.assertNotIn("derivation", cand["predictions"][0])
         self.assertEqual(1, cand["design_diff"]["summary"]["epb_source_changes"])
         self.assertIn(
             "+        # label note: tx atten 20 dB",
@@ -1226,22 +1229,19 @@ class MethodRerunTests(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("rerun_method", err)
 
-        # rerun_method derives a fresh experiment, runs GNU Radio, passes predictions, and releases.
+        # Reviewer submit only records review/clearance; it does NOT run simulation.
         code, out, err = self.submit_original_review(
             "rerun_method", cand["experiment_id"]
         )
         self.assertEqual(0, code, err)
         payload = json.loads(out)
-        self.assertEqual("released", payload["method_rerun"]["status"])
-        rerun_exp_id = payload["method_rerun"]["experiment_id"]
-        self.assertNotEqual(self.receipt["experiment_id"], rerun_exp_id)
-        self.assertEqual("release", stage_context(state)["phase"])
-        analysis = self.workflow.analysis_get()
-        self.assertEqual("release", analysis["document"]["route"])
-        self.assertEqual(rerun_exp_id, analysis["document"]["experiment_id"])
-        recorded = recorded_results(self.workflow)
-        self.assertEqual("passed", recorded["simulation"]["outcome"])
-        self.assertEqual("release", recorded["delivery"]["route"])
+        self.assertNotIn("method_rerun", payload)
+        self.assertEqual(
+            self.receipt["experiment_id"],
+            read_object(state / "dsp-experiment.json")["artifact"]["experiment_id"],
+        )
+
+        # Host boundary (persisted_result) executes the derived rerun and releases on pass.
         handoff = persisted_result(
             state,
             "original_review",
@@ -1251,6 +1251,15 @@ class MethodRerunTests(unittest.TestCase):
         )
         self.assertEqual("release", handoff["next_stage"]["stage"], handoff)
         self.assertEqual("passed", handoff["delivery"]["simulation"])
+        rerun_exp_id = handoff["artifact_refs"]["experiment_id"]
+        self.assertNotEqual(self.receipt["experiment_id"], rerun_exp_id)
+        self.assertEqual("release", stage_context(state)["phase"])
+        analysis = self.workflow.analysis_get()
+        self.assertEqual("release", analysis["document"]["route"])
+        self.assertEqual(rerun_exp_id, analysis["document"]["experiment_id"])
+        recorded = recorded_results(self.workflow)
+        self.assertEqual("passed", recorded["simulation"]["outcome"])
+        self.assertEqual("release", recorded["delivery"]["route"])
 
         # Chained second EPB edit also remains rerun_eligible and releases cleanly.
         def edit_epb_again(graph):
@@ -1270,11 +1279,18 @@ class MethodRerunTests(unittest.TestCase):
         self.assertFalse(cand2["eligible"])
         self.assertTrue(cand2["rerun_eligible"], cand2)
         self.assertEqual(rerun_exp_id, cand2["experiment_id"])
-        code2, out2, err2 = self.submit_original_review(
+        code2, _, err2 = self.submit_original_review(
             "rerun_method", cand2["experiment_id"]
         )
         self.assertEqual(0, code2, err2)
-        self.assertEqual("released", json.loads(out2)["method_rerun"]["status"])
+        handoff2 = persisted_result(
+            state,
+            "original_review",
+            "test-independent-reviewer",
+            index=self.workflow.block_index,
+            environment=self.workflow.environment,
+        )
+        self.assertEqual("release", handoff2["next_stage"]["stage"], handoff2)
         self.assertEqual("release", stage_context(state)["phase"])
 
     def test_non_epb_dsp_change_rejects_rerun_method(self):
@@ -1297,7 +1313,7 @@ class MethodRerunTests(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("revalidate", err)
 
-    def test_failing_epb_edit_in_rerun_method_does_not_release(self):
+    def test_failing_epb_edit_in_rerun_method_rolls_back_cleanly_to_experiment_design(self):
         state = self.workflow.state_dir
 
         def break_epb_gain(graph):
@@ -1305,21 +1321,16 @@ class MethodRerunTests(unittest.TestCase):
                 if node["id"] == "epb_pass":
                     node["parameters"]["gain"]["value"] = 3.0
 
-        self.edit_ir(break_epb_gain, expected_epoch=2)
+        edited = self.edit_ir(break_epb_gain, expected_epoch=2)
         reader = load_reader(
             state, "original", self.workflow.block_index, self.workflow.environment
         )
         cand = reader.content["verification_candidate"]
         self.assertTrue(cand["rerun_eligible"])
-        code, out, err = self.submit_original_review(
+        code, _, err = self.submit_original_review(
             "rerun_method", cand["experiment_id"]
         )
         self.assertEqual(0, code, err)
-        payload = json.loads(out)
-        self.assertEqual("failed", payload["method_rerun"]["status"])
-        self.assertEqual("prediction", payload["method_rerun"]["failed_stage"])
-        self.assertFalse((state / "dsp-analysis.json").exists())
-        self.assertEqual("experiment_execution", stage_context(state)["phase"])
         handoff = persisted_result(
             state,
             "original_review",
@@ -1327,4 +1338,70 @@ class MethodRerunTests(unittest.TestCase):
             index=self.workflow.block_index,
             environment=self.workflow.environment,
         )
-        self.assertEqual("experiment_execution", handoff["next_stage"]["stage"], handoff)
+        self.assertEqual("experiment_design", handoff["next_stage"]["stage"], handoff)
+        self.assertEqual(
+            "fallback_to_experiment_design", handoff["method_rerun"]["status"]
+        )
+        self.assertEqual("prediction", handoff["method_rerun"]["failed_stage"])
+        self.assertTrue(handoff["method_rerun"]["failed_checks"])
+        # Pointers rolled back cleanly: no deadlocked execution-failure lock,
+        # stage_context routes straight to experiment_design, and context shows rerun_fallback.
+        self.assertEqual(
+            self.receipt["experiment_id"],
+            read_object(state / "dsp-experiment.json")["artifact"]["experiment_id"],
+        )
+        self.assertEqual("experiment_design", stage_context(state)["phase"])
+        exp_ctx = self.workflow.context()
+        self.assertIsNone(exp_ctx["experiment"])
+        self.assertEqual(
+            "prediction", exp_ctx["rerun_fallback"]["failed_stage"]
+        )
+        # Analyst can immediately submit a revised experiment without a wasted attribution turn.
+        revised = copy.deepcopy(self.document)
+        revised["flowgraph_ir_id"] = edited["artifact"]["ir_id"]
+        revised["simulation_plan"]["predictions"][1]["expected"] = 0.75
+        submitted = self.workflow.submit(
+            revised,
+            expected_epoch=3,
+            expected_experiment_id=self.receipt["experiment_id"],
+        )
+        self.assertEqual("awaiting_independent_review", submitted["status"])
+        self.assertFalse((state / "method-rerun-fallback.json").exists())
+
+    def test_stale_method_rerun_clearance_does_not_deadlock_stage_context(self):
+        from gnu_radio_review.stages import current_artifacts
+
+        ir_id = "flowgraph-ir-" + "a" * 16
+        stale_values = {
+            "clearance": {
+                "flowgraph_ir_id": ir_id,
+                "artifact": {"clearance_id": "review-clearance-" + "2" * 16},
+                "experiment_action": {
+                    "decision": "revalidate",
+                    "reason": "Predictions changed",
+                },
+            },
+            "experiment": {
+                "document": {"flowgraph_ir_id": ir_id},
+                "artifact": {
+                    "experiment_id": "dsp-experiment-" + "b" * 16,
+                    "original_clearance_id": "review-clearance-" + "1" * 16,
+                    "method_rerun": {
+                        "source_experiment_id": "dsp-experiment-" + "0" * 16,
+                        "source_experiment_review_id": "dsp-experiment-review-" + "c" * 16,
+                    },
+                },
+            },
+            "experiment_review": {
+                "review_id": "dsp-experiment-review-" + "c" * 16,
+                "document": {
+                    "flowgraph_ir_id": "flowgraph-ir-" + "0" * 16,
+                    "experiment_id": "dsp-experiment-" + "0" * 16,
+                    "verdict": "approved",
+                },
+            },
+        }
+        filtered = current_artifacts(stale_values, ir_id)
+        self.assertNotIn("experiment", filtered)
+        self.assertNotIn("experiment_review", filtered)
+        self.assertIn("clearance", filtered)

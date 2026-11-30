@@ -115,6 +115,32 @@ def _normalized_hardware_binding(binding: Any) -> Any:
     }
 
 
+def _prediction_summary(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compact frozen prediction targets so Original Reviewer can spot metadata assertions."""
+    predictions = (document.get("simulation_plan") or {}).get("predictions") or []
+    summary = []
+    for item in predictions:
+        if not isinstance(item, dict):
+            continue
+        entry = {
+            "asset_id": item.get("asset_id"),
+            "metric": item.get("metric"),
+            "value_type": item.get("value_type"),
+        }
+        for key in (
+            "expected",
+            "minimum",
+            "maximum",
+            "abs_tolerance",
+            "rel_tolerance",
+            "units",
+        ):
+            if key in item:
+                entry[key] = item[key]
+        summary.append(entry)
+    return summary
+
+
 def _exercised_epbs(document: dict[str, Any]) -> frozenset[str]:
     nodes = (document.get("simulation_flowgraph") or {}).get("nodes") or []
     return frozenset(
@@ -974,6 +1000,7 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
             experiment_review_id=review["review_id"],
             simulation_report_id=report["report_id"],
             source_task_binding=artifact["artifact"].get("task_binding"),
+            predictions=_prediction_summary(artifact["document"]),
         )
         if not exact_match:
             info["reason"] = (
@@ -1038,8 +1065,27 @@ def refresh_delivery(state, index, environment):
     return workflow.finalize()
 
 
+def current_rerun_fallback(
+    state: Path, flowgraph_ir_id: str, clearance_id: str
+) -> dict[str, Any] | None:
+    """Return a non-blocking rerun fallback diagnostic bound to the active IR/clearance."""
+    path = state / "method-rerun-fallback.json"
+    if not path.is_file():
+        return None
+    try:
+        record = read_object(path)
+    except (OSError, ValueError):
+        return None
+    if (
+        record.get("flowgraph_ir_id") != flowgraph_ir_id
+        or record.get("clearance_id") != clearance_id
+    ):
+        return None
+    return record
+
+
 def rerun_delivery(state, index, environment):
-    """Derive a rerun experiment for updated EPBs, re-execute simulation, and finalize on pass."""
+    """Host-executed rerun_method: run updated EPB and release on pass, or roll back cleanly."""
     from gnu_radio_artifacts.storage import write_pointer
 
     from .complete import experiment_id
@@ -1053,20 +1099,29 @@ def rerun_delivery(state, index, environment):
     if action.get("decision") != "rerun_method":
         return None
 
+    ir_id = original["artifact"]["ir_id"]
+    clearance_id = clearance["artifact"]["clearance_id"]
+    existing_fallback = current_rerun_fallback(state, ir_id, clearance_id)
+    if existing_fallback is not None:
+        return existing_fallback
+
     pointer = state / "dsp-experiment.json"
     source_exp = read_object(pointer)
     existing_rerun = source_exp["artifact"].get("method_rerun")
     if (
         isinstance(existing_rerun, dict)
-        and source_exp["document"]["flowgraph_ir_id"] == original["artifact"]["ir_id"]
-        and source_exp["artifact"].get("original_clearance_id")
-        == clearance["artifact"]["clearance_id"]
+        and source_exp["document"]["flowgraph_ir_id"] == ir_id
+        and source_exp["artifact"].get("original_clearance_id") == clearance_id
     ):
         delivery = current_delivery(workflow, source_exp, original, clearance)
         return {
             "method_rerun": existing_rerun,
             "experiment_id": source_exp["artifact"]["experiment_id"],
-            "status": "released" if delivery and delivery.get("route") == "release" else "failed",
+            "status": (
+                "released"
+                if delivery and delivery.get("route") == "release"
+                else "fallback_to_experiment_design"
+            ),
             "delivery": delivery,
         }
 
@@ -1097,7 +1152,7 @@ def rerun_delivery(state, index, environment):
 
     derived_doc = {
         **copy.deepcopy(source_exp["document"]),
-        "flowgraph_ir_id": original["artifact"]["ir_id"],
+        "flowgraph_ir_id": ir_id,
     }
     graph, _ = validate_complete(workflow, derived_doc, check_writers=True, reused=True)
     binding = task_binding(state)
@@ -1126,7 +1181,7 @@ def rerun_delivery(state, index, environment):
             else {}
         ),
         "original_review_id": clearance["review_id"],
-        "original_clearance_id": clearance["artifact"]["clearance_id"],
+        "original_clearance_id": clearance_id,
     }
     identity = experiment_id(
         workflow,
@@ -1137,6 +1192,61 @@ def rerun_delivery(state, index, environment):
         verification,
         method_rerun=method_rerun,
     )
+
+    # Snapshot pointers before staging the derived rerun so any failure rolls
+    # back cleanly without leaving a deadlocked execution-failure lock.
+    tracked_pointers = (
+        pointer,
+        generation,
+        state / "dsp-analysis.json",
+        state / "hardware-preflight.json",
+        state / "hardware-approval.json",
+    )
+    snapshots = {
+        p: p.read_bytes() if p.is_file() else None for p in tracked_pointers
+    }
+
+    def _rollback(fallback: dict[str, Any]) -> dict[str, Any]:
+        for path_item, raw in snapshots.items():
+            if raw is None:
+                path_item.unlink(missing_ok=True)
+            else:
+                path_item.write_bytes(raw)
+        derived_dir = state / "dsp-experiments" / identity
+        if derived_dir.is_dir() and identity not in {
+            source_exp["artifact"]["experiment_id"],
+            root_exp_id,
+        }:
+            shutil.rmtree(derived_dir, ignore_errors=True)
+        write_pointer(state / "method-rerun-fallback.json", fallback)
+        return fallback
+
+    def _fallback_record(
+        *,
+        failed_stage: str,
+        outcome: str,
+        reason: str,
+        failed_checks: list[dict[str, Any]] | None = None,
+        diagnostic_excerpt: str | None = None,
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "status": "fallback_to_experiment_design",
+            "flowgraph_ir_id": ir_id,
+            "clearance_id": clearance_id,
+            "source_experiment_id": source_exp["artifact"]["experiment_id"],
+            "attempted_experiment_id": identity,
+            "failed_stage": failed_stage,
+            "outcome": outcome,
+            "reason": reason,
+            "method_rerun": method_rerun,
+            "recorded_at": utc_now(),
+        }
+        if failed_checks:
+            record["failed_checks"] = failed_checks
+        if diagnostic_excerpt:
+            record["diagnostic_excerpt"] = diagnostic_excerpt[:1024]
+        return record
+
     workflow._attach_fixtures(derived_doc, graph, identity, create=True)
     workflow._attach_output_paths(derived_doc, graph)
     graph["artifact"] = {"ir_id": identity}
@@ -1151,7 +1261,7 @@ def rerun_delivery(state, index, environment):
         "document": copy.deepcopy(derived_doc),
         "artifact": {
             "experiment_id": identity,
-            "original_clearance_id": clearance["artifact"]["clearance_id"],
+            "original_clearance_id": clearance_id,
             "task_binding": binding,
             "experiment_epoch": epoch,
             "verification": verification,
@@ -1160,52 +1270,69 @@ def rerun_delivery(state, index, environment):
             "recorded_at": utc_now(),
         },
     }
-    # Clear stale analysis and hardware preflight while preserving the frozen
-    # source experiment review pointer.
     invalidate_after(state, "experiment_review")
     write_pointer(generation, {"epoch": epoch})
     write_pointer(pointer, artifact)
-    if (state / "design.json").exists():
-        for old in (state / "dsp-experiments").iterdir():
-            if old.name not in {identity, root_exp_id} and old.is_dir():
-                shutil.rmtree(old)
 
     try:
         workflow.generate()
         compilation = workflow.compile()
         if compilation["outcome"] != "compiled":
-            return {
-                "method_rerun": method_rerun,
-                "experiment_id": identity,
-                "status": "failed",
-                "failed_stage": "dsp_compile",
-                "dsp_compile": compilation,
-            }
+            return _rollback(
+                _fallback_record(
+                    failed_stage="dsp_compile",
+                    outcome=compilation["outcome"],
+                    reason="Derived rerun DSP simulation failed to compile with the updated EPB.",
+                    diagnostic_excerpt=compilation.get("diagnostic_excerpt"),
+                )
+            )
         simulation = workflow.run()
         if simulation["outcome"] != "passed":
-            return {
-                "method_rerun": method_rerun,
-                "experiment_id": identity,
-                "status": "failed",
-                "failed_stage": (
-                    "prediction"
-                    if simulation["outcome"] == "prediction_mismatch"
-                    else "dsp_runtime"
-                ),
-                "dsp_compile": compilation,
-                "simulation": simulation,
-            }
+            failed_checks = [
+                {
+                    "asset_id": c["prediction"]["asset_id"],
+                    "metric": c["prediction"]["metric"],
+                    "observed": c.get("observed"),
+                    **{
+                        k: c["prediction"][k]
+                        for k in ("expected", "minimum", "maximum")
+                        if k in c["prediction"]
+                    },
+                }
+                for c in simulation.get("prediction_checks", [])
+                if not c.get("passed")
+            ]
+            failed_stage = (
+                "prediction"
+                if simulation["outcome"] == "prediction_mismatch"
+                else "dsp_runtime"
+            )
+            reason = (
+                f"Derived rerun failed {len(failed_checks)}/{len(simulation.get('prediction_checks', []))} frozen predictions; update the experiment method/predictions."
+                if failed_stage == "prediction"
+                else f"Derived rerun simulation failed ({simulation['outcome']})."
+            )
+            return _rollback(
+                _fallback_record(
+                    failed_stage=failed_stage,
+                    outcome=simulation["outcome"],
+                    reason=reason,
+                    failed_checks=failed_checks or None,
+                    diagnostic_excerpt=(simulation.get("measurement") or {}).get(
+                        "error"
+                    ),
+                )
+            )
         delivery = workflow.finalize()
         if delivery["route"] != "release":
-            return {
-                "method_rerun": method_rerun,
-                "experiment_id": identity,
-                "status": "failed",
-                "failed_stage": "original_compile",
-                "dsp_compile": compilation,
-                "simulation": simulation,
-                "delivery": delivery,
-            }
+            return _rollback(
+                _fallback_record(
+                    failed_stage="original_compile",
+                    outcome=delivery.get("compile_outcome", "compile_failed"),
+                    reason="Derived rerun simulation passed, but compiling the current original IR failed.",
+                    diagnostic_excerpt=delivery.get("diagnostic_excerpt"),
+                )
+            )
         checks = simulation["prediction_checks"]
         uncertainty = list(source_analysis_doc.get("remaining_uncertainty") or [])
         if not uncertainty:
@@ -1219,11 +1346,11 @@ def rerun_delivery(state, index, environment):
                 "stage": "delivery",
                 "summary": (
                     f"Derived method rerun ({identity}) from {source_exp['artifact']['experiment_id']} "
-                    f"executed with updated EPB on {original['artifact']['ir_id']}: "
+                    f"executed with updated EPB on {ir_id}: "
                     f"{sum(c['passed'] for c in checks)}/{len(checks)} frozen predictions passed and original IR compiled."
                 ),
                 "evidence": [
-                    clearance["artifact"]["clearance_id"],
+                    clearance_id,
                     source_exp["artifact"]["experiment_id"],
                     root_review_id,
                     compilation["report_id"],
@@ -1236,6 +1363,11 @@ def rerun_delivery(state, index, environment):
                 "remaining_uncertainty": uncertainty,
             }
         )
+        (state / "method-rerun-fallback.json").unlink(missing_ok=True)
+        if (state / "design.json").exists():
+            for old in (state / "dsp-experiments").iterdir():
+                if old.name not in {identity, root_exp_id} and old.is_dir():
+                    shutil.rmtree(old)
         return {
             "method_rerun": method_rerun,
             "experiment_id": identity,
@@ -1243,15 +1375,28 @@ def rerun_delivery(state, index, environment):
             "analysis_id": report_result["analysis_id"],
             "delivery": delivery,
         }
-    except (OSError, ValueError):
-        if current_failure(state):
-            return {
-                "method_rerun": method_rerun,
-                "experiment_id": identity,
-                "status": "failed",
-                "failed_stage": "execution_failure",
-            }
-        raise
+    except (OSError, ValueError) as error:
+        failure = current_failure(state)
+        return _rollback(
+            _fallback_record(
+                failed_stage=(
+                    failure.get("stage", "execution_failure")
+                    if failure
+                    else "execution_failure"
+                ),
+                outcome=(
+                    failure.get("failure_code", "EXECUTION_FAILURE")
+                    if failure
+                    else type(error).__name__
+                ),
+                reason=str(error),
+                diagnostic_excerpt=(
+                    failure.get("diagnostic", {}).get("stderr_excerpt")
+                    if failure
+                    else str(error)
+                ),
+            )
+        )
 
 
 def execution_source(workflow, current, document, graph):

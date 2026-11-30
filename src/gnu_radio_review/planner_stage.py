@@ -438,34 +438,47 @@ def persisted_result(
                 workflow = DspExperimentWorkflow(
                     state_dir, TaskSpecStore().load(state_dir)["task_id"], index, environment
                 )
-                from gnu_radio_dsp_experiment.failures import current_failure
-                from gnu_radio_dsp_experiment.failures import (
-                    feedback as failure_feedback,
-                )
-                failure = current_failure(state_dir)
-                if failure:
-                    result["next_stage"] = {"stage": "experiment_execution", "subagent_type": "simulation-analyst"}
-                    result["execution_failure"] = failure_feedback(state_dir, failure)
-                    result["instruction"] = (
-                        "Existing simulation evidence applies, but current delivery compilation failed. Read diagnostics and submit one attributed report; do not rerun simulation."
-                        if decision == "reuse"
-                        else "Derived method rerun encountered an execution failure. Read diagnostics and submit one attributed report (revise_planner for EPB faults, revise_analyst to redesign the experiment)."
-                    )
-                    return result
                 if decision == "rerun_method":
-                    experiment = workflow.experiment()
-                    result["artifact_refs"]["experiment_id"] = experiment["artifact"]["experiment_id"]
-                    result["method_rerun"] = experiment["artifact"].get("method_rerun")
-                    analysis_path = state_dir / "dsp-analysis.json"
-                    if not analysis_path.is_file():
-                        result["next_stage"] = {"stage": "experiment_execution", "subagent_type": "simulation-analyst"}
-                        result["instruction"] = "Derived method rerun did not pass all checks. Inspect the new compilation/simulation report and logs, then submit one attributed report (revise_planner or revise_analyst)."
+                    from gnu_radio_dsp_experiment.verification import rerun_delivery
+
+                    rerun = rerun_delivery(state_dir, index, environment)
+                    if not rerun or rerun.get("status") != "released":
+                        result["method_rerun"] = rerun
+                        result["next_stage"] = {
+                            "stage": "experiment_design",
+                            "subagent_type": "simulation-analyst",
+                        }
+                        failed_stage = (rerun or {}).get("failed_stage", "unknown")
+                        reason = (rerun or {}).get("reason", "Derived method rerun did not pass.")
+                        result["instruction"] = (
+                            f"Host rerun_method fell back at stage={failed_stage}: {reason} "
+                            "Prior pointers were rolled back cleanly without locking execution; "
+                            "delegate experiment_design to Simulation Analyst to update the experiment/predictions "
+                            "(or revise the EPB first if compilation/runtime failed)."
+                        )
                         return result
+                    experiment = workflow.experiment()
                     analysis = workflow.analysis_get()
+                    result["artifact_refs"]["experiment_id"] = experiment["artifact"]["experiment_id"]
                     result["artifact_refs"]["analysis_id"] = analysis["analysis_id"]
+                    result["method_rerun"] = experiment["artifact"].get("method_rerun")
                     result["next_stage"] = {"stage": "release", "role": "gnu-radio-block-planner"}
-                    result["instruction"] = "The current original review approved rerun_method; the host re-executed the approved experiment with the updated EPB, all frozen predictions passed, and current delivery was compiled. Report the rerun explicitly and await a direct run request."
+                    result["instruction"] = (
+                        "The current original review approved rerun_method; the host re-executed the approved "
+                        "experiment with the updated EPB, all frozen predictions passed, and current delivery was compiled. "
+                        "Report the rerun explicitly and await a direct run request."
+                    )
                 else:
+                    from gnu_radio_dsp_experiment.failures import current_failure
+                    from gnu_radio_dsp_experiment.failures import (
+                        feedback as failure_feedback,
+                    )
+                    failure = current_failure(state_dir)
+                    if failure:
+                        result["next_stage"] = {"stage": "experiment_execution", "subagent_type": "simulation-analyst"}
+                        result["execution_failure"] = failure_feedback(state_dir, failure)
+                        result["instruction"] = "Existing simulation evidence applies, but current delivery compilation failed. Read diagnostics and submit one attributed report; do not rerun simulation."
+                        return result
                     analysis = workflow.analysis_get()
                     result["artifact_refs"]["analysis_id"] = analysis["analysis_id"]
                     result["next_stage"] = {"stage": "release", "role": "gnu-radio-block-planner"}
@@ -525,7 +538,16 @@ def main(argv=None):
     parser.add_argument("--reviewer-session")
     args = parser.parse_args(argv)
     try:
-        with task_state_lock(args.state_dir):
+        from contextlib import nullcontext
+
+        from gnu_radio_artifacts.attempts import execution_lease
+
+        lease = (
+            execution_lease(args.state_dir)
+            if args.result_stage == "original_review"
+            else nullcontext()
+        )
+        with lease, task_state_lock(args.state_dir):
             if args.result_stage:
                 print(
                     json.dumps(

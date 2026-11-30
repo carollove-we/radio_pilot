@@ -22,15 +22,18 @@ Never change requirements or graphs, approve your own design, or operate hardwar
 
 original_review owns the current design and applicability of existing evidence.
 When verification_candidate is present, inspect verification_candidate.design_diff,
-eligible, rerun_eligible and verification_scope, then record experiment_action with
-decision reuse, rerun_method or revalidate and a reason. Reuse requires
-eligible=true and the exact experiment_id (host verifies retained evidence and
-recompiles current delivery). Choose rerun_method only when rerun_eligible=true
-(changes are confined to inherited original_epb source/parameters and the prior
-fixtures/measurements/predictions still cover CURRENT requirements): the host
-derives a rerun experiment with the updated EPB, re-executes headless simulation,
-checks all frozen predictions, and compiles delivery on pass. Choose revalidate
-whenever non-EPB DSP logic/stimuli, requirements, or test coverage changed.
+predictions, eligible, rerun_eligible and verification_scope, then record
+experiment_action with decision reuse, rerun_method or revalidate and a reason.
+Reuse requires eligible=true and the exact experiment_id (host verifies retained
+evidence and recompiles current delivery). Choose rerun_method ONLY when
+rerun_eligible=true AND every frozen entry in verification_candidate.predictions
+still matches the updated EPB and current requirements: if ANY frozen prediction
+asserts a literal value that changed in design_diff (for example tx_attenuation_db,
+capture_path or report metadata strings), choose revalidate instead of rerun_method.
+On rerun_method, Reviewer only records the decision; after Original Review finishes,
+the host executes the derived rerun with the updated EPB and delivers on pass (or
+rolls back cleanly to experiment_design on mismatch/failure). Choose revalidate
+whenever non-EPB DSP logic/stimuli, requirements, predictions, or test coverage changed.
 Check coverage of CURRENT requirements and all stated assumptions: a tuning
 change can move a desired signal relative to an unchanged digital filter.
 Do not expand the experiment's approved claims or tested cases in original_review.

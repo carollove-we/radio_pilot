@@ -357,11 +357,6 @@ def _run(args: argparse.Namespace) -> int:
                 from gnu_radio_dsp_experiment.verification import refresh_delivery
                 delivery = refresh_delivery(args.state_dir, args.index, args.environment)
                 result["verification_reuse"] = delivery.get("verification_reuse") if delivery else None
-            elif decision == "rerun_method":
-                from gnu_radio_dsp_experiment.verification import rerun_delivery
-                rerun = rerun_delivery(args.state_dir, args.index, args.environment)
-                result["method_rerun"] = rerun
-            if decision in {"reuse", "rerun_method"}:
                 from gnu_radio_dsp_experiment.failures import current_failure, feedback
                 failure = current_failure(args.state_dir)
                 if failure:
@@ -372,7 +367,6 @@ def _run(args: argparse.Namespace) -> int:
                 "clearance_output": result.get("clearance_output"),
                 "reused": result.get("reused", False),
                 **({"verification_reuse": result["verification_reuse"]} if result.get("verification_reuse") else {}),
-                **({"method_rerun": result["method_rerun"]} if result.get("method_rerun") else {}),
                 **({"execution_failure": result["execution_failure"]} if result.get("execution_failure") else {}),
                 "read_with": {"task_id": args.state_dir.name, "scope": "task"},
             }

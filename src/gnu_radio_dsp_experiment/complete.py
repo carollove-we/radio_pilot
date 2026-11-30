@@ -245,6 +245,7 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
         },
     }
     invalidate_after(workflow.state_dir, "experiment")
+    (workflow.state_dir / "method-rerun-fallback.json").unlink(missing_ok=True)
     write_pointer(generation, {"epoch": epoch})
     write_pointer(pointer, artifact)
     if (workflow.state_dir / "design.json").exists():
@@ -325,8 +326,22 @@ def context(workflow, *, verify_assets=True):
             else experiment(workflow, read_object(path), verify_assets=False)
         )
     except RevalidationRequired as error:
-        return {**base, "experiment": None, "review": None, "review_required": None,
-                "retained_experiment_id": read_object(path)["artifact"]["experiment_id"], "retained_reason": str(error)}
+        from .verification import current_rerun_fallback
+
+        fallback = current_rerun_fallback(
+            workflow.state_dir,
+            base["original_ir"]["artifact"]["ir_id"],
+            base["original_approval"]["artifact"]["clearance_id"],
+        )
+        return {
+            **base,
+            "experiment": None,
+            "review": None,
+            "review_required": None,
+            "retained_experiment_id": read_object(path)["artifact"]["experiment_id"],
+            "retained_reason": str(error),
+            **({"rerun_fallback": fallback} if fallback else {}),
+        }
     review = workflow._read_review(value, optional=True)
     graph = value["simulation_flowgraph"]
     index = read_object(workflow.block_index)

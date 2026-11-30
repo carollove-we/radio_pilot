@@ -66,6 +66,23 @@ def current_artifacts(values, ir_id):
             )
             if not retained:
                 values.pop(key)
+    clearance = values.get("clearance")
+    if clearance and "experiment" in values:
+        exp_artifact = values["experiment"].get("artifact", {})
+        action = clearance.get("experiment_action", {})
+        is_reused = (
+            action.get("decision") == "reuse"
+            and action.get("experiment_id") == exp_artifact.get("experiment_id")
+        )
+        if not is_reused:
+            clearance_id = clearance.get("artifact", {}).get("clearance_id")
+            rerun = exp_artifact.get("method_rerun")
+            stale_clearance = exp_artifact.get("original_clearance_id") != clearance_id
+            stale_rerun = isinstance(rerun, dict) and action.get("decision") != "rerun_method"
+            if stale_clearance or stale_rerun:
+                values.pop("experiment", None)
+                values.pop("experiment_review", None)
+                values.pop("analysis", None)
     for child, parent, field, identity in (
         ("experiment_review", "experiment", "experiment_id", "experiment_id"),
         ("analysis", "experiment", "experiment_id", "experiment_id"),
