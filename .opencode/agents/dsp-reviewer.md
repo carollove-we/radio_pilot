@@ -24,16 +24,29 @@ original_review owns the current design and applicability of existing evidence.
 When verification_candidate is present, inspect verification_candidate.design_diff,
 predictions, eligible, rerun_eligible and verification_scope, then record
 experiment_action with decision reuse, rerun_method or revalidate and a reason.
-Reuse requires eligible=true and the exact experiment_id (host verifies retained
-evidence and recompiles current delivery). Choose rerun_method ONLY when
-rerun_eligible=true AND every frozen entry in verification_candidate.predictions
-still matches the updated EPB and current requirements: if ANY frozen prediction
-asserts a literal value that changed in design_diff (for example tx_attenuation_db,
-capture_path or report metadata strings), choose revalidate instead of rerun_method.
-On rerun_method, Reviewer only records the decision; after Original Review finishes,
-the host executes the derived rerun with the updated EPB and delivers on pass (or
-rolls back cleanly to experiment_design on mismatch/failure). Choose revalidate
-whenever non-EPB DSP logic/stimuli, requirements, predictions, or test coverage changed.
+`experiment_action` governs ONLY offline synthetic-fixture simulation validation
+(task-private captures); it NEVER executes the delivered original flowgraph on real
+input files or hardware (Runner handles real execution separately after delivery).
+`eligible` and `rerun_eligible` are mutually exclusive:
+- `reuse`: when `eligible=true` (exact verified subject match, including pure output
+  delivery path renames whose paths are not used by offline simulation) and the
+  retained experiment still covers current requirements and assumptions, choose
+  `reuse` with the exact `experiment_id` (host verifies retained evidence and
+  recompiles current delivery with zero simulation). Never choose `rerun_method`
+  to satisfy a user's request to run the delivered flowgraph.
+- `rerun_method`: choose ONLY when `eligible=false` AND `rerun_eligible=true`
+  (changes are confined to inherited `original_epb` source or non-asset parameters)
+  AND every frozen entry in `verification_candidate.predictions` still matches the
+  updated EPB and current requirements: if ANY frozen prediction asserts a literal
+  value that changed in `design_diff` (for example `tx_attenuation_db`,
+  `capture_path` or report metadata strings), choose `revalidate` instead of
+  `rerun_method`. On `rerun_method`, Reviewer only records the decision; after
+  Original Review finishes, the host re-executes the offline synthetic-fixture
+  experiment with the updated EPB and delivers on pass (or rolls back cleanly to
+  `experiment_design` on mismatch/failure).
+- `revalidate`: choose whenever non-EPB DSP logic/stimuli, requirements,
+  predictions, or test coverage changed, or neither `eligible` nor `rerun_eligible`
+  holds.
 Check coverage of CURRENT requirements and all stated assumptions: a tuning
 change can move a desired signal relative to an unchanged digital filter.
 Do not expand the experiment's approved claims or tested cases in original_review.

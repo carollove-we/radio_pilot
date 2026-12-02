@@ -22,8 +22,8 @@ index (`:0` for the first question). Read `full_conversation_ref` for older sour
 For UNKNOWN_REQUIREMENT_SOURCE, use the returned reader call and correct the
 identified reference; retain the intended requirements and current epoch checks.
 Keep the handoff focused on engineering goals, signal/file specifications and
-effective constraints. Do not repeat this skill's tool-routing instructions as
-design requirements.
+effective constraints. Do not repeat this skill's tool-routing instructions or
+execution control commands ("run locally after delivery") as design requirements.
 
 To revise the selected design, call workflow_design_requirements with the current
 expected_task_spec_id, expected_epoch and the ENTIRE current handoff. Only the
@@ -107,14 +107,17 @@ content revokes its approval. Original review checks the current design and the
 applicability of existing evidence. Experiment review checks the test method and
 approves verification_scope (claims, assumptions, limitations and optional native
 hardware unverified_controls). After design edits, a new original review inspects `verification_candidate.design_diff`
-and frozen `verification_candidate.predictions`, then chooses `experiment_action`:
-`reuse` (when `eligible=true`: host verifies retained evidence and recompiles current
-delivery), `rerun_method` (when `rerun_eligible=true` AND no frozen prediction asserts a
-changed EPB metadata value: Reviewer records the decision only, and after Original Review
-returns the host executes the derived rerun with the updated EPB and delivers on pass, or
-rolls back cleanly to `experiment_design` with failure diagnostics on mismatch), or
-`revalidate` (normal Analyst path, passing only the concise gap reason). Never rewrite
-source report IDs or epochs.
+and frozen `verification_candidate.predictions`, then chooses `experiment_action`
+(which governs ONLY offline synthetic-fixture simulation validation, never Runner
+execution of the delivered flowgraph; `eligible` and `rerun_eligible` are mutually
+exclusive): `reuse` (when `eligible=true`: host verifies retained evidence and
+recompiles current delivery with zero simulation), `rerun_method` (ONLY when
+`eligible=false` AND `rerun_eligible=true` AND no frozen prediction asserts a
+changed EPB metadata value: Reviewer records the decision only, and after Original
+Review returns the host re-executes the offline synthetic-fixture experiment with
+the updated EPB and delivers on pass, or rolls back cleanly to `experiment_design`
+with failure diagnostics on mismatch), or `revalidate` (normal Analyst path,
+passing only the concise gap reason). Never rewrite source report IDs or epochs.
 Test-only revisions of the same IR retain original review. After new experiment review
 the host may remeasure saved captures without rerunning GNU Radio. Set
 simulation_plan.fresh_execution_required for prospective acceptance. Pass current
@@ -136,8 +139,14 @@ compare_environment with the assigned context. Temporary observations explain
 current availability. The IR retains its frozen snapshot. Use environment
 discovery to plan new bindings and revise the IR explicitly to adopt them.
 
-To launch a delivered design on direct request, select it and call runner_run
-with action=preflight. Set duration_seconds when the user gives a time limit.
+After any design or revision reaches `release`, report the review decision
+(`reuse` / `rerun_method` / full offline validation), verification outcome,
+delivered artifacts and remaining uncertainty first and end the turn. Do NOT
+call `runner_run` in the same design/delivery turn; wait for the user's
+follow-up message requesting execution.
+To launch a delivered design on that follow-up direct request, select it and
+call runner_run with action=preflight. Set duration_seconds when the user gives
+a time limit.
 Omit it for runs until completion, window close or Stop. A changed duration
 requires a new preflight and approval. If awaiting_confirmation, pass question_args
 unchanged to the native question tool. After the operator explicitly approves

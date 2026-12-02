@@ -464,9 +464,11 @@ def persisted_result(
                     result["method_rerun"] = experiment["artifact"].get("method_rerun")
                     result["next_stage"] = {"stage": "release", "role": "gnu-radio-block-planner"}
                     result["instruction"] = (
-                        "The current original review approved rerun_method; the host re-executed the approved "
-                        "experiment with the updated EPB, all frozen predictions passed, and current delivery was compiled. "
-                        "Report the rerun explicitly and await a direct run request."
+                        "The current original review approved offline experiment rerun_method; the host "
+                        "re-executed the approved hardware-free simulation with the updated EPB, all frozen "
+                        "predictions passed, and current delivery was compiled. Report the review decision, "
+                        "offline rerun results, and delivered artifacts to the user first and end this turn; "
+                        "do NOT invoke gnu-radio-runner_run until the user explicitly requests execution in a follow-up message."
                     )
                 else:
                     from gnu_radio_dsp_experiment.failures import current_failure
@@ -483,7 +485,18 @@ def persisted_result(
                     result["artifact_refs"]["analysis_id"] = analysis["analysis_id"]
                     result["next_stage"] = {"stage": "release", "role": "gnu-radio-block-planner"}
                     result["verification_reuse"] = workflow.experiment().get("verification_reuse")
-                    result["instruction"] = "The current original review applied existing verified experiment evidence. Current delivery was recompiled; report reuse explicitly and await a direct run request."
+                    result["instruction"] = (
+                        "The current original review approved offline experiment reuse (zero simulation rerun). "
+                        "Current delivery was recompiled; report reuse explicitly along with the delivered "
+                        "artifacts to the user first and end this turn; do NOT invoke gnu-radio-runner_run "
+                        "until the user explicitly requests execution in a follow-up message."
+                    )
+            if stage == "experiment_execution" and route == "release":
+                result["instruction"] = (
+                    "Offline experiment validation passed and current delivery was compiled. "
+                    "Report the validation results and delivered artifacts to the user first and end this turn; "
+                    "do NOT invoke gnu-radio-runner_run until the user explicitly requests execution in a follow-up message."
+                )
             if stage == "experiment_execution" and route == "blocked":
                 blockage = document.get("blockage", {})
                 reason = blockage.get("reason") or document["summary"]

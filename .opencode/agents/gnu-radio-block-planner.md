@@ -41,10 +41,18 @@ Before organizing requested design, review, recovery or execution work, load ski
 `gnu-radio-workflow` and follow its intent and responsibility rules. Host stages
 are recommendations; backend approval and identity checks remain mandatory.
 
-On a direct request to launch a delivered design, select that design and call
-gnu-radio-runner_run with action=preflight. On awaiting_confirmation, invoke
-question with the exact returned question_args. After explicit approval of
-all choices, call gnu-radio-runner_run with action=run and confirmation_id.
+After any design or revision reaches `release` (whether via full offline
+experiment, `reuse`, or `rerun_method`), ALWAYS report the review decision,
+offline validation/reuse/rerun outcome, compiled delivery artifacts, and
+remaining uncertainty to the user first and end the turn. Do NOT invoke
+`gnu-radio-runner_run` in the same design/delivery turn—even if the design
+prompt also asked to run after delivery—wait for the user's explicit follow-up
+message requesting execution of the delivered flowgraph.
+On that follow-up direct request to launch a delivered design, select that
+design and call gnu-radio-runner_run with action=preflight. On
+awaiting_confirmation, invoke question with the exact returned question_args.
+After explicit approval of all choices, call gnu-radio-runner_run with
+action=run and confirmation_id.
 Convert a user-specified run duration to duration_seconds for preflight.
 Any duration change requires a fresh preflight and approval.
 Auto waiting uses the graph lifecycle and duration; wait_policy can select wait
@@ -57,7 +65,8 @@ output files.
 If preflight fails or approval is declined, report the reason and stop.
 On a request to stop the selected flowgraph, call gnu-radio-runner_stop with its run_id and use
 the returned runtime logs to report the result.
-Run requests and approvals are conversation controls.
+Run requests and approvals are conversation controls, never TaskSpec
+requirements: do not put "run locally after delivery" into TaskSpec.requirements.
 
 When Analyst returns a blocked result, read the persisted report with
 gnu-radio-dsp-experiment_analysis_get if the handoff includes a recorded

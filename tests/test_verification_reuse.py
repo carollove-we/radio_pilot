@@ -485,10 +485,14 @@ class VerificationReuseTests(unittest.TestCase):
         reader = load_reader(
             state, "original", self.workflow.block_index, self.workflow.environment
         )
-        self.assertTrue(
-            reader.content["verification_candidate"]["eligible"],
-            reader.content["verification_candidate"],
-        )
+        cand = reader.content["verification_candidate"]
+        self.assertTrue(cand["eligible"], cand)
+        self.assertFalse(cand["rerun_eligible"], cand)
+        # Mutual exclusivity: when exact subject matches (eligible=True),
+        # rerun_method must be rejected so Reviewer cannot waste a rerun.
+        bad_code, _, bad_err = self.original_review("rerun_method")
+        self.assertEqual(2, bad_code)
+        self.assertIn("reuse", bad_err)
         with patch.object(
             ExperimentRunner,
             "host_command",
@@ -496,6 +500,16 @@ class VerificationReuseTests(unittest.TestCase):
         ):
             code, _, error = self.original_review("reuse")
         self.assertEqual(0, code, error)
+        handoff = persisted_result(
+            state,
+            "original_review",
+            "test-independent-reviewer",
+            index=self.workflow.block_index,
+            environment=self.workflow.environment,
+        )
+        self.assertEqual("release", handoff["next_stage"]["stage"])
+        self.assertIn("end this turn", handoff["instruction"])
+        self.assertIn("gnu-radio-runner_run", handoff["instruction"])
         delivery = read_object(
             self.workflow.experiment_directory(self.workflow.experiment())
             / "delivery.json"
@@ -1291,7 +1305,39 @@ class MethodRerunTests(unittest.TestCase):
             environment=self.workflow.environment,
         )
         self.assertEqual("release", handoff2["next_stage"]["stage"], handoff2)
+        self.assertIn("end this turn", handoff2["instruction"])
+        self.assertIn("gnu-radio-runner_run", handoff2["instruction"])
         self.assertEqual("release", stage_context(state)["phase"])
+
+    def test_epb_graph_output_rename_is_reuse_only_not_rerun_eligible(self):
+        state = self.workflow.state_dir
+
+        def rename_outputs(graph):
+            for asset in graph["assets"]:
+                if asset["direction"] == "output":
+                    original_path = Path(asset["path"])
+                    asset["path"] = str(
+                        original_path.with_name(
+                            original_path.stem + "_renamed" + original_path.suffix
+                        )
+                    )
+
+        self.edit_ir(rename_outputs, expected_epoch=2)
+        reader = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        cand = reader.content["verification_candidate"]
+        self.assertTrue(cand["eligible"], cand)
+        self.assertFalse(cand["rerun_eligible"], cand)
+        code, _, err = self.submit_original_review(
+            "rerun_method", cand["experiment_id"]
+        )
+        self.assertEqual(2, code)
+        self.assertIn("reuse", err)
+        code_reuse, _, err_reuse = self.submit_original_review(
+            "reuse", cand["experiment_id"]
+        )
+        self.assertEqual(0, code_reuse, err_reuse)
 
     def test_non_epb_dsp_change_rejects_rerun_method(self):
         state = self.workflow.state_dir

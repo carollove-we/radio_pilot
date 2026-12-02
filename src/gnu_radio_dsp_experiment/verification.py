@@ -959,8 +959,11 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
         exact_match = bool(scope) and (
             artifact["artifact"].get("verification", {}).get("subject_id") == expected
         )
-        rerun_match = exact_match
-        if not rerun_match and scope and source_ir is not None:
+        # eligible and rerun_eligible are mutually exclusive: an exact subject
+        # match should reuse retained evidence with zero simulation, whereas
+        # rerun_method applies only when inherited EPB source/parameters changed.
+        rerun_match = False
+        if not exact_match and scope and source_ir is not None:
             epbs = _exercised_epbs(artifact["document"])
             if epbs:
                 try:
@@ -1041,15 +1044,26 @@ def validate_action(state, context, action):
         if not available.get("eligible") or available.get("experiment_id") != action.get(
             "experiment_id"
         ):
+            hint = (
+                "choose rerun_method or revalidate"
+                if available.get("rerun_eligible")
+                else "choose revalidate"
+            )
             raise ValueError(
-                "experiment reuse is outside its reviewed scope or lacks passing evidence; choose rerun_method or revalidate"
+                f"experiment reuse is outside its reviewed scope or lacks passing evidence; {hint}"
             )
     elif decision == "rerun_method":
         if not available.get("rerun_eligible") or available.get(
             "experiment_id"
         ) != action.get("experiment_id"):
+            if available.get("eligible") and available.get(
+                "experiment_id"
+            ) == action.get("experiment_id"):
+                raise ValueError(
+                    "tested design matches the verified experiment exactly (eligible=true, rerun_eligible=false); choose reuse for offline evidence (or revalidate), not rerun_method"
+                )
             raise ValueError(
-                "rerun_method is only allowed when changes are confined to inherited original_epb source/parameters; choose revalidate"
+                "rerun_method is only allowed when eligible=false and changes are confined to inherited original_epb source/parameters; choose revalidate"
             )
 
 
