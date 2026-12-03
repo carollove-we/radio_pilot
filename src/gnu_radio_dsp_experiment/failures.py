@@ -94,16 +94,17 @@ def execution_step(operation, stage):
         @wraps(function)
         def call(workflow, *args, **kwargs):
             # Reject stale or unapproved requests before recording a stage fault.
-            workflow.approved(for_execution=True)
+            approved = workflow.approved(for_execution=True)
             binding = execution_binding(workflow.state_dir)
             base = workflow.state_dir / "dsp-experiments" / binding["experiment_id"]
-            exp_artifact = workflow.experiment()["artifact"]
-            reuses_sim = bool(
-                exp_artifact.get("execution_source")
-                or (exp_artifact.get("approved_method") or {}).get("mode") == "reuse"
-            )
-            if operation == "compile" and not reuses_sim and not (base / "generated" / f"{workflow.task_id}.grc").is_file():
-                raise ValueError("approved DSP simulation GRC has not been generated")
+            if operation == "compile":
+                exp_artifact = approved[0]["artifact"]
+                reuses_sim = bool(
+                    exp_artifact.get("execution_source")
+                    or (exp_artifact.get("approved_method") or {}).get("mode") == "reuse"
+                )
+                if not reuses_sim and not (base / "generated" / f"{workflow.task_id}.grc").is_file():
+                    raise ValueError("approved DSP simulation GRC has not been generated")
             if operation == "run":
                 workflow.compile_get()
             if operation == "finalize":

@@ -7,9 +7,10 @@ import copy
 import json
 import sys
 import tempfile
-import threading
+import time
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -566,16 +567,29 @@ class ApprovalRunnerTests(unittest.TestCase):
 
     def test_operator_stop_cleans_up_continuous_graph(self):
         preflight, approval = self.approved()
-        timer = threading.Timer(1, self.service.stop)
-        timer.start()
-        try:
-            report = self.service.run(
-                preflight["preflight_id"], approval["approval_id"]
+        from gnu_radio_execution.records import RunRecord
+
+        record = RunRecord(self.state)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            run = pool.submit(
+                self.service.run, preflight["preflight_id"], approval["approval_id"]
             )
-        finally:
-            timer.cancel()
+            try:
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if run.done():
+                        self.fail(f"Runner finished before stop: {run.result()}")
+                    if record.exists and record.read()["status"] == "running":
+                        break
+                    time.sleep(0.02)
+                else:
+                    self.fail("Runner did not report a started graph")
+            finally:
+                self.service.stop()
+            report = run.result(timeout=10)
         self.assertEqual("stopped", report["outcome"], report)
         self.assertTrue(report["lifecycle"]["stop_called"])
+        self.assertTrue(report["lifecycle"]["wait_completed"])
 
     def test_tampered_preflight_report_and_new_preflight_revoke_previous_approval(self):
         preflight, approval = self.approved()
