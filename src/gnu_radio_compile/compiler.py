@@ -123,7 +123,8 @@ class GrcCompiler:
         temporary = cwd / "process-tmp"
         temporary.mkdir(exist_ok=True)
         environment = {"PATH": "/usr/bin:/bin", "HOME": str(temporary), "TMPDIR": str(temporary),
-                       "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
+                       "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8",
+                       "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
 
         with (cwd / "process-stdout.log").open("w+b") as stdout, (cwd / "process-stderr.log").open("w+b") as stderr:
             process = launch(command, cwd=cwd, env=environment, stdout=stdout, stderr=stderr,
