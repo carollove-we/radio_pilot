@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import ast
 import copy
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
-import os
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -16,13 +17,14 @@ from gnu_radio_flowgraph_ir.current import write_pointer
 from gnu_radio_grc.cli import main as grc_main
 from gnu_radio_grc.emitter import GrcEmitter
 from gnu_radio_review import (
-    DspReviewRecorder, ReviewContextBuilder, ReviewerClearanceRecorder,
+    DspReviewRecorder,
+    ReviewContextBuilder,
+    ReviewerClearanceRecorder,
 )
 from gnu_radio_review.task_spec import TaskSpecStore
 
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 from .test_review import review_document
-
 
 GRC_SESSION_ID = "test-grc-session"
 GRC_TASK_ID = TaskSpecStore.task_id_for_session(GRC_SESSION_ID)
@@ -165,10 +167,11 @@ class GrcIntegrationTests(unittest.TestCase):
                 version_parts=(gr.major_version(), gr.api_version(), gr.minor_version()),
             )
             parsed = platform.parse_flow_graph(str(grc_file))
-            self.assertEqual(5, len(parsed["blocks"]))
-            slot, = [block for block in parsed["blocks"] if block["id"] == "parameter"]
-            self.assertEqual(GrcEmitter.output_parameters(ir)["wav_output"], slot["name"])
-            self.assertEqual("str", slot["parameters"]["type"])
+            self.assertEqual(4, len(parsed["blocks"]))
+            self.assertFalse(any(block["id"] == "parameter" for block in parsed["blocks"]))
+            sink, = [block for block in parsed["blocks"] if block["name"] == "sink"]
+            output_asset, = [asset for asset in ir["assets"] if asset["id"] == "wav_output"]
+            self.assertEqual(output_asset["path"], ast.literal_eval(sink["parameters"]["file"]))
             self.assertEqual(2, len(parsed["connections"]))
             self.assertEqual("no_gui", parsed["options"]["parameters"]["generate_options"])
             self.assertEqual(state.name.replace("-", "_"), parsed["options"]["parameters"]["id"])

@@ -13,6 +13,7 @@ MAX_INLINE_BYTES = 8_192
 PREVIEW_BYTES = 2_048
 MAX_JSON_SUMMARY_BYTES = 262_144
 MAX_JSON_SUMMARY_KEYS = 32
+MAX_JSON_SUMMARY_KEY_CHARS = 64
 _TEXT_FORMATS = {"csv", "txt", "text", "tsv"}
 
 
@@ -22,11 +23,23 @@ def _json_summary(value):
         return {
             "type": "object",
             "key_count": len(keys),
-            "keys": keys[:MAX_JSON_SUMMARY_KEYS],
+            "keys": [key[:MAX_JSON_SUMMARY_KEY_CHARS] for key in keys[:MAX_JSON_SUMMARY_KEYS]],
         }
     if isinstance(value, list):
         return {"type": "array", "length": len(value)}
     return {"type": type(value).__name__}
+
+
+def _read_preview_json(path, size):
+    with path.open("rb") as stream:
+        raw = stream.read(size + 1)
+    if len(raw) != size:
+        raise ValueError("output changed before preview")
+    parsed = json.loads(raw.decode("utf-8"))
+    # Python accepts non-finite numbers and lone surrogates that the Web
+    # JSON response cannot serialize. Keep those bytes out of the run report.
+    json.dumps(parsed, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    return parsed
 
 
 def _observe_content(path, state, encoding):
@@ -43,8 +56,8 @@ def _observe_content(path, state, encoding):
     if is_json:
         if state["bytes"] <= MAX_INLINE_BYTES:
             try:
-                parsed = json.loads(path.read_bytes().decode("utf-8"))
-            except (ValueError, UnicodeError):
+                parsed = _read_preview_json(path, state["bytes"])
+            except (ValueError, RecursionError):
                 return {}
             return {
                 "content": parsed,
@@ -60,8 +73,8 @@ def _observe_content(path, state, encoding):
         }
         if state["bytes"] <= MAX_JSON_SUMMARY_BYTES:
             try:
-                parsed = json.loads(path.read_bytes().decode("utf-8"))
-            except (ValueError, UnicodeError):
+                parsed = _read_preview_json(path, state["bytes"])
+            except (ValueError, RecursionError):
                 pass
             else:
                 result["content_summary"] = _json_summary(parsed)

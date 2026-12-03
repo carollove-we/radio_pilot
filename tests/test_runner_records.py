@@ -387,10 +387,12 @@ class task_1234567890abcdef:
             project_root() / ".git" / "HEAD",
         ]
         for path in forbidden:
-            with self.subTest(path=str(path)):
-                with self.assertRaisesRegex(ValueError, "cannot target"):
-                    with record.lease([{"asset_id": "bad", "path": str(path)}]):
-                        self.fail(f"forbidden output path was accepted: {path}")
+            with (
+                self.subTest(path=str(path)),
+                self.assertRaisesRegex(ValueError, "cannot target"),
+                record.lease([{"asset_id": "bad", "path": str(path)}]),
+            ):
+                self.fail(f"forbidden output path was accepted: {path}")
 
     def test_input_shared_locks_allow_concurrent_reads_but_block_concurrent_writer(self):
         first = RunRecord(self.state)
@@ -507,6 +509,15 @@ class task_1234567890abcdef:
         broken = outputs.collect()["outputs"][0]
         self.assertEqual("incomplete", broken["status"])
         self.assertNotIn("content", broken)
+
+        for raw in (b'{"value": NaN}', b'{"value": 1e999}', b'{"key": "\\ud800"}'):
+            with self.subTest(raw=raw):
+                self.target.write_bytes(raw)
+                self.assertNotIn("content", outputs.collect()["outputs"][0])
+
+        self.target.write_bytes(json.dumps({"x" * (MAX_INLINE_BYTES + 1): 1}).encode())
+        summary = outputs.collect()["outputs"][0]["content_summary"]
+        self.assertLess(len(json.dumps(summary)), PREVIEW_BYTES)
 
         # Small CSV returns inline text; binary cf32 returns no content fields.
         self.target = self.root / "table.csv"

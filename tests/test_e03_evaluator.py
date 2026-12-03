@@ -1,9 +1,9 @@
 """E03 DSP and evidence rejection tests. Fixtures are synthetic; no SDR access."""
 
 import copy
+import hashlib
 import importlib.util
 import json
-import hashlib
 import subprocess
 import sys
 import tempfile
@@ -16,6 +16,10 @@ HAS_NUMPY = all(importlib.util.find_spec(name) for name in ("numpy", "scipy"))
 
 
 @unittest.skipUnless(HAS_NUMPY, "requires project NumPy runtime")
+@unittest.skipUnless(
+    all((EVALUATOR / name).is_file() for name in ("e03_common.py", "e03_dataset.py", "e03_evaluate.py")),
+    "requires the local E03 evaluator under tasks/",
+)
 class E03Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

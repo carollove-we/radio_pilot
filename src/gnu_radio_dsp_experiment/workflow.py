@@ -253,6 +253,13 @@ class DspExperimentWorkflow:
         self.expected_experiment_id = expected_experiment_id
         self.expected_review_id = expected_review_id
         self.frozen_source = frozen_source
+        # The validation cache keys verifier instances by scalar attributes.
+        # Historical sources can share a task but represent different evidence.
+        self.frozen_experiment_id = (
+            frozen_source.artifact["artifact"]["experiment_id"] if frozen_source else None
+        )
+        self.frozen_review_id = frozen_source.review_id if frozen_source else None
+        self.has_frozen_original = frozen_source is not None and frozen_source.original is not None
         if self.state_dir.name != task_id:
             raise ValueError("state directory name does not match task ID")
         GrcEmitter._graph_id(task_id)
@@ -831,7 +838,6 @@ class DspExperimentWorkflow:
         if compilation["outcome"] != "compiled":
             raise ValueError("DSP simulation graph did not compile")
         inputs, outputs = self._assets(experiment)
-        plan = experiment["document"]["simulation_plan"]
         stage = self.experiment_directory(experiment) / "simulation"
         if self._reuses_simulation(experiment):
             return self.run_get()
@@ -1042,17 +1048,18 @@ class DspExperimentWorkflow:
             full_compile = GrcCompiler(self.state_dir, self.task_id, self.block_index,
                                        self.environment, self.timeout_seconds).get()
         route, stage = document["route"], document["stage"]
-        if route == "release":
-            if (stage != "delivery" or review is None or
-                review["document"]["verdict"] != "approved" or
-                dsp_compile is None or dsp_compile["outcome"] != "compiled" or
-                simulation is None or simulation["outcome"] != "passed" or
-                simulation["compile_report_id"] != dsp_compile["report_id"] or
-                full_compile is None or full_compile["outcome"] != "compiled" or
-                delivery is None or
-                delivery.get("compile_report_id") != full_compile["report_id"] or
-                not release_ready(delivery, document)):
-                raise ValueError("Analyst cannot release without verified DSP pass and full compile")
+        if route == "release" and (
+            stage != "delivery" or review is None or
+            review["document"]["verdict"] != "approved" or
+            dsp_compile is None or dsp_compile["outcome"] != "compiled" or
+            simulation is None or simulation["outcome"] != "passed" or
+            simulation["compile_report_id"] != dsp_compile["report_id"] or
+            full_compile is None or full_compile["outcome"] != "compiled" or
+            delivery is None or
+            delivery.get("compile_report_id") != full_compile["report_id"] or
+            not release_ready(delivery, document)
+        ):
+            raise ValueError("Analyst cannot release without verified DSP pass and full compile")
         if document["original_compile_report_id"] is not None:
             if document["original_compile_report_id"] != full_compile["report_id"]:
                 raise ValueError("Analyst original compile report ID does not match verified evidence")
@@ -1098,13 +1105,17 @@ class DspExperimentWorkflow:
         document.setdefault("experiment_id", experiment["artifact"]["experiment_id"])
         document.setdefault("experiment_review_id", review["review_id"] if review else None)
         sim_base = self._simulation_directory(experiment)
+        sim_artifact = experiment["artifact"]
+        if self._reuses_simulation(experiment):
+            from .verification import reused_simulation_workflow
+            sim_artifact = reused_simulation_workflow(self, experiment).experiment()["artifact"]
         for field, stage, reader in (
             ("dsp_compile_report_id", "compilation", self.compile_get),
             ("simulation_report_id", "simulation", self.run_get),
         ):
             if field not in document:
                 has_report = (sim_base / stage / "report.json").exists() or (
-                    stage == "compilation" and bool(experiment["artifact"].get("execution_source"))
+                    stage == "compilation" and bool(sim_artifact.get("execution_source"))
                 )
                 document[field] = reader()["report_id"] if has_report else None
         if "original_compile_report_id" not in document:

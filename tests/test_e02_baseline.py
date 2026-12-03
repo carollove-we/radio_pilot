@@ -15,6 +15,7 @@ HAS_DSP = all(importlib.util.find_spec(name) for name in ("numpy", "scipy"))
 
 
 @unittest.skipUnless(HAS_DSP, "requires the project DSP runtime")
+@unittest.skipUnless(SCRIPT.is_file(), "requires the local E02 evaluator under tasks/")
 class ExternalBaselineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -1,10 +1,6 @@
 """Display recorded outcomes and identity links without executing file validation."""
 
-from gnu_radio_artifact_schema import (
-    validate_dsp_analysis,
-    validate_dsp_compile_report,
-    validate_dsp_simulation_report,
-)
+from gnu_radio_artifact_schema import validate_dsp_analysis
 from gnu_radio_artifacts import content_id as _id
 from gnu_radio_artifacts import read_object as _json
 from gnu_radio_artifacts.reports import validate_report
@@ -35,7 +31,7 @@ def results(workflow):
         sim_binding = {"task_id": workflow.task_id, "experiment_id": sim_exp_id,
                        "experiment_review_id": review_id}
 
-        def report(folder, relative, prefix, validate, expected):
+        def report(folder, relative, expected):
             path = folder / relative / "report.json"
             if not path.is_file():
                 return None
@@ -43,13 +39,21 @@ def results(workflow):
             validate_report(document, task_id=workflow.task_id, expected=expected)
             return document
 
-        dsp_compile = report(sim_base, "compilation", "dsp-compile-report", validate_dsp_compile_report, sim_binding)
-        source = experiment["artifact"].get("execution_source")
+        sim_artifact = (
+            experiment["artifact"] if sim_exp_id == identity
+            else _json(sim_base / "experiment.json")["artifact"]
+        )
+        source = sim_artifact.get("execution_source")
         if source:
-            path = workflow.state_dir / "dsp-experiments" / source["experiment_id"] / "compilation" / "report.json"
-            dsp_compile = _json(path)
-            validate_report(dsp_compile, task_id=workflow.task_id, expected={"experiment_id": source["experiment_id"], "experiment_review_id": source["review_id"]})
-        simulation = report(sim_base, "simulation", "dsp-simulation-report", validate_dsp_simulation_report, sim_binding)
+            raw_base = workflow.state_dir / "dsp-experiments" / source["experiment_id"]
+            dsp_compile = report(raw_base, "compilation", {
+                "task_id": workflow.task_id,
+                "experiment_id": source["experiment_id"],
+                "experiment_review_id": source["review_id"],
+            })
+        else:
+            dsp_compile = report(sim_base, "compilation", sim_binding)
+        simulation = report(sim_base, "simulation", sim_binding)
         if simulation:
             _matches(simulation, {"compile_report_id": dsp_compile["report_id"] if dsp_compile else None})
         original, clearance, index, environment = workflow.original()

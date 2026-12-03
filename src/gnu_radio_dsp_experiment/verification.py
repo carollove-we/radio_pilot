@@ -486,12 +486,9 @@ def subject(original, scope, index, environment, dependencies, *, ignore_epb_nod
     declared = []
     for asset in original["assets"]:
         value = copy.deepcopy(asset)
-        if asset["direction"] == "input":
-            path = absolute_path(asset["path"])
-            exists = path.is_file()
-            value["file_exists"] = exists
-            value["sha256"] = file_digest(path) if exists else asset.get("sha256")
-        elif asset["direction"] == "output":
+        # Offline results apply to the declared input contract. The Runner
+        # verifies the actual input file separately for final execution.
+        if asset["direction"] == "output":
             # Offline simulation always redirects outputs to task-private paths;
             # output filename/directory changes are checked by original review
             # and delivery/Runner gates, while extension and format contracts
@@ -1051,7 +1048,10 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
                         dependencies,
                         ignore_epb_nodes=epbs,
                     )
-                    if same_non_epb:
+                    changed_since_simulation = prev_ir is not None and subject(
+                        prev_ir, scope, index, environment, dependencies
+                    ) != expected
+                    if same_non_epb and changed_since_simulation:
                         if workflow is not None:
                             _rerun_graph_valid(
                                 state,
@@ -1121,19 +1121,19 @@ def validate_action(state, context, action):
             raise ValueError(
                 f"experiment reuse is outside its reviewed scope or lacks passing evidence; {hint}"
             )
-    elif decision == "rerun_method":
-        if not available.get("rerun_eligible") or available.get(
+    elif decision == "rerun_method" and (
+        not available.get("rerun_eligible")
+        or available.get("experiment_id") != action.get("experiment_id")
+    ):
+        if available.get("eligible") and available.get(
             "experiment_id"
-        ) != action.get("experiment_id"):
-            if available.get("eligible") and available.get(
-                "experiment_id"
-            ) == action.get("experiment_id"):
-                raise ValueError(
-                    "tested design matches the verified experiment exactly (eligible=true, rerun_eligible=false); choose reuse for offline evidence (or revalidate), not rerun_method"
-                )
+        ) == action.get("experiment_id"):
             raise ValueError(
-                "rerun_method is only allowed when eligible=false and changes are confined to inherited original_epb source/parameters; choose revalidate"
+                "tested design matches the verified experiment exactly (eligible=true, rerun_eligible=false); choose reuse for offline evidence (or revalidate), not rerun_method"
             )
+        raise ValueError(
+            "rerun_method is only allowed when eligible=false and changes are confined to inherited original_epb source/parameters; choose revalidate"
+        )
 
 
 def _snapshot_pointers(state: Path) -> dict[Path, bytes | None]:
@@ -1297,10 +1297,21 @@ def _derive_experiment(
 
 
 def _prune_experiments(state: Path, keep: set[str]) -> None:
-    if (state / "design.json").exists():
-        for old in (state / "dsp-experiments").iterdir():
-            if old.name not in keep and old.is_dir():
-                shutil.rmtree(old)
+    if not (state / "design.json").exists():
+        return
+    directory = state / "dsp-experiments"
+    # Remeasurement references the original capture directly. Keep it
+    # alongside any retained experiment that relies on those bytes.
+    retained = set(keep)
+    for experiment_id in keep:
+        path = directory / experiment_id / "experiment.json"
+        if path.is_file():
+            source = read_object(path)["artifact"].get("execution_source")
+            if source:
+                retained.add(source["experiment_id"])
+    for old in directory.iterdir():
+        if old.name not in retained and old.is_dir():
+            shutil.rmtree(old)
 
 
 def refresh_delivery(state, index, environment):
@@ -1340,6 +1351,41 @@ def refresh_delivery(state, index, environment):
         simulation = workflow.run_get()
         compilation = workflow.compile_get()
         delivery = workflow.finalize()
+        if delivery["route"] == "release":
+            checks = simulation["prediction_checks"]
+            uncertainty = list(derived["source_analysis_doc"].get("remaining_uncertainty") or [])
+            if not uncertainty:
+                uncertainty = [
+                    "Reused verified offline experiment evidence; hardware behavior remains unverified offline."
+                ]
+            workflow.report(
+                {
+                    "schema_version": "dsp-analysis/v1",
+                    "route": "release",
+                    "stage": "delivery",
+                    "summary": (
+                        f"Reused verified offline simulation ({derived['sim_exp_id']}) for {ir_id}: "
+                        f"{sum(c['passed'] for c in checks)}/{len(checks)} frozen predictions remained valid "
+                        f"and current original IR compiled."
+                    ),
+                    "evidence": list(
+                        dict.fromkeys(
+                            [
+                                clearance_id,
+                                derived["root_exp_id"],
+                                derived["root_review_id"],
+                                compilation["report_id"],
+                                simulation["report_id"],
+                                delivery["compile_report_id"],
+                            ]
+                        )
+                    ),
+                    "self_check": [
+                        "Verified retained offline simulation evidence and recompiled current original IR with zero simulation rerun."
+                    ],
+                    "remaining_uncertainty": uncertainty,
+                }
+            )
     except (OSError, ValueError):
         _restore_pointers(derived["snapshots"])
         derived_dir = state / "dsp-experiments" / identity
@@ -1348,40 +1394,6 @@ def refresh_delivery(state, index, environment):
         raise
 
     if delivery["route"] == "release":
-        checks = simulation["prediction_checks"]
-        uncertainty = list(derived["source_analysis_doc"].get("remaining_uncertainty") or [])
-        if not uncertainty:
-            uncertainty = [
-                "Reused verified offline experiment evidence; hardware behavior remains unverified offline."
-            ]
-        workflow.report(
-            {
-                "schema_version": "dsp-analysis/v1",
-                "route": "release",
-                "stage": "delivery",
-                "summary": (
-                    f"Reused verified offline simulation ({derived['sim_exp_id']}) for {ir_id}: "
-                    f"{sum(c['passed'] for c in checks)}/{len(checks)} frozen predictions remained valid "
-                    f"and current original IR compiled."
-                ),
-                "evidence": list(
-                    dict.fromkeys(
-                        [
-                            clearance_id,
-                            derived["root_exp_id"],
-                            derived["root_review_id"],
-                            compilation["report_id"],
-                            simulation["report_id"],
-                            delivery["compile_report_id"],
-                        ]
-                    )
-                ),
-                "self_check": [
-                    "Verified retained offline simulation evidence and recompiled current original IR with zero simulation rerun."
-                ],
-                "remaining_uncertainty": uncertainty,
-            }
-        )
         (state / "method-rerun-fallback.json").unlink(missing_ok=True)
         _prune_experiments(
             state, {identity, derived["sim_exp_id"], derived["root_exp_id"]}

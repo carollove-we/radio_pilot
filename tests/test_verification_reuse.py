@@ -447,6 +447,37 @@ class VerificationReuseTests(unittest.TestCase):
             report["report_id"], results(self.workflow)["simulation"]["report_id"]
         )
 
+    def test_reuse_after_remeasurement_preserves_raw_evidence(self):
+        from gnu_radio_web.recorded import results
+
+        draft = copy.deepcopy(self.document)
+        draft["simulation_plan"]["predictions"][0]["derivation"] += " Count captured frames."
+        receipt = self.workflow.submit(
+            draft,
+            expected_epoch=2,
+            expected_experiment_id=self.receipt["experiment_id"],
+        )
+        self.review(draft, receipt)
+        self.workflow.execute()
+        measured = self.workflow.run_get()
+        self.assertEqual("remeasured", measured["execution_reuse"]["mode"])
+        self.workflow.report(
+            {
+                "schema_version": "dsp-analysis/v1",
+                "route": "release",
+                "stage": "delivery",
+                "summary": "Saved captures satisfy the revised predictions",
+                "evidence": [measured["report_id"]],
+                "self_check": ["Remeasured the saved captures"],
+                "remaining_uncertainty": ["Synthetic input coverage only"],
+            }
+        )
+        self.edit()
+        code, _, error = self.original_review("reuse", receipt["experiment_id"])
+        self.assertEqual(0, code, error)
+        self.assertEqual(measured, self.workflow.run_get())
+        self.assertEqual(measured, results(self.workflow)["simulation"])
+
     def test_rereview_can_switch_experiment_action_on_same_state(self):
         state = self.workflow.state_dir
         self.edit()
@@ -836,6 +867,7 @@ def measure(captures):
 class ScopeDependencyTests(unittest.TestCase):
     def test_new_original_approval_is_not_inferred_from_matching_ir_and_epoch(self):
         from types import SimpleNamespace
+
         from gnu_radio_dsp_experiment.complete import experiment as load_experiment
 
         binding = {"session_id": "s", "task_id": "t", "epoch": 2}
@@ -961,7 +993,7 @@ class ScopeDependencyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "native hardware"):
                 subject(graph, scope, index, {}, {})
 
-    def test_deleted_input_asset_invalidates_verification_subject(self):
+    def test_verification_subject_uses_declared_input_without_reading_file(self):
         with tempfile.TemporaryDirectory() as folder:
             asset_file = Path(folder) / "in.cf32"
             asset_file.write_bytes(b"\x00" * 16)
@@ -986,8 +1018,12 @@ class ScopeDependencyTests(unittest.TestCase):
                 "gnu_radio_flowgraph_ir.validator.FlowgraphReferenceValidator.resolve_ports",
                 return_value={},
             ):
-                before = subject(graph, SCOPE, {"blocks": []}, {}, {})
-                asset_file.unlink()
+                with patch("gnu_radio_dsp_experiment.verification.file_digest") as digest:
+                    before = subject(graph, SCOPE, {"blocks": []}, {}, {})
+                    asset_file.unlink()
+                    self.assertEqual(before, subject(graph, SCOPE, {"blocks": []}, {}, {}))
+                    digest.assert_not_called()
+                graph["assets"][0]["sha256"] = "f" * 64
                 after = subject(graph, SCOPE, {"blocks": []}, {}, {})
             self.assertNotEqual(before, after)
 
