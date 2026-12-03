@@ -461,7 +461,7 @@ def persisted_result(
                     analysis = workflow.analysis_get()
                     result["artifact_refs"]["experiment_id"] = experiment["artifact"]["experiment_id"]
                     result["artifact_refs"]["analysis_id"] = analysis["analysis_id"]
-                    result["method_rerun"] = experiment["artifact"].get("method_rerun")
+                    result["method_rerun"] = experiment["artifact"].get("approved_method")
                     result["next_stage"] = {"stage": "release", "role": "gnu-radio-block-planner"}
                     result["instruction"] = (
                         "The current original review approved offline experiment rerun_method; the host "
@@ -481,10 +481,12 @@ def persisted_result(
                         result["execution_failure"] = failure_feedback(state_dir, failure)
                         result["instruction"] = "Existing simulation evidence applies, but current delivery compilation failed. Read diagnostics and submit one attributed report; do not rerun simulation."
                         return result
+                    experiment = workflow.experiment()
                     analysis = workflow.analysis_get()
+                    result["artifact_refs"]["experiment_id"] = experiment["artifact"]["experiment_id"]
                     result["artifact_refs"]["analysis_id"] = analysis["analysis_id"]
                     result["next_stage"] = {"stage": "release", "role": "gnu-radio-block-planner"}
-                    result["verification_reuse"] = workflow.experiment().get("verification_reuse")
+                    result["verification_reuse"] = experiment.get("verification_reuse")
                     result["instruction"] = (
                         "The current original review approved offline experiment reuse (zero simulation rerun). "
                         "Current delivery was recompiled; report reuse explicitly along with the delivered "
@@ -510,7 +512,7 @@ def persisted_result(
                     "failure evidence. Explain the failed stage, cause, impact and "
                     "recovery options in your final chat reply, then end the turn."
                 )
-            if (stage == "experiment_execution" and route == "release") or result.get("verification_reuse") or result.get("method_rerun"):
+            if result.get("next_stage", {}).get("stage") == "release":
                 # analysis_get already verified these reports, IDs and delivery.
                 simulation = workflow.run_get()
                 from gnu_radio_compile.compiler import GrcCompiler

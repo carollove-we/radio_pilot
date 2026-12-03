@@ -97,7 +97,12 @@ def execution_step(operation, stage):
             workflow.approved(for_execution=True)
             binding = execution_binding(workflow.state_dir)
             base = workflow.state_dir / "dsp-experiments" / binding["experiment_id"]
-            if operation == "compile" and not workflow.experiment()["artifact"].get("execution_source") and not (base / "generated" / f"{workflow.task_id}.grc").is_file():
+            exp_artifact = workflow.experiment()["artifact"]
+            reuses_sim = bool(
+                exp_artifact.get("execution_source")
+                or (exp_artifact.get("approved_method") or {}).get("mode") == "reuse"
+            )
+            if operation == "compile" and not reuses_sim and not (base / "generated" / f"{workflow.task_id}.grc").is_file():
                 raise ValueError("approved DSP simulation GRC has not been generated")
             if operation == "run":
                 workflow.compile_get()

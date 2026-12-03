@@ -492,13 +492,13 @@ class Tasks:
                             else "failed",
                             "artifact_id": simulation["report_id"],
                         }
-                    reused = (context.get("experiment") or {}).get("verification_reuse") if context else None
-                    method_rerun = (context.get("experiment") or {}).get("artifact", {}).get("method_rerun") if context else None
-                    execution_source = (context.get("experiment") or {}).get("artifact", {}).get("execution_source") if context else None
-                    if reused:
+                    exp_artifact = (context.get("experiment") or {}).get("artifact", {}) if context else {}
+                    approved_method = exp_artifact.get("approved_method")
+                    execution_source = exp_artifact.get("execution_source")
+                    if isinstance(approved_method, dict) and approved_method.get("mode") == "reuse":
                         for name in ("experiment", "experiment_review", "simulation"):
                             stages[name]["status"] = "reused"
-                    elif method_rerun:
+                    elif isinstance(approved_method, dict) and approved_method.get("mode") == "rerun_method":
                         for name in ("experiment", "experiment_review"):
                             stages[name]["status"] = "reused"
                     elif context and context.get("retained_experiment_id"):

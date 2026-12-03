@@ -22,24 +22,34 @@ def results(workflow):
     if experiment:
         identity = experiment["artifact"]["experiment_id"]
         base = workflow.experiment_directory(experiment)
+        approved = experiment["artifact"].get("approved_method")
+        sim_exp_id = (
+            approved["simulation_experiment_id"]
+            if isinstance(approved, dict) and approved.get("mode") == "reuse"
+            else identity
+        )
+        sim_base = workflow.state_dir / "dsp-experiments" / sim_exp_id
+        review_id = review["review_id"] if review else None
         binding = {"task_id": workflow.task_id, "experiment_id": identity,
-                   "experiment_review_id": review["review_id"] if review else None}
+                   "experiment_review_id": review_id}
+        sim_binding = {"task_id": workflow.task_id, "experiment_id": sim_exp_id,
+                       "experiment_review_id": review_id}
 
-        def report(relative, prefix, validate):
-            path = base / relative / "report.json"
+        def report(folder, relative, prefix, validate, expected):
+            path = folder / relative / "report.json"
             if not path.is_file():
                 return None
             document = _json(path)
-            validate_report(document, task_id=workflow.task_id, expected=binding)
+            validate_report(document, task_id=workflow.task_id, expected=expected)
             return document
 
-        dsp_compile = report("compilation", "dsp-compile-report", validate_dsp_compile_report)
+        dsp_compile = report(sim_base, "compilation", "dsp-compile-report", validate_dsp_compile_report, sim_binding)
         source = experiment["artifact"].get("execution_source")
         if source:
             path = workflow.state_dir / "dsp-experiments" / source["experiment_id"] / "compilation" / "report.json"
             dsp_compile = _json(path)
             validate_report(dsp_compile, task_id=workflow.task_id, expected={"experiment_id": source["experiment_id"], "experiment_review_id": source["review_id"]})
-        simulation = report("simulation", "dsp-simulation-report", validate_dsp_simulation_report)
+        simulation = report(sim_base, "simulation", "dsp-simulation-report", validate_dsp_simulation_report, sim_binding)
         if simulation:
             _matches(simulation, {"compile_report_id": dsp_compile["report_id"] if dsp_compile else None})
         original, clearance, index, environment = workflow.original()
@@ -79,6 +89,6 @@ def results(workflow):
             _matches(document, {"experiment_id": identity,
                                 "flowgraph_ir_id": experiment["document"]["flowgraph_ir_id"],
                                 "experiment_review_id": binding["experiment_review_id"]})
-            if document["route"] == "release" and not delivery and not experiment.get("verification_reuse"):
+            if document["route"] == "release" and not delivery:
                 raise ValueError("recorded Analyst release lacks current delivery")
     return {"context": context, "simulation": simulation, "delivery": delivery, "analysis": analysis}

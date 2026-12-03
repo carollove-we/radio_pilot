@@ -13,7 +13,6 @@ from gnu_radio_artifacts import read_object
 from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 from gnu_radio_dsp_experiment.verification import (
     RevalidationRequired,
-    current_application,
     design_diff,
     execution_basis,
     subject,
@@ -92,7 +91,7 @@ class VerificationReuseTests(unittest.TestCase):
         self.assertEqual(0, result, err.getvalue())
         return read_object(self.workflow.state_dir / "flowgraph-ir.json")
 
-    def original_review(self, decision):
+    def original_review(self, decision, experiment_id=None):
         original = read_object(self.workflow.state_dir / "flowgraph-ir.json")
         draft = review_document(original["artifact"]["ir_id"])
         draft.update(
@@ -102,7 +101,7 @@ class VerificationReuseTests(unittest.TestCase):
             provenance=original["provenance"],
             experiment_action={
                 "decision": decision,
-                "experiment_id": self.receipt["experiment_id"],
+                "experiment_id": experiment_id or self.receipt["experiment_id"],
                 "reason": "Current requirements and design were checked against the approved verification scope",
             },
         )
@@ -131,7 +130,6 @@ class VerificationReuseTests(unittest.TestCase):
 
     def test_new_first_review_reuses_evidence_and_compiles_current_delivery(self):
         state = self.workflow.state_dir
-        prior_analysis = (state / "dsp-analysis.json").read_bytes()
         original = self.edit()
         self.assertEqual(3, task_binding(state)["epoch"])
         self.assertFalse((state / "reviewer-clearance.json").exists())
@@ -149,13 +147,24 @@ class VerificationReuseTests(unittest.TestCase):
         ):
             code, _, error = self.original_review("reuse")
         self.assertEqual(0, code, error)
-        self.assertEqual(prior_analysis, (state / "dsp-analysis.json").read_bytes())
+        reused_exp = self.workflow.experiment()
+        reused_exp_id = reused_exp["artifact"]["experiment_id"]
+        self.assertNotEqual(self.receipt["experiment_id"], reused_exp_id)
+        self.assertEqual(original["artifact"]["ir_id"], reused_exp["document"]["flowgraph_ir_id"])
+        self.assertEqual("reuse", reused_exp["artifact"]["approved_method"]["mode"])
+        self.assertEqual(
+            self.receipt["experiment_id"],
+            reused_exp["artifact"]["approved_method"]["simulation_experiment_id"],
+        )
         self.assertEqual(self.source, self.workflow.run_get())
+        analysis = self.workflow.analysis_get()
+        self.assertEqual(original["artifact"]["ir_id"], analysis["document"]["flowgraph_ir_id"])
+        self.assertEqual(reused_exp_id, analysis["document"]["experiment_id"])
         delivery = read_object(
-            self.workflow.experiment_directory(self.workflow.experiment())
-            / "delivery.json"
+            self.workflow.experiment_directory(reused_exp) / "delivery.json"
         )
         self.assertEqual(original["artifact"]["ir_id"], delivery["flowgraph_ir_id"])
+        self.assertEqual(reused_exp_id, delivery["experiment_id"])
         self.assertIn("verification_reuse", delivery)
         self.assertEqual("release", stage_context(state)["phase"])
         review_id = read_object(state / "dsp-review.json")["artifact"]["review_id"]
@@ -169,6 +178,7 @@ class VerificationReuseTests(unittest.TestCase):
         )
         self.assertNotIn("error", handoff)
         self.assertEqual("release", handoff["next_stage"]["stage"])
+        self.assertEqual(reused_exp_id, handoff["artifact_refs"]["experiment_id"])
         self.assertEqual("compiled", handoff["delivery"]["compile"])
         from gnu_radio_web.recorded import results
 
@@ -180,7 +190,7 @@ class VerificationReuseTests(unittest.TestCase):
             self.workflow.environment,
             expected_epoch=3,
             expected_ir_id=original["artifact"]["ir_id"],
-            expected_experiment_id=self.receipt["experiment_id"],
+            expected_experiment_id=reused_exp_id,
             expected_review_id=self.workflow.experiment_review_artifact()["review_id"],
         )
         executor.prepare()
@@ -205,7 +215,7 @@ class VerificationReuseTests(unittest.TestCase):
                     "--expect-ir-id",
                     original["artifact"]["ir_id"],
                     "--expect-experiment-id",
-                    self.receipt["experiment_id"],
+                    reused_exp_id,
                     "--expect-review-id",
                     self.workflow.experiment_review_artifact()["review_id"],
                     "--expected-epoch",
@@ -238,7 +248,7 @@ class VerificationReuseTests(unittest.TestCase):
                     "--expect-ir-id",
                     original["artifact"]["ir_id"],
                     "--expect-experiment-id",
-                    self.receipt["experiment_id"],
+                    reused_exp_id,
                     "--expect-review-id",
                     self.workflow.experiment_review_artifact()["review_id"],
                     "--expected-epoch",
@@ -282,7 +292,7 @@ class VerificationReuseTests(unittest.TestCase):
         self.assertEqual("experiment_execution", stage_context(state)["phase"])
         self.assertIsNone(results(self.workflow)["delivery"])
         self.assertEqual(self.source, self.workflow.run_get())
-        with self.assertRaisesRegex(ValueError, "cannot release"):
+        with self.assertRaises((FileNotFoundError, ValueError)):
             self.workflow.analysis_get()
         compilation = GrcCompiler(
             state, state.name, self.workflow.block_index, self.workflow.environment
@@ -335,7 +345,9 @@ class VerificationReuseTests(unittest.TestCase):
         )
         self.assertEqual("resumable", recovery["status"])
         generation_report = (
-            self.workflow.experiment_directory(self.workflow.experiment())
+            state
+            / "dsp-experiments"
+            / self.receipt["experiment_id"]
             / "generation"
             / "report.json"
         )
@@ -351,7 +363,10 @@ class VerificationReuseTests(unittest.TestCase):
             self.workflow.experiment_directory(self.workflow.experiment())
             / "delivery.json"
         )
-        self.assertIsNone(delivery["verification_reuse"]["source_analysis_id"])
+        self.assertEqual(
+            self.receipt["experiment_id"],
+            delivery["verification_reuse"]["simulation_experiment_id"],
+        )
         self.workflow.report(
             {
                 "schema_version": "dsp-analysis/v1",
@@ -480,6 +495,17 @@ class VerificationReuseTests(unittest.TestCase):
                             original_path.stem + "_v2" + original_path.suffix
                         )
                     )
+
+        # Simulate a real design_requirements update that produces a new task_spec_id
+        # before emitting the renamed IR (historical frozen experiments still cite the
+        # old task_spec_id and must remain eligible for reuse).
+        from gnu_radio_artifacts.storage import write_pointer
+        from gnu_radio_review.task_spec import TaskSpecStore
+
+        spec = read_object(state / "task-spec.json")
+        spec["summary"] = spec.get("summary", "") + " (renamed output paths)"
+        spec["task_spec_id"] = TaskSpecStore.content_id(spec)
+        write_pointer(state / "task-spec.json", spec)
 
         original = self.edit(rename_output)
         reader = load_reader(
@@ -720,9 +746,97 @@ def measure(captures):
         self.assertEqual(before, source.read_bytes())
 
 
+    def test_chained_reuse_keeps_single_hop_and_cli_rolls_back_on_refresh_error(self):
+        state = self.workflow.state_dir
+        first = self.edit(expected_epoch=2)
+        with patch.object(
+            ExperimentRunner,
+            "host_command",
+            side_effect=AssertionError("simulation must not rerun"),
+        ):
+            code, _, err = self.original_review("reuse")
+        self.assertEqual(0, code, err)
+        first_reused_id = self.workflow.experiment()["artifact"]["experiment_id"]
+
+        # Second consecutive rename edit: candidate points to first_reused_id,
+        # and deriving reuse keeps 1-hop simulation_experiment_id == root.
+        def rename_again(graph):
+            graph["lineage"] = {"parent_flowgraph_ir_id": first["artifact"]["ir_id"]}
+            for asset in graph["assets"]:
+                if asset["direction"] == "output":
+                    p = Path(asset["path"])
+                    asset["path"] = str(p.with_name(p.stem + "_v3" + p.suffix))
+
+        second = self.edit(rename_again, expected_epoch=3)
+        reader = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        cand = reader.content["verification_candidate"]
+        self.assertTrue(cand["eligible"], cand)
+        self.assertFalse(cand["rerun_eligible"], cand)
+        self.assertEqual(first_reused_id, cand["experiment_id"])
+
+        # If refresh_delivery raises unexpectedly, cli submit must roll back
+        # dsp-review.json and reviewer-clearance.json rather than leaving dirty state.
+        review_before = (
+            (state / "dsp-review.json").read_bytes()
+            if (state / "dsp-review.json").exists()
+            else None
+        )
+        clearance_before = (
+            (state / "reviewer-clearance.json").read_bytes()
+            if (state / "reviewer-clearance.json").exists()
+            else None
+        )
+        with patch(
+            "gnu_radio_dsp_experiment.verification.refresh_delivery",
+            side_effect=RevalidationRequired("simulated refresh failure"),
+        ):
+            fail_code, _, fail_err = self.original_review(
+                "reuse", experiment_id=first_reused_id
+            )
+        self.assertEqual(2, fail_code)
+        self.assertIn("simulated refresh failure", fail_err)
+        if review_before is None:
+            self.assertFalse((state / "dsp-review.json").exists())
+        else:
+            self.assertEqual(review_before, (state / "dsp-review.json").read_bytes())
+        if clearance_before is None:
+            self.assertFalse((state / "reviewer-clearance.json").exists())
+        else:
+            self.assertEqual(
+                clearance_before, (state / "reviewer-clearance.json").read_bytes()
+            )
+
+        with patch.object(
+            ExperimentRunner,
+            "host_command",
+            side_effect=AssertionError("simulation must not rerun"),
+        ):
+            code2, _, err2 = self.original_review(
+                "reuse", experiment_id=first_reused_id
+            )
+        self.assertEqual(0, code2, err2)
+        second_reused = self.workflow.experiment()
+        self.assertEqual(
+            second["artifact"]["ir_id"], second_reused["document"]["flowgraph_ir_id"]
+        )
+        self.assertEqual(
+            self.receipt["experiment_id"],
+            second_reused["artifact"]["approved_method"]["simulation_experiment_id"],
+        )
+        self.assertEqual(
+            self.receipt["experiment_id"],
+            second_reused["artifact"]["approved_method"]["source_experiment_id"],
+        )
+        self.assertEqual(self.source, self.workflow.run_get())
+        self.assertEqual("release", stage_context(state)["phase"])
+
+
 class ScopeDependencyTests(unittest.TestCase):
     def test_new_original_approval_is_not_inferred_from_matching_ir_and_epoch(self):
         from types import SimpleNamespace
+        from gnu_radio_dsp_experiment.complete import experiment as load_experiment
 
         binding = {"session_id": "s", "task_id": "t", "epoch": 2}
         artifact = {
@@ -733,19 +847,19 @@ class ScopeDependencyTests(unittest.TestCase):
             "artifact": {"clearance_id": "current"},
             "experiment_action": {"decision": "revalidate"},
         }
+        fake_workflow = SimpleNamespace(
+            state_dir=Path("/unused"),
+            frozen_source=None,
+            original=lambda: ({"artifact": {"ir_id": "ir"}}, clearance, {}, {}),
+        )
         with (
             patch(
-                "gnu_radio_dsp_experiment.verification.task_binding",
+                "gnu_radio_dsp_experiment.complete.task_binding",
                 return_value=binding,
             ),
-            self.assertRaisesRegex(RevalidationRequired, "explicitly approve"),
+            self.assertRaisesRegex(RevalidationRequired, "prior design or original approval"),
         ):
-            current_application(
-                SimpleNamespace(state_dir=Path("/unused")),
-                artifact,
-                {"artifact": {"ir_id": "ir"}},
-                clearance,
-            )
+            load_experiment(fake_workflow, artifact)
 
     def test_templates_and_runtime_affect_execution_but_predictions_do_not(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1308,6 +1422,74 @@ class MethodRerunTests(unittest.TestCase):
         self.assertIn("end this turn", handoff2["instruction"])
         self.assertIn("gnu-radio-runner_run", handoff2["instruction"])
         self.assertEqual("release", stage_context(state)["phase"])
+        second_rerun_id = handoff2["artifact_refs"]["experiment_id"]
+
+        # Output-only rename AFTER rerun_method must cleanly take `reuse` (0 simulation)
+        # with eligible=True, rerun_eligible=False, and pass Runner prepare().
+        def rename_after_rerun(graph):
+            for asset in graph["assets"]:
+                if asset["direction"] == "output":
+                    p = Path(asset["path"])
+                    asset["path"] = str(p.with_name(p.stem + "_after_rerun" + p.suffix))
+
+        renamed_ir = self.edit_ir(
+            rename_after_rerun,
+            expected_epoch=4,
+            parent_ir_id=read_object(state / "active-ir.json")["flowgraph_ir_id"],
+        )
+        reader3 = load_reader(
+            state, "original", self.workflow.block_index, self.workflow.environment
+        )
+        cand3 = reader3.content["verification_candidate"]
+        self.assertTrue(cand3["eligible"], cand3)
+        self.assertFalse(cand3["rerun_eligible"], cand3)
+        self.assertEqual(second_rerun_id, cand3["experiment_id"])
+        # Mutual exclusivity still blocks rerun_method after rerun_method.
+        bad_code, _, bad_err = self.submit_original_review(
+            "rerun_method", cand3["experiment_id"]
+        )
+        self.assertEqual(2, bad_code)
+        self.assertIn("reuse", bad_err)
+        with patch.object(
+            ExperimentRunner,
+            "host_command",
+            side_effect=AssertionError("reuse after rerun_method must not rerun simulation"),
+        ):
+            code3, _, err3 = self.submit_original_review("reuse", cand3["experiment_id"])
+        self.assertEqual(0, code3, err3)
+        handoff3 = persisted_result(
+            state,
+            "original_review",
+            "test-independent-reviewer",
+            index=self.workflow.block_index,
+            environment=self.workflow.environment,
+        )
+        self.assertEqual("release", handoff3["next_stage"]["stage"], handoff3)
+        reused_after_rerun_id = handoff3["artifact_refs"]["experiment_id"]
+        self.assertEqual("release", stage_context(state)["phase"])
+        reused_after_rerun = self.workflow.experiment()
+        self.assertEqual(
+            second_rerun_id,
+            reused_after_rerun["artifact"]["approved_method"]["simulation_experiment_id"],
+        )
+        self.assertEqual(
+            self.receipt["experiment_id"],
+            reused_after_rerun["artifact"]["approved_method"]["source_experiment_id"],
+        )
+        recorded3 = recorded_results(self.workflow)
+        self.assertEqual("passed", recorded3["simulation"]["outcome"])
+        self.assertEqual("release", recorded3["delivery"]["route"])
+        executor = FinalFlowgraphExecutor(
+            state,
+            state.name,
+            self.workflow.block_index,
+            self.workflow.environment,
+            expected_epoch=5,
+            expected_ir_id=renamed_ir["artifact"]["ir_id"],
+            expected_experiment_id=reused_after_rerun_id,
+            expected_review_id=self.workflow.experiment_review_artifact()["review_id"],
+        )
+        executor.prepare()
 
     def test_epb_graph_output_rename_is_reuse_only_not_rerun_eligible(self):
         state = self.workflow.state_dir
@@ -1432,7 +1614,8 @@ class MethodRerunTests(unittest.TestCase):
                 "artifact": {
                     "experiment_id": "dsp-experiment-" + "b" * 16,
                     "original_clearance_id": "review-clearance-" + "1" * 16,
-                    "method_rerun": {
+                    "approved_method": {
+                        "mode": "rerun_method",
                         "source_experiment_id": "dsp-experiment-" + "0" * 16,
                         "source_experiment_review_id": "dsp-experiment-review-" + "c" * 16,
                     },

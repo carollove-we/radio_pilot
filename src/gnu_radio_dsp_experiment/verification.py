@@ -157,8 +157,17 @@ def _load_source_ir(
     source_ir_id: str,
     frozen_content: dict[str, Any] | None = None,
     *,
-    original_review_id: str | None = None,
+    experiment_id: str | None = None,
 ) -> dict[str, Any] | None:
+    if experiment_id:
+        exp_ir = state / "dsp-experiments" / experiment_id / "original-ir.json"
+        if exp_ir.is_file():
+            try:
+                loaded = read_object(exp_ir)
+                if loaded.get("artifact", {}).get("ir_id") == source_ir_id:
+                    return loaded
+            except (OSError, ValueError):
+                pass
     history = state / "flowgraphs" / f"{source_ir_id}.json"
     if history.is_file():
         try:
@@ -175,18 +184,6 @@ def _load_source_ir(
                 and candidate_ir.get("artifact", {}).get("ir_id") == source_ir_id
             ):
                 return candidate_ir
-    if original_review_id:
-        try:
-            orig_frozen = frozen_reader(state, original_review_id)
-            orig_content = _expand(orig_frozen.content)
-            candidate_ir = orig_content.get("flowgraph_ir")
-            if (
-                isinstance(candidate_ir, dict)
-                and candidate_ir.get("artifact", {}).get("ir_id") == source_ir_id
-            ):
-                return candidate_ir
-        except (OSError, ValueError, KeyError):
-            pass
     return None
 
 
@@ -638,14 +635,92 @@ class OriginalApprovalReader:
     def __init__(self, state: Path, live_reader: EvidenceReader):
         self._state = state
         self._live = live_reader
-        self.context_id = live_reader.context_id
-        self.content = live_reader.content
+        self.context_id = getattr(live_reader, "context_id", None)
+        self.content = getattr(live_reader, "content", None)
 
     def covered(self, review_id: str) -> bool:
         return original_approval_covered(self._state, review_id, self._live)
 
     def __getattr__(self, name: str):
         return getattr(self._live, name)
+
+
+def _load_experiment_artifact(
+    state: Path,
+    exp_id: str,
+    frozen_content: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Load an immutable historical experiment artifact (1-hop, never chained)."""
+    path = state / "dsp-experiments" / exp_id / "experiment.json"
+    if path.is_file():
+        loaded = read_object(path)
+        if loaded.get("artifact", {}).get("experiment_id") != exp_id:
+            raise ValueError("stored experiment artifact ID mismatch")
+        return loaded
+    if isinstance(frozen_content, dict):
+        frozen_exp = copy.deepcopy(frozen_content.get("experiment"))
+        if (
+            isinstance(frozen_exp, dict)
+            and frozen_exp.get("artifact", {}).get("experiment_id") == exp_id
+        ):
+            if "simulation_graph" in frozen_content:
+                frozen_exp["document"]["simulation_flowgraph"] = copy.deepcopy(
+                    frozen_content["simulation_graph"]
+                )
+            return frozen_exp
+    raise ValueError(f"historical experiment artifact is unavailable: {exp_id}")
+
+
+def reused_simulation_workflow(workflow, experiment: dict[str, Any]):
+    """Read-only workflow bound directly to the 1-hop simulation_experiment_id."""
+    approved = experiment["artifact"].get("approved_method")
+    if not isinstance(approved, dict) or approved.get("mode") != "reuse":
+        raise ValueError("experiment does not reuse a prior simulation")
+    sim_exp_id = approved["simulation_experiment_id"]
+    root_review_id = approved["source_experiment_review_id"]
+    frozen = frozen_reader(workflow.state_dir, root_review_id)
+    if frozen.context_id != approved.get("source_context_id"):
+        raise ValueError("reused method source review context identity changed")
+    frozen_content = _expand(frozen.content)
+    sim_artifact = _load_experiment_artifact(
+        workflow.state_dir, sim_exp_id, frozen_content
+    )
+    sim_ir = _load_source_ir(
+        workflow.state_dir,
+        sim_artifact["document"]["flowgraph_ir_id"],
+        frozen_content,
+        experiment_id=sim_exp_id,
+    )
+    if sim_ir is None:
+        raise ValueError("reused simulation flowgraph IR is unavailable")
+    from gnu_radio_environment.snapshots import load_snapshot
+
+    index = read_object(workflow.block_index)
+    environment = load_snapshot(
+        workflow.environment, sim_ir["provenance"]["environment_snapshot_id"]
+    )
+    from .workflow import DspExperimentWorkflow
+
+    return DspExperimentWorkflow(
+        workflow.state_dir,
+        workflow.task_id,
+        workflow.block_index,
+        workflow.environment,
+        frozen_source=FrozenSource(
+            artifact=sim_artifact,
+            review_id=root_review_id,
+            original=(
+                sim_ir,
+                {
+                    "artifact": {
+                        "clearance_id": sim_artifact["artifact"]["original_clearance_id"]
+                    }
+                },
+                index,
+                environment,
+            ),
+        ),
+    )
 
 
 def source_workflow(workflow, reference):
@@ -701,83 +776,29 @@ def current_delivery(
     return delivery
 
 
-def current_application(workflow, artifact, original=None, clearance=None):
-    if original is None:
-        original, clearance, _, _ = workflow.original()
-    current = task_binding(workflow.state_dir)
-    origin = artifact["artifact"].get("task_binding")
-    if (
-        artifact["document"]["flowgraph_ir_id"] == original["artifact"]["ir_id"]
-        and origin == current
-        and artifact["artifact"]["original_clearance_id"]
-        == clearance["artifact"]["clearance_id"]
-    ):
+def verify_approved_method(workflow, artifact, original, clearance):
+    """Verify a current-epoch derived experiment (reuse or rerun_method) against its frozen root approval."""
+    approved = artifact["artifact"].get("approved_method")
+    if not isinstance(approved, dict):
         return False
-    if (
-        not origin
-        or not current
-        or any(origin[k] != current[k] for k in ("session_id", "task_id"))
-    ):
-        raise ValueError("experiment cannot be reused across session/task identities")
-    if origin["epoch"] > current["epoch"]:
-        raise ValueError("experiment origin is newer than the current task epoch")
+    mode = approved.get("mode")
+    if mode not in {"reuse", "rerun_method"}:
+        raise ValueError("unknown approved_method mode")
     action = clearance.get("experiment_action", {})
     if (
-        action.get("decision") != "reuse"
-        or action.get("experiment_id") != artifact["artifact"]["experiment_id"]
+        action.get("decision") != mode
+        or action.get("experiment_id") != approved.get("parent_experiment_id")
     ):
         raise RevalidationRequired(
-            "current original review must explicitly approve experiment reuse"
+            f"current original review must explicitly approve {mode}"
         )
-    from gnu_radio_environment.snapshots import load_snapshot
-
-    index = read_object(workflow.block_index)
-    environment = load_snapshot(
-        workflow.environment, original["provenance"]["environment_snapshot_id"]
-    )
-    expected = subject(
-        original,
-        artifact["document"].get("verification_scope"),
-        index,
-        environment,
-        workflow.execution_dependencies(),
-    )
-    if (
-        not artifact["document"].get("verification_scope")
-        or artifact["artifact"].get("verification", {}).get("subject_id") != expected
-    ):
-        raise RevalidationRequired(
-            "current design is outside the reviewed experiment scope; revalidate the experiment"
-        )
-    return True
-
-
-def verify_method_rerun(workflow, artifact, original, clearance):
-    """Verify a derived method_rerun experiment against its frozen source approval."""
-    rerun = artifact["artifact"].get("method_rerun")
-    if not isinstance(rerun, dict):
-        return False
-    action = clearance.get("experiment_action", {})
-    if (
-        action.get("decision") != "rerun_method"
-        or action.get("experiment_id") != rerun.get("parent_experiment_id")
-    ):
-        raise RevalidationRequired(
-            "current original review must explicitly approve rerun_method"
-        )
-    if (
-        rerun.get("original_clearance_id") != clearance["artifact"]["clearance_id"]
-        or rerun.get("original_review_id") != clearance["review_id"]
-        or artifact["document"]["flowgraph_ir_id"] != original["artifact"]["ir_id"]
-    ):
-        raise RevalidationRequired("derived method rerun does not bind current original approval")
-    frozen = frozen_reader(workflow.state_dir, rerun["source_experiment_review_id"])
-    if frozen.context_id != rerun.get("source_context_id"):
-        raise ValueError("method rerun source review context identity changed")
+    frozen = frozen_reader(workflow.state_dir, approved["source_experiment_review_id"])
+    if frozen.context_id != approved.get("source_context_id"):
+        raise ValueError("approved method source review context identity changed")
     frozen_content = _expand(frozen.content)
     frozen_exp = frozen_content["experiment"]
-    if frozen_exp["artifact"]["experiment_id"] != rerun.get("source_experiment_id"):
-        raise ValueError("method rerun source experiment identity changed")
+    if frozen_exp["artifact"]["experiment_id"] != approved.get("source_experiment_id"):
+        raise ValueError("approved method source experiment identity changed")
     expected_doc = copy.deepcopy(frozen_exp["document"])
     if "simulation_graph" in frozen_content:
         expected_doc["simulation_flowgraph"] = copy.deepcopy(
@@ -785,15 +806,8 @@ def verify_method_rerun(workflow, artifact, original, clearance):
         )
     expected_doc["flowgraph_ir_id"] = original["artifact"]["ir_id"]
     if artifact["document"] != expected_doc:
-        raise ValueError("method rerun experiment document differs from frozen source method")
-    source_ir = _load_source_ir(
-        workflow.state_dir,
-        rerun["source_flowgraph_ir_id"],
-        frozen_content,
-        original_review_id=rerun.get("source_original_review_id"),
-    )
-    if source_ir is None:
-        raise RevalidationRequired("method rerun source flowgraph IR is unavailable")
+        raise ValueError("derived experiment document differs from frozen source method")
+
     from gnu_radio_environment.snapshots import load_snapshot
 
     index = read_object(workflow.block_index)
@@ -802,17 +816,41 @@ def verify_method_rerun(workflow, artifact, original, clearance):
     )
     scope = artifact["document"].get("verification_scope")
     if not scope:
-        raise RevalidationRequired("method rerun requires an approved verification scope")
-    epbs = _exercised_epbs(artifact["document"])
+        raise RevalidationRequired("derived experiment requires an approved verification scope")
     dependencies = workflow.execution_dependencies()
-    if subject(
-        source_ir, scope, index, environment, dependencies, ignore_epb_nodes=epbs
-    ) != subject(
-        original, scope, index, environment, dependencies, ignore_epb_nodes=epbs
-    ):
-        raise RevalidationRequired(
-            "current design has non-EPB changes outside rerun_method scope; revalidate the experiment"
+
+    if mode == "reuse":
+        sim_exp_id = approved.get("simulation_experiment_id")
+        if not isinstance(sim_exp_id, str) or not sim_exp_id:
+            raise ValueError("reused experiment lacks simulation_experiment_id")
+        sim_artifact = _load_experiment_artifact(
+            workflow.state_dir, sim_exp_id, frozen_content
         )
+        expected = subject(original, scope, index, environment, dependencies)
+        if (
+            sim_artifact["artifact"].get("verification", {}).get("subject_id")
+            != expected
+        ):
+            raise RevalidationRequired(
+                "current design is outside the reviewed experiment scope; revalidate the experiment"
+            )
+    else:
+        root_ir = _load_source_ir(
+            workflow.state_dir,
+            frozen_exp["document"]["flowgraph_ir_id"],
+            frozen_content,
+        )
+        if root_ir is None:
+            raise RevalidationRequired("approved method root flowgraph IR is unavailable")
+        epbs = _exercised_epbs(artifact["document"])
+        if subject(
+            root_ir, scope, index, environment, dependencies, ignore_epb_nodes=epbs
+        ) != subject(
+            original, scope, index, environment, dependencies, ignore_epb_nodes=epbs
+        ):
+            raise RevalidationRequired(
+                "current design has non-EPB changes outside rerun_method scope; revalidate the experiment"
+            )
     return True
 
 
@@ -845,11 +883,25 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
         return None
     artifact = read_object(path)
     origin, current = artifact["artifact"].get("task_binding"), task_binding(state)
+    current_clearance_id = None
+    clearance_path = state / "reviewer-clearance.json"
+    if clearance_path.is_file():
+        try:
+            current_clearance_id = read_object(clearance_path).get("artifact", {}).get(
+                "clearance_id"
+            )
+        except (OSError, ValueError):
+            pass
     # An experiment created for the active IR and epoch is current work, not a
-    # cross-design reuse candidate.
+    # cross-design reuse candidate (unless a derived experiment's clearance was
+    # superseded on the same epoch during re-review).
     if (
         artifact["document"]["flowgraph_ir_id"] == original["artifact"]["ir_id"]
         and origin == current
+        and (
+            not artifact["artifact"].get("approved_method")
+            or artifact["artifact"].get("original_clearance_id") == current_clearance_id
+        )
     ):
         return None
     identity = artifact["artifact"]["experiment_id"]
@@ -871,24 +923,28 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
             raise ValueError(
                 "source experiment does not belong to this task generation"
             )
-        prior_rerun = artifact["artifact"].get("method_rerun")
-        review_exp_id = (
-            prior_rerun["source_experiment_id"]
-            if isinstance(prior_rerun, dict)
-            else identity
-        )
-        if isinstance(prior_rerun, dict):
+        approved = artifact["artifact"].get("approved_method")
+        if isinstance(approved, dict):
+            review_exp_id = approved["source_experiment_id"]
             review_path = (
                 state
                 / "dsp-experiments"
                 / review_exp_id
                 / "reviews"
-                / f"{prior_rerun['source_experiment_review_id']}.json"
+                / f"{approved['source_experiment_review_id']}.json"
             )
             review = read_object(review_path)
+            sim_exp_id = (
+                approved["simulation_experiment_id"]
+                if approved.get("mode") == "reuse"
+                else identity
+            )
         else:
+            review_exp_id = identity
             review = read_object(state / "dsp-experiment-review.json")
-        report = read_object(base / "simulation" / "report.json")
+            sim_exp_id = identity
+        sim_base = state / "dsp-experiments" / sim_exp_id
+        report = read_object(sim_base / "simulation" / "report.json")
         analysis = read_object(state / "dsp-analysis.json")
         if (
             review["document"]["experiment_id"] != review_exp_id
@@ -901,33 +957,46 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
             )
         frozen = frozen_reader(state, review["review_id"])
         frozen_content = _expand(frozen.content)
-        source_ir = _load_source_ir(
+        prev_ir = _load_source_ir(
             state,
             artifact["document"]["flowgraph_ir_id"],
             frozen_content,
-            original_review_id=(
-                prior_rerun.get("original_review_id")
-                if isinstance(prior_rerun, dict)
-                else None
-            ),
+            experiment_id=identity,
+        )
+        root_ir = _load_source_ir(
+            state,
+            frozen_content["experiment"]["document"]["flowgraph_ir_id"],
+            frozen_content,
+            experiment_id=review_exp_id,
         )
         if workflow is not None:
             from .workflow import DspExperimentWorkflow
 
-            verify_original = source_ir if source_ir is not None else original
+            sim_artifact = (
+                artifact
+                if sim_exp_id == identity
+                else _load_experiment_artifact(state, sim_exp_id, frozen_content)
+            )
+            sim_ir = _load_source_ir(
+                state,
+                sim_artifact["document"]["flowgraph_ir_id"],
+                frozen_content,
+                experiment_id=sim_exp_id,
+            )
+            verify_original = sim_ir if sim_ir is not None else original
             source = DspExperimentWorkflow(
                 state,
                 state.name,
                 workflow.block_index,
                 workflow.environment,
                 frozen_source=FrozenSource(
-                    artifact=artifact,
+                    artifact=sim_artifact,
                     review_id=review["review_id"],
                     original=(
                         verify_original,
                         {
                             "artifact": {
-                                "clearance_id": artifact["artifact"][
+                                "clearance_id": sim_artifact["artifact"][
                                     "original_clearance_id"
                                 ]
                             }
@@ -950,9 +1019,9 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
                 raise ValueError(
                     "retained release does not match the passing simulation"
                 )
-        if source_ir is not None:
+        if prev_ir is not None:
             info["design_diff"] = design_diff(
-                source_ir, original, info["verification_scope"]
+                prev_ir, original, info["verification_scope"]
             )
         scope = info["verification_scope"]
         expected = subject(original, scope, index, environment, dependencies)
@@ -963,12 +1032,12 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
         # match should reuse retained evidence with zero simulation, whereas
         # rerun_method applies only when inherited EPB source/parameters changed.
         rerun_match = False
-        if not exact_match and scope and source_ir is not None:
+        if not exact_match and scope and root_ir is not None:
             epbs = _exercised_epbs(artifact["document"])
             if epbs:
                 try:
                     same_non_epb = subject(
-                        source_ir,
+                        root_ir,
                         scope,
                         index,
                         environment,
@@ -1067,16 +1136,257 @@ def validate_action(state, context, action):
             )
 
 
+def _snapshot_pointers(state: Path) -> dict[Path, bytes | None]:
+    tracked = (
+        state / "dsp-experiment.json",
+        state / "experiment-epoch.json",
+        state / "dsp-analysis.json",
+        state / "hardware-preflight.json",
+        state / "hardware-approval.json",
+    )
+    return {p: p.read_bytes() if p.is_file() else None for p in tracked}
+
+
+def _restore_pointers(snapshots: dict[Path, bytes | None]) -> None:
+    for path_item, raw in snapshots.items():
+        if raw is None:
+            path_item.unlink(missing_ok=True)
+        else:
+            path_item.write_bytes(raw)
+
+
+def _derive_experiment(
+    workflow,
+    state: Path,
+    original: dict[str, Any],
+    clearance: dict[str, Any],
+    idx: dict[str, Any],
+    env: dict[str, Any],
+    *,
+    mode: str,
+) -> dict[str, Any]:
+    """Derive a current-epoch experiment bound directly to the active IR and clearance."""
+    from gnu_radio_artifacts.storage import write_immutable, write_pointer
+
+    from .complete import experiment_id
+    from .complete import validate as validate_complete
+
+    ir_id = original["artifact"]["ir_id"]
+    clearance_id = clearance["artifact"]["clearance_id"]
+    action = clearance.get("experiment_action", {})
+    pointer = state / "dsp-experiment.json"
+    source_exp = read_object(pointer)
+    dependencies = workflow.execution_dependencies()
+    avail = candidate(state, original, idx, env, dependencies, workflow)
+    flag = "eligible" if mode == "reuse" else "rerun_eligible"
+    if (
+        not avail
+        or not avail.get(flag)
+        or avail.get("experiment_id") != action.get("experiment_id")
+    ):
+        raise RevalidationRequired(
+            f"{mode} candidate is no longer eligible; revalidate the experiment"
+        )
+
+    prior = source_exp["artifact"].get("approved_method")
+    if isinstance(prior, dict):
+        root_exp_id = prior["source_experiment_id"]
+        root_review_id = prior["source_experiment_review_id"]
+        root_context_id = prior["source_context_id"]
+        sim_exp_id = (
+            prior["simulation_experiment_id"]
+            if prior.get("mode") == "reuse"
+            else source_exp["artifact"]["experiment_id"]
+        )
+    else:
+        root_exp_id = source_exp["artifact"]["experiment_id"]
+        source_review = read_object(state / "dsp-experiment-review.json")
+        root_review_id = source_review["review_id"]
+        proof, _ = _load_snapshot(state, root_review_id)
+        root_context_id = proof["context_id"]
+        sim_exp_id = root_exp_id
+    source_analysis = read_object(state / "dsp-analysis.json")
+    source_analysis_doc = source_analysis["document"]
+
+    derived_doc = {
+        **copy.deepcopy(source_exp["document"]),
+        "flowgraph_ir_id": ir_id,
+    }
+    graph, _ = validate_complete(workflow, derived_doc, check_writers=True, reused=True)
+    binding = task_binding(state)
+    generation = state / "experiment-epoch.json"
+    epoch = (read_object(generation)["epoch"] if generation.exists() else 0) + 1
+    verification = {
+        "subject_id": subject(
+            original,
+            derived_doc.get("verification_scope"),
+            idx,
+            env,
+            dependencies,
+        ),
+        "execution_id": execution_basis(graph, derived_doc, dependencies, idx),
+    }
+    approved_method: dict[str, Any] = {
+        "mode": mode,
+        "parent_experiment_id": source_exp["artifact"]["experiment_id"],
+        "source_experiment_id": root_exp_id,
+        "source_experiment_review_id": root_review_id,
+        "source_context_id": root_context_id,
+        "source_flowgraph_ir_id": source_exp["document"]["flowgraph_ir_id"],
+        **(
+            {"simulation_experiment_id": sim_exp_id}
+            if mode == "reuse"
+            else {}
+        ),
+    }
+    identity = experiment_id(
+        workflow,
+        derived_doc,
+        clearance,
+        binding,
+        epoch,
+        verification,
+        approved_method=approved_method,
+    )
+    snapshots = _snapshot_pointers(state)
+    artifact = {
+        "document": copy.deepcopy(derived_doc),
+        "artifact": {
+            "experiment_id": identity,
+            "original_clearance_id": clearance_id,
+            "task_binding": binding,
+            "experiment_epoch": epoch,
+            "verification": verification,
+            "approved_method": approved_method,
+            "fixture_generator": workflow.fixture_generator(derived_doc),
+            "recorded_at": utc_now(),
+        },
+    }
+    if mode == "rerun_method":
+        workflow._attach_fixtures(derived_doc, graph, identity, create=True)
+        workflow._attach_output_paths(derived_doc, graph)
+        graph["artifact"] = {"ir_id": identity}
+        workflow._assets(
+            {
+                "document": derived_doc,
+                "simulation_flowgraph": graph,
+                "artifact": {"experiment_id": identity},
+            }
+        )
+    else:
+        # Ensure the immutable simulation source artifact exists on disk (1-hop).
+        sim_artifact_path = state / "dsp-experiments" / sim_exp_id / "experiment.json"
+        if not sim_artifact_path.is_file() and sim_exp_id == source_exp["artifact"]["experiment_id"]:
+            write_immutable(sim_artifact_path, source_exp)
+    write_immutable(state / "dsp-experiments" / identity / "experiment.json", artifact)
+    write_immutable(state / "dsp-experiments" / identity / "original-ir.json", original)
+    invalidate_after(state, "experiment_review")
+    write_pointer(generation, {"epoch": epoch})
+    write_pointer(pointer, artifact)
+    return {
+        "identity": identity,
+        "artifact": artifact,
+        "approved_method": approved_method,
+        "source_exp": source_exp,
+        "source_analysis_doc": source_analysis_doc,
+        "root_exp_id": root_exp_id,
+        "root_review_id": root_review_id,
+        "sim_exp_id": sim_exp_id,
+        "snapshots": snapshots,
+    }
+
+
+def _prune_experiments(state: Path, keep: set[str]) -> None:
+    if (state / "design.json").exists():
+        for old in (state / "dsp-experiments").iterdir():
+            if old.name not in keep and old.is_dir():
+                shutil.rmtree(old)
+
+
 def refresh_delivery(state, index, environment):
-    """The new first review authorizes applicability; compile the current IR."""
+    """Apply an approved reuse decision to the current IR with zero simulation."""
     from .workflow import DspExperimentWorkflow
 
     workflow = DspExperimentWorkflow(state, state.name, index, environment)
-    artifact = workflow.experiment()
-    if not artifact.get("verification_reuse"):
+    original, clearance, idx, env = workflow.original()
+    action = clearance.get("experiment_action", {})
+    if action.get("decision") != "reuse":
         return None
-    workflow.run_get()  # Verify actual retained captures, metrics and source logs.
-    return workflow.finalize()
+    ir_id = original["artifact"]["ir_id"]
+    clearance_id = clearance["artifact"]["clearance_id"]
+    pointer = state / "dsp-experiment.json"
+    if not pointer.is_file():
+        return None
+    existing = read_object(pointer)
+    existing_method = existing["artifact"].get("approved_method")
+    if (
+        isinstance(existing_method, dict)
+        and existing_method.get("mode") == "reuse"
+        and existing["document"]["flowgraph_ir_id"] == ir_id
+        and existing["artifact"].get("original_clearance_id") == clearance_id
+    ):
+        return current_delivery(workflow, existing, original, clearance)
+
+    derived = _derive_experiment(
+        workflow, state, original, clearance, idx, env, mode="reuse"
+    )
+    identity = derived["identity"]
+    keep_on_rollback = {
+        derived["source_exp"]["artifact"]["experiment_id"],
+        derived["sim_exp_id"],
+        derived["root_exp_id"],
+    }
+    try:
+        simulation = workflow.run_get()
+        compilation = workflow.compile_get()
+        delivery = workflow.finalize()
+    except (OSError, ValueError):
+        _restore_pointers(derived["snapshots"])
+        derived_dir = state / "dsp-experiments" / identity
+        if derived_dir.is_dir() and identity not in keep_on_rollback:
+            shutil.rmtree(derived_dir, ignore_errors=True)
+        raise
+
+    if delivery["route"] == "release":
+        checks = simulation["prediction_checks"]
+        uncertainty = list(derived["source_analysis_doc"].get("remaining_uncertainty") or [])
+        if not uncertainty:
+            uncertainty = [
+                "Reused verified offline experiment evidence; hardware behavior remains unverified offline."
+            ]
+        workflow.report(
+            {
+                "schema_version": "dsp-analysis/v1",
+                "route": "release",
+                "stage": "delivery",
+                "summary": (
+                    f"Reused verified offline simulation ({derived['sim_exp_id']}) for {ir_id}: "
+                    f"{sum(c['passed'] for c in checks)}/{len(checks)} frozen predictions remained valid "
+                    f"and current original IR compiled."
+                ),
+                "evidence": list(
+                    dict.fromkeys(
+                        [
+                            clearance_id,
+                            derived["root_exp_id"],
+                            derived["root_review_id"],
+                            compilation["report_id"],
+                            simulation["report_id"],
+                            delivery["compile_report_id"],
+                        ]
+                    )
+                ),
+                "self_check": [
+                    "Verified retained offline simulation evidence and recompiled current original IR with zero simulation rerun."
+                ],
+                "remaining_uncertainty": uncertainty,
+            }
+        )
+        (state / "method-rerun-fallback.json").unlink(missing_ok=True)
+        _prune_experiments(
+            state, {identity, derived["sim_exp_id"], derived["root_exp_id"]}
+        )
+    return delivery
 
 
 def current_rerun_fallback(
@@ -1102,8 +1412,6 @@ def rerun_delivery(state, index, environment):
     """Host-executed rerun_method: run updated EPB and release on pass, or roll back cleanly."""
     from gnu_radio_artifacts.storage import write_pointer
 
-    from .complete import experiment_id
-    from .complete import validate as validate_complete
     from .failures import current_failure
     from .workflow import DspExperimentWorkflow
 
@@ -1120,17 +1428,18 @@ def rerun_delivery(state, index, environment):
         return existing_fallback
 
     pointer = state / "dsp-experiment.json"
-    source_exp = read_object(pointer)
-    existing_rerun = source_exp["artifact"].get("method_rerun")
+    existing = read_object(pointer)
+    existing_method = existing["artifact"].get("approved_method")
     if (
-        isinstance(existing_rerun, dict)
-        and source_exp["document"]["flowgraph_ir_id"] == ir_id
-        and source_exp["artifact"].get("original_clearance_id") == clearance_id
+        isinstance(existing_method, dict)
+        and existing_method.get("mode") == "rerun_method"
+        and existing["document"]["flowgraph_ir_id"] == ir_id
+        and existing["artifact"].get("original_clearance_id") == clearance_id
     ):
-        delivery = current_delivery(workflow, source_exp, original, clearance)
+        delivery = current_delivery(workflow, existing, original, clearance)
         return {
-            "method_rerun": existing_rerun,
-            "experiment_id": source_exp["artifact"]["experiment_id"],
+            "method_rerun": existing_method,
+            "experiment_id": existing["artifact"]["experiment_id"],
             "status": (
                 "released"
                 if delivery and delivery.get("route") == "release"
@@ -1139,98 +1448,24 @@ def rerun_delivery(state, index, environment):
             "delivery": delivery,
         }
 
-    dependencies = workflow.execution_dependencies()
-    avail = candidate(state, original, idx, env, dependencies, workflow)
-    if (
-        not avail
-        or not avail.get("rerun_eligible")
-        or avail.get("experiment_id") != action.get("experiment_id")
-    ):
-        raise RevalidationRequired(
-            "rerun_method candidate is no longer eligible; revalidate the experiment"
-        )
-
-    prior_rerun = source_exp["artifact"].get("method_rerun")
-    if isinstance(prior_rerun, dict):
-        root_exp_id = prior_rerun["source_experiment_id"]
-        root_review_id = prior_rerun["source_experiment_review_id"]
-        root_context_id = prior_rerun["source_context_id"]
-    else:
-        root_exp_id = source_exp["artifact"]["experiment_id"]
-        source_review = read_object(state / "dsp-experiment-review.json")
-        root_review_id = source_review["review_id"]
-        proof, _ = _load_snapshot(state, root_review_id)
-        root_context_id = proof["context_id"]
-    source_analysis = read_object(state / "dsp-analysis.json")
-    source_analysis_doc = source_analysis["document"]
-
-    derived_doc = {
-        **copy.deepcopy(source_exp["document"]),
-        "flowgraph_ir_id": ir_id,
-    }
-    graph, _ = validate_complete(workflow, derived_doc, check_writers=True, reused=True)
-    binding = task_binding(state)
-    generation = state / "experiment-epoch.json"
-    epoch = (read_object(generation)["epoch"] if generation.exists() else 0) + 1
-    verification = {
-        "subject_id": subject(
-            original,
-            derived_doc.get("verification_scope"),
-            idx,
-            env,
-            dependencies,
-        ),
-        "execution_id": execution_basis(graph, derived_doc, dependencies, idx),
-    }
-    method_rerun = {
-        "parent_experiment_id": source_exp["artifact"]["experiment_id"],
-        "source_experiment_id": root_exp_id,
-        "source_experiment_review_id": root_review_id,
-        "source_context_id": root_context_id,
-        "source_flowgraph_ir_id": source_exp["document"]["flowgraph_ir_id"],
-        "source_analysis_id": source_analysis["analysis_id"],
-        **(
-            {"source_original_review_id": prior_rerun["original_review_id"]}
-            if isinstance(prior_rerun, dict) and prior_rerun.get("original_review_id")
-            else {}
-        ),
-        "original_review_id": clearance["review_id"],
-        "original_clearance_id": clearance_id,
-    }
-    identity = experiment_id(
-        workflow,
-        derived_doc,
-        clearance,
-        binding,
-        epoch,
-        verification,
-        method_rerun=method_rerun,
+    derived = _derive_experiment(
+        workflow, state, original, clearance, idx, env, mode="rerun_method"
     )
-
-    # Snapshot pointers before staging the derived rerun so any failure rolls
-    # back cleanly without leaving a deadlocked execution-failure lock.
-    tracked_pointers = (
-        pointer,
-        generation,
-        state / "dsp-analysis.json",
-        state / "hardware-preflight.json",
-        state / "hardware-approval.json",
-    )
-    snapshots = {
-        p: p.read_bytes() if p.is_file() else None for p in tracked_pointers
+    identity = derived["identity"]
+    approved_method = derived["approved_method"]
+    source_exp = derived["source_exp"]
+    root_exp_id = derived["root_exp_id"]
+    root_review_id = derived["root_review_id"]
+    keep_on_rollback = {
+        source_exp["artifact"]["experiment_id"],
+        derived["sim_exp_id"],
+        root_exp_id,
     }
 
     def _rollback(fallback: dict[str, Any]) -> dict[str, Any]:
-        for path_item, raw in snapshots.items():
-            if raw is None:
-                path_item.unlink(missing_ok=True)
-            else:
-                path_item.write_bytes(raw)
+        _restore_pointers(derived["snapshots"])
         derived_dir = state / "dsp-experiments" / identity
-        if derived_dir.is_dir() and identity not in {
-            source_exp["artifact"]["experiment_id"],
-            root_exp_id,
-        }:
+        if derived_dir.is_dir() and identity not in keep_on_rollback:
             shutil.rmtree(derived_dir, ignore_errors=True)
         write_pointer(state / "method-rerun-fallback.json", fallback)
         return fallback
@@ -1252,7 +1487,7 @@ def rerun_delivery(state, index, environment):
             "failed_stage": failed_stage,
             "outcome": outcome,
             "reason": reason,
-            "method_rerun": method_rerun,
+            "method_rerun": approved_method,
             "recorded_at": utc_now(),
         }
         if failed_checks:
@@ -1260,33 +1495,6 @@ def rerun_delivery(state, index, environment):
         if diagnostic_excerpt:
             record["diagnostic_excerpt"] = diagnostic_excerpt[:1024]
         return record
-
-    workflow._attach_fixtures(derived_doc, graph, identity, create=True)
-    workflow._attach_output_paths(derived_doc, graph)
-    graph["artifact"] = {"ir_id": identity}
-    workflow._assets(
-        {
-            "document": derived_doc,
-            "simulation_flowgraph": graph,
-            "artifact": {"experiment_id": identity},
-        }
-    )
-    artifact = {
-        "document": copy.deepcopy(derived_doc),
-        "artifact": {
-            "experiment_id": identity,
-            "original_clearance_id": clearance_id,
-            "task_binding": binding,
-            "experiment_epoch": epoch,
-            "verification": verification,
-            "method_rerun": method_rerun,
-            "fixture_generator": workflow.fixture_generator(derived_doc),
-            "recorded_at": utc_now(),
-        },
-    }
-    invalidate_after(state, "experiment_review")
-    write_pointer(generation, {"epoch": epoch})
-    write_pointer(pointer, artifact)
 
     try:
         workflow.generate()
@@ -1348,7 +1556,7 @@ def rerun_delivery(state, index, environment):
                 )
             )
         checks = simulation["prediction_checks"]
-        uncertainty = list(source_analysis_doc.get("remaining_uncertainty") or [])
+        uncertainty = list(derived["source_analysis_doc"].get("remaining_uncertainty") or [])
         if not uncertainty:
             uncertainty = [
                 "Offline method rerun verified the updated EPB and DSP chain; hardware behavior remains unverified offline."
@@ -1363,14 +1571,18 @@ def rerun_delivery(state, index, environment):
                     f"executed with updated EPB on {ir_id}: "
                     f"{sum(c['passed'] for c in checks)}/{len(checks)} frozen predictions passed and original IR compiled."
                 ),
-                "evidence": [
-                    clearance_id,
-                    source_exp["artifact"]["experiment_id"],
-                    root_review_id,
-                    compilation["report_id"],
-                    simulation["report_id"],
-                    delivery["compile_report_id"],
-                ],
+                "evidence": list(
+                    dict.fromkeys(
+                        [
+                            clearance_id,
+                            source_exp["artifact"]["experiment_id"],
+                            root_review_id,
+                            compilation["report_id"],
+                            simulation["report_id"],
+                            delivery["compile_report_id"],
+                        ]
+                    )
+                ),
                 "self_check": [
                     "Derived rerun re-executed the approved hardware-free simulation method with the updated original EPB and verified all frozen predictions against fresh captures."
                 ],
@@ -1378,12 +1590,9 @@ def rerun_delivery(state, index, environment):
             }
         )
         (state / "method-rerun-fallback.json").unlink(missing_ok=True)
-        if (state / "design.json").exists():
-            for old in (state / "dsp-experiments").iterdir():
-                if old.name not in {identity, root_exp_id} and old.is_dir():
-                    shutil.rmtree(old)
+        _prune_experiments(state, {identity, root_exp_id})
         return {
-            "method_rerun": method_rerun,
+            "method_rerun": approved_method,
             "experiment_id": identity,
             "status": "released",
             "analysis_id": report_result["analysis_id"],
@@ -1417,6 +1626,7 @@ def execution_source(workflow, current, document, graph):
     """Identify reusable verified captures for a method revision of the same IR."""
     if (
         not current
+        or current["artifact"].get("approved_method")
         or document["simulation_plan"].get("fresh_execution_required")
         or current["document"]["simulation_plan"].get("fresh_execution_required")
     ):

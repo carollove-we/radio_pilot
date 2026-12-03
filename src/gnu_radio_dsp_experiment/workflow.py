@@ -436,11 +436,25 @@ class DspExperimentWorkflow:
     def experiment_review_artifact(self, optional: bool = False) -> dict[str, Any] | None:
         return self._read_review(self.experiment(), optional)
 
+    @staticmethod
+    def _reuses_simulation(experiment: dict[str, Any]) -> bool:
+        approved = experiment["artifact"].get("approved_method")
+        return isinstance(approved, dict) and approved.get("mode") == "reuse"
+
+    def _simulation_directory(self, experiment: dict[str, Any]) -> Path:
+        if self._reuses_simulation(experiment):
+            return (
+                self.state_dir
+                / "dsp-experiments"
+                / experiment["artifact"]["approved_method"]["simulation_experiment_id"]
+            )
+        return self.experiment_directory(experiment)
+
     def _read_review(self, experiment: dict[str, Any], optional: bool = False) -> dict[str, Any] | None:
-        rerun = experiment["artifact"].get("method_rerun")
-        if isinstance(rerun, dict):
-            source_exp_id = rerun["source_experiment_id"]
-            source_review_id = rerun["source_experiment_review_id"]
+        approved = experiment["artifact"].get("approved_method")
+        if isinstance(approved, dict):
+            source_exp_id = approved["source_experiment_id"]
+            source_review_id = approved["source_experiment_review_id"]
             path = (
                 self.state_dir
                 / "dsp-experiments"
@@ -452,7 +466,7 @@ class DspExperimentWorkflow:
             if not path.is_file():
                 if optional:
                     return None
-                raise ValueError("method rerun source experiment review is missing")
+                raise ValueError("approved method source experiment review is missing")
             review = _json(path)
             document = review["document"]
             validate_dsp_experiment_review(document)
@@ -461,7 +475,7 @@ class DspExperimentWorkflow:
                 or review["review_id"] != source_review_id
                 or review["review_id"] != _id("dsp-experiment-review", document)
             ):
-                raise ValueError("method rerun source experiment review was modified")
+                raise ValueError("approved method source experiment review was modified")
             if self.expected_review_id is not None and self.expected_review_id != review["review_id"]:
                 raise ValueError("expected review ID differs from the current experiment review")
             return review
@@ -539,11 +553,7 @@ class DspExperimentWorkflow:
                 "artifact_path": relative_path(path)}
 
     def evidence_reader(self, scope):
-        from .verification import (
-            OriginalApprovalReader,
-            current_application,
-            frozen_reader,
-        )
+        from .verification import OriginalApprovalReader, frozen_reader
 
         if scope == "original":
             from gnu_radio_review.reader import load_reader
@@ -554,8 +564,7 @@ class DspExperimentWorkflow:
         experiment = self.experiment()
         if (
             self.frozen_source is not None
-            or current_application(self, experiment)
-            or experiment["artifact"].get("method_rerun")
+            or experiment["artifact"].get("approved_method")
         ):
             review = self._read_review(experiment)
             try:
@@ -669,9 +678,9 @@ class DspExperimentWorkflow:
             source = source_workflow(self, experiment["artifact"]["execution_source"])
             source.compile_get()
             return _json(source.experiment_directory(source.experiment()) / "generation" / "report.json")
-        if experiment.get("verification_reuse"):
+        if self._reuses_simulation(experiment):
             self.compile_get()
-            return _json(self.experiment_directory(experiment) / "generation" / "report.json")
+            return _json(self._simulation_directory(experiment) / "generation" / "report.json")
         output = self.experiment_directory(experiment) / "generated" / f"{self.task_id}.grc"
         stage = self.experiment_directory(experiment) / "generation"
         attempt_id, destination = new_attempt(stage)
@@ -710,7 +719,7 @@ class DspExperimentWorkflow:
     @execution_step("compile", "dsp_compile")
     def compile(self, *, retry: bool = False) -> dict[str, Any]:
         experiment, review = self.approved(for_execution=True)
-        if experiment["artifact"].get("execution_source") or experiment.get("verification_reuse"):
+        if experiment["artifact"].get("execution_source") or self._reuses_simulation(experiment):
             return self.compile_get()
         grc = self._grc(experiment)
         stage = self.experiment_directory(experiment) / "compilation"
@@ -757,6 +766,9 @@ class DspExperimentWorkflow:
         if experiment["artifact"].get("execution_source"):
             from .verification import source_workflow
             return source_workflow(self, experiment["artifact"]["execution_source"]).compile_get()
+        if self._reuses_simulation(experiment):
+            from .verification import reused_simulation_workflow
+            return reused_simulation_workflow(self, experiment).compile_get()
         grc = self._grc(experiment)
         destination = self.experiment_directory(experiment) / "compilation"
         report = _json(destination / "report.json")
@@ -784,7 +796,7 @@ class DspExperimentWorkflow:
         inputs, outputs = [], []
         fixture_assets = {fixture["asset_id"] for fixture in
                           experiment["document"]["simulation_plan"]["fixtures"]}
-        fixture_directory = self.experiment_directory(experiment) / "fixtures"
+        fixture_directory = self._simulation_directory(experiment) / "fixtures"
         from .complete import assets
         declared = {asset["id"]: asset for asset in assets(experiment["document"])}
         for asset in experiment["simulation_flowgraph"]["assets"]:
@@ -821,7 +833,7 @@ class DspExperimentWorkflow:
         inputs, outputs = self._assets(experiment)
         plan = experiment["document"]["simulation_plan"]
         stage = self.experiment_directory(experiment) / "simulation"
-        if experiment.get("verification_reuse"):
+        if self._reuses_simulation(experiment):
             return self.run_get()
         if (stage / "report.json").is_file():
             previous = self.run_get()
@@ -889,6 +901,9 @@ class DspExperimentWorkflow:
     @verified
     def run_get(self) -> dict[str, Any]:
         experiment, review = self.approved()
+        if self._reuses_simulation(experiment):
+            from .verification import reused_simulation_workflow
+            return reused_simulation_workflow(self, experiment).run_get()
         compilation = self.compile_get()
         inputs, outputs = self._assets(experiment)
         plan = experiment["document"]["simulation_plan"]
@@ -966,9 +981,7 @@ class DspExperimentWorkflow:
                                self.environment, self.timeout_seconds)
         compilation = compiler.run(retry=retry)
         analysis_path = self.state_dir / "dsp-analysis.json"
-        from .verification import current_application
-        reused = current_application(self, experiment, original, clearance)
-        if not reused and analysis_path.is_file() and _json(analysis_path)["document"].get("original_compile_report_id") != compilation["report_id"]:
+        if analysis_path.is_file() and _json(analysis_path)["document"].get("original_compile_report_id") != compilation["report_id"]:
             analysis_path.unlink()
             invalidate_after(self.state_dir, "analysis")
         result = {
@@ -986,23 +999,13 @@ class DspExperimentWorkflow:
             "route": "release" if compilation["outcome"] == "compiled" else "needs_attribution",
             "diagnostic_excerpt": compilation["diagnostic_excerpt"],
         }
-        if reused:
-            source_analysis_id = None
-            if analysis_path.is_file():
-                prior = _json(analysis_path)
-                prior_doc = prior.get("document", {})
-                if (
-                    prior_doc.get("route") == "release"
-                    and prior_doc.get("experiment_id") == experiment["artifact"]["experiment_id"]
-                    and prior_doc.get("flowgraph_ir_id") == experiment["document"]["flowgraph_ir_id"]
-                    and prior.get("analysis_id") == _id("dsp-analysis", prior_doc)
-                ):
-                    source_analysis_id = prior["analysis_id"]
+        if self._reuses_simulation(experiment):
+            approved = experiment["artifact"]["approved_method"]
             result["verification_reuse"] = {
-                "source_flowgraph_ir_id": experiment["document"]["flowgraph_ir_id"],
-                "source_analysis_id": source_analysis_id,
+                "source_flowgraph_ir_id": approved["source_flowgraph_ir_id"],
                 "original_clearance_id": clearance["artifact"]["clearance_id"],
                 "subject_id": experiment["artifact"]["verification"]["subject_id"],
+                "simulation_experiment_id": approved["simulation_experiment_id"],
             }
         if compilation["outcome"] == "compiled":
             _write_pointer(self.experiment_directory(experiment) / "delivery.json", result)
@@ -1031,9 +1034,8 @@ class DspExperimentWorkflow:
                 raise ValueError("Analyst simulation report ID does not match verified evidence")
             if experiment["document"]["simulation_plan"].get("measurement_program") and document.get("prediction_results") != simulation["prediction_checks"]:
                 raise ValueError("prediction_results differs from verified simulation; omit it and cite simulation_report_id to attach the exact frozen predicted types/values and actual observations")
-        from .verification import current_application, current_delivery
+        from .verification import current_delivery
         original, clearance, _, _ = self.original()
-        reused = current_application(self, experiment, original, clearance)
         delivery = current_delivery(self, experiment, original, clearance)
         full_compile = None
         if document["original_compile_report_id"] is not None:
@@ -1052,18 +1054,7 @@ class DspExperimentWorkflow:
                 not release_ready(delivery, document)):
                 raise ValueError("Analyst cannot release without verified DSP pass and full compile")
         if document["original_compile_report_id"] is not None:
-            source_analysis_id = (
-                (delivery or {}).get("verification_reuse", {}).get("source_analysis_id")
-            )
-            reused_source_release = (
-                reused
-                and route == "release"
-                and delivery is not None
-                and delivery.get("compile_report_id") == full_compile["report_id"]
-                and source_analysis_id is not None
-                and source_analysis_id == _id("dsp-analysis", document)
-            )
-            if not reused_source_release and document["original_compile_report_id"] != full_compile["report_id"]:
+            if document["original_compile_report_id"] != full_compile["report_id"]:
                 raise ValueError("Analyst original compile report ID does not match verified evidence")
         elif route == "revise_planner":
             supported = (
@@ -1106,13 +1097,16 @@ class DspExperimentWorkflow:
         document.setdefault("flowgraph_ir_id", experiment["document"]["flowgraph_ir_id"])
         document.setdefault("experiment_id", experiment["artifact"]["experiment_id"])
         document.setdefault("experiment_review_id", review["review_id"] if review else None)
-        base = self.experiment_directory(experiment)
+        sim_base = self._simulation_directory(experiment)
         for field, stage, reader in (
             ("dsp_compile_report_id", "compilation", self.compile_get),
             ("simulation_report_id", "simulation", self.run_get),
         ):
             if field not in document:
-                document[field] = reader()["report_id"] if (base / stage / "report.json").exists() else None
+                has_report = (sim_base / stage / "report.json").exists() or (
+                    stage == "compilation" and bool(experiment["artifact"].get("execution_source"))
+                )
+                document[field] = reader()["report_id"] if has_report else None
         if "original_compile_report_id" not in document:
             from .verification import current_delivery
             original, clearance, _, _ = self.original()

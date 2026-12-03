@@ -280,6 +280,12 @@ def _run(args: argparse.Namespace) -> int:
                      not (reaffirmed or original_approval_covered(args.state_dir, existing[0]["artifact"]["review_id"], reader)))):
             # Legacy approvals need complete current evidence before reuse.
             existing = None
+        submit_snapshots = None
+        if args.command == "submit":
+            submit_snapshots = {
+                p: p.read_bytes() if p.is_file() else None
+                for p in (args.output, args.clearance_output)
+            }
         if args.command == "context":
             result = {
                 **context,
@@ -355,7 +361,16 @@ def _run(args: argparse.Namespace) -> int:
             decision = result.get("experiment_action", {}).get("decision")
             if decision == "reuse":
                 from gnu_radio_dsp_experiment.verification import refresh_delivery
-                delivery = refresh_delivery(args.state_dir, args.index, args.environment)
+                try:
+                    delivery = refresh_delivery(args.state_dir, args.index, args.environment)
+                except (OSError, ValueError):
+                    if submit_snapshots is not None:
+                        for path_item, raw in submit_snapshots.items():
+                            if raw is None:
+                                path_item.unlink(missing_ok=True)
+                            else:
+                                path_item.write_bytes(raw)
+                    raise
                 result["verification_reuse"] = delivery.get("verification_reuse") if delivery else None
                 from gnu_radio_dsp_experiment.failures import current_failure, feedback
                 failure = current_failure(args.state_dir)

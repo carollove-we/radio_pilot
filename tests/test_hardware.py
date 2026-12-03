@@ -791,7 +791,7 @@ class HardwareDeliveryIntegrationTests(unittest.TestCase):
             delivery = json.loads((workflow.experiment_directory(workflow.experiment()) / "delivery.json").read_text())
             identities = {
                 "expected_ir_id": ir["artifact"]["ir_id"],
-                "expected_experiment_id": receipt["experiment_id"],
+                "expected_experiment_id": workflow.experiment()["artifact"]["experiment_id"],
                 "expected_review_id": exp_review["review_id"],
             }
             offline = FinalFlowgraphExecutor(
