@@ -1,3 +1,5 @@
+from .fixture_specs import set_tone
+
 """Two reviews have different subjects; reuse never renews an old approval."""
 
 import copy
@@ -718,7 +720,7 @@ class VerificationReuseTests(unittest.TestCase):
 
     def test_new_fixture_cannot_reuse_old_capture(self):
         draft = copy.deepcopy(self.document)
-        draft["simulation_plan"]["fixtures"][0]["amplitude"] = 0.5
+        set_tone(draft["simulation_plan"]["fixtures"][0], amplitude=0.5)
         draft["simulation_plan"]["predictions"][1]["expected"] = 0.5
         receipt = self.workflow.submit(
             draft,
@@ -772,8 +774,10 @@ def measure(captures):
             expected_experiment_id=self.receipt["experiment_id"],
         )
         self.review(draft, receipt)
-        with self.assertRaisesRegex(ValueError, "changed captured output"):
-            self.workflow.execute()
+        result = self.workflow.execute()
+        self.assertEqual("needs_attribution", result["route"])
+        self.assertEqual("measurement_failed", result["simulation"]["outcome"])
+        self.assertIn("Read-only file system", self.workflow.run_get()["measurement"]["error"])
         self.assertEqual(before, source.read_bytes())
 
 

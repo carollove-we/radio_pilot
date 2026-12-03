@@ -101,33 +101,33 @@
         "assets": {
           "type": "array",
           "items": {
-              "$ref": "#/$defs/asset",
-              "allOf": [
-                {
-                  "if": {
-                    "properties": {
-                      "direction": {
-                        "const": "input"
-                      }
+            "$ref": "#/$defs/asset",
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "direction": {
+                      "const": "input"
                     }
-                  },
-                  "then": {
-                    "properties": {
-                      "path": {
-                        "pattern": "^fixture://"
-                      }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "path": {
+                      "pattern": "^fixture://"
                     }
-                  },
-                  "else": {
-                    "properties": {
-                      "path": {
-                        "pattern": "^(?:/tmp/|[^/])"
-                      }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "path": {
+                      "pattern": "^(?:/tmp/|[^/])"
                     }
                   }
                 }
-              ]
-            }
+              }
+            ]
+          }
         },
         "variables": {
           "type": "array",
@@ -630,72 +630,73 @@
       "additionalProperties": false,
       "required": [
         "asset_id",
-        "waveform",
         "sample_format",
         "sample_rate_hz",
-        "sample_count",
-        "frequency_hz",
-        "amplitude",
-        "offset_real",
-        "offset_imag",
-        "phase_rad"
+        "nodes",
+        "output"
       ],
-      "allOf": [{"if": {"properties": {"sample_format": {"const": "wav_pcm16"}}}, "then": {"properties": {"waveform": {"const": "real_cosine"}, "offset_imag": {"const": 0}, "sample_rate_hz": {"type": "integer"}}}}],
-      "if": {"properties": {"waveform": {"const": "complex_multitone_burst"}}},
-      "then": {"required": ["burst"], "properties": {"sample_format": {"const": "cf32_le"}}},
-      "else": {"not": {"required": ["burst"]}, "properties": {"frequency_hz": {"minimum": 0}}},
       "properties": {
         "asset_id": {
           "type": "string",
           "minLength": 1
         },
-        "waveform": {
+        "sample_format": {
           "enum": [
-            "real_cosine",
-            "complex_exponential",
-            "complex_multitone_burst"
+            "f32_le",
+            "cf32_le",
+            "wav_pcm16"
           ]
         },
-        "burst": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["start_sample", "stop_sample", "tone_count", "tone_spacing_hz", "noise_std", "seed"],
-          "properties": {
-            "start_sample": {"type": "integer", "minimum": 0},
-            "stop_sample": {"type": "integer", "minimum": 1},
-            "tone_count": {"type": "integer", "minimum": 3, "maximum": 31},
-            "tone_spacing_hz": {"type": "number", "exclusiveMinimum": 0},
-            "noise_std": {"type": "number", "minimum": 0},
-            "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295}
-          }
-        },
-        "sample_format": {"enum": ["f32_le", "cf32_le", "wav_pcm16"], "description": "Choose from fixture_contract.inputs[asset_id].allowed_encodings; waveform and file reader constraints are checked by the host."},
         "sample_rate_hz": {
           "type": "number",
           "exclusiveMinimum": 0
         },
-        "sample_count": {
+        "seed": {
           "type": "integer",
-          "minimum": 1,
-          "maximum": 1000000
+          "minimum": 0,
+          "maximum": 4294967295
         },
-        "frequency_hz": {
-          "type": "number"
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "op",
+              "args"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+              },
+              "op": {
+                "type": "string",
+                "minLength": 1
+              },
+              "args": {
+                "type": "object"
+              }
+            }
+          }
         },
-        "amplitude": {
-          "type": "number",
-          "minimum": 0
+        "output": {
+          "type": "string",
+          "minLength": 1
         },
-        "offset_real": {
-          "type": "number"
-        },
-        "offset_imag": {
-          "type": "number"
-        },
-        "phase_rad": {
-          "type": "number"
+        "references": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
-      }
+      },
+      "description": "Typed fixture-engine DAG. Operators, argument semantics, references and byte/working-memory budgets are validated statically by the host. No samples are generated before independent experiment approval. See fixture_contract.operators."
     },
     "asset": {
       "type": "object",
@@ -724,7 +725,27 @@
           "type": "string",
           "minLength": 1
         },
-        "format": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["f32_le", "cf32_le", "wav_pcm16"]}}], "description": "File encoding contract. Use f32_le, cf32_le or wav_pcm16 for generated inputs, or an array of these encodings when the reader supports alternatives. Saved descriptive labels remain readable. Declare required sample_rate_hz and channels in metadata."},
+        "format": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "f32_le",
+                  "cf32_le",
+                  "wav_pcm16"
+                ]
+              }
+            }
+          ],
+          "description": "File encoding contract. Use f32_le, cf32_le or wav_pcm16 for generated inputs, or an array of these encodings when the reader supports alternatives. Saved descriptive labels remain readable. Declare required sample_rate_hz and channels in metadata."
+        },
         "sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"

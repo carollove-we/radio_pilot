@@ -42,7 +42,12 @@
     "inputs": {
       "type": "array",
       "items": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "fixture_manifest_sha256": {
+            "$ref": "#/$defs/hash"
+          }
+        }
       }
     },
     "outputs": {

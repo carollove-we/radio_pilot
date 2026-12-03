@@ -19,6 +19,7 @@ from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_review.task_spec import TaskSpecStore
 
 from .design import _external_device_or_network, check_input_basis, validate_predictions
+from .fixture_engine import infer as infer_fixture
 from .fixtures import contracts
 from .fixtures import validate as validate_fixtures
 
@@ -113,6 +114,12 @@ def validate(workflow, document, *, check_writers=False, reused=False):
             "every experiment input needs one generated fixture and an output capture"
         )
     for asset in graph["assets"]:
+        if "allow_empty" in asset.get("metadata", {}) and type(asset["metadata"]["allow_empty"]) is not bool:
+            raise ValueError("asset metadata.allow_empty must be boolean")
+        if asset["id"].startswith("fixture:"):
+            raise ValueError("fixture: is reserved for measurement-only input references")
+        if asset["direction"] == "input" and "sha256" in asset:
+            raise ValueError("generated inputs cannot declare a pre-generation SHA256; freeze the fixture spec instead")
         if (
             asset["direction"] == "input"
             and asset["path"] != "fixture://" + asset["id"]
@@ -222,16 +229,9 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
     epoch = (read_object(generation)["epoch"] if generation.exists() else 0) + 1
     source = execution_source(workflow, current, document, graph)
     identity = experiment_id(workflow, document, clearance, binding, epoch, verification, source)
-    workflow._attach_fixtures(document, graph, identity, create=True)
+    workflow._attach_fixtures(document, graph, identity, create=False)
     workflow._attach_output_paths(document, graph)
     graph["artifact"] = {"ir_id": identity}
-    workflow._assets(
-        {
-            "document": document,
-            "simulation_flowgraph": graph,
-            "artifact": {"experiment_id": identity},
-        }
-    )
     artifact = {
         "document": copy.deepcopy(document),
         "artifact": {
@@ -280,20 +280,20 @@ def experiment(workflow, artifact, *, verify_assets=True):
     historical = workflow.frozen_source is not None
     origin = artifact["artifact"]
     binding = task_binding(workflow.state_dir)
-    if not historical:
-        if (
-            artifact["document"]["flowgraph_ir_id"] != original["artifact"]["ir_id"]
-            or origin.get("task_binding") != binding
-            or origin.get("original_clearance_id")
-            != clearance["artifact"]["clearance_id"]
-        ):
-            raise RevalidationRequired(
-                "retained experiment belongs to a prior design or original approval; submit a new experiment or approve reuse/rerun_method"
-            )
+    if not historical and (
+        artifact["document"]["flowgraph_ir_id"] != original["artifact"]["ir_id"]
+        or origin.get("task_binding") != binding
+        or origin.get("original_clearance_id") != clearance["artifact"]["clearance_id"]
+    ):
+        raise RevalidationRequired(
+            "retained experiment belongs to a prior design or original approval; submit a new experiment or approve reuse/rerun_method"
+        )
     approved = origin.get("approved_method")
     is_derived = isinstance(approved, dict)
     if not historical and is_derived:
         verify_approved_method(workflow, artifact, original, clearance)
+    if origin.get("fixture_generator") != workflow.fixture_generator(artifact["document"]):
+        raise RevalidationRequired("fixture engine changed or legacy fixture spec is unsupported; submit a new declaration for independent experiment review")
     graph, _ = validate(
         workflow, artifact["document"], reused=(historical or is_derived)
     )
@@ -312,16 +312,12 @@ def experiment(workflow, artifact, *, verify_assets=True):
     )
     if origin["experiment_id"] != identity:
         raise ValueError("experiment content changed after recording")
-    if origin.get("verification"):
-        if origin["verification"]["execution_id"] != execution_basis(
-            graph,
-            artifact["document"],
-            workflow.execution_dependencies(),
-            read_object(workflow.block_index),
-        ):
-            raise RevalidationRequired(
-                "experiment execution dependencies changed; submit the method again for independent review"
-            )
+    if origin.get("verification") and origin["verification"]["execution_id"] != execution_basis(
+        graph, artifact["document"], workflow.execution_dependencies(), read_object(workflow.block_index)
+    ):
+        raise RevalidationRequired(
+            "experiment execution dependencies changed; submit the method again for independent review"
+        )
     if workflow.expected_experiment_id and workflow.expected_experiment_id != identity:
         raise ValueError("expected experiment differs from current experiment")
     fixture_exp_id = (
@@ -412,5 +408,7 @@ def context(workflow, *, verify_assets=True):
         "fixture_contract": {
             **base["fixture_contract"],
             "inputs": contracts(graph, FlowgraphReferenceValidator().resolve_ports(graph, index)),
+            "analysis": {fixture["asset_id"]: infer_fixture(fixture)
+                         for fixture in value["document"]["simulation_plan"]["fixtures"]},
         },
     }

@@ -88,21 +88,24 @@ Verify measured values come from captures and are not theoretical constants.
 Check that inherited EPB file references resolve to the same asset IDs, each
 capture has a bound writer and measurements read the task-local capture paths.
 Compare EPB file-reading code with the asset's declared encoding, rate and channels.
-Check fixture_contract for every reader of an input. File format and decoded stream
-dtype are separate constraints. Account for PCM16 quantization in WAV predictions.
-A chain-consistency or zero-event test cannot cover requested event values.
-For burst measurements, require a positive fixture with known time and signed
-center frequency and checks of populated capture fields. Offline fixtures are
-capped by fixture_contract.max_sample_count and need not match full hardware
-capture duration: approve a shorter offline window when it still exercises all
-required DSP/EPB paths (past startup/guard skip, filter settling, and enough
-samples for required FFT/frame/Welch segmentation or events) with self-consistent
-predictions and stated verification_scope.limitations; reject (revise_analyst) if
-the window is too short to trigger the real algorithm (e.g., falls into empty,
-degraded, or zero-segment fallback); record blocked only when the minimum valid
-algorithm window genuinely cannot be represented within max_sample_count even
-with periodic repeat=True. If other required coverage cannot be supplied, record
-blocked with the missing evidence.
+Check fixture_contract for every reader: file encoding and decoded stream type
+are distinct. For fixture construction, review the typed engine declaration and
+its public operator semantics, rates, lengths, frame fields, seed and reference
+provenance; no dynamically authored generator code is executed or reviewed.
+Samples and file hashes do not exist until after approval. Review measurements
+and frozen behavioral predictions independently; generated references are for the
+measurement worker only and must not be available to the tested receiver.
+An all-zero/no-event fixture cannot establish a required positive path.
+For burst measurements, require populated events with known time and signed center.
+Normally approve a representative finite window; do not reject or block merely
+because it is shorter than hardware capture duration. Request revise_analyst only
+when the declared duration cannot exercise necessary behavior (startup/guard skip,
+filter settling, required frames/FFT segments or requested events). Explicitly cite
+that missing behavior. For genuinely periodic input, bounded repetition is valid.
+Engine byte/working-memory limits are resource limits, not duration requirements.
+If the required behavior cannot be represented with available engine operators
+and budgets, report blocked with the concrete missing capability. Never request
+formal input access to bypass the synthetic-fixture boundary.
 No separate core artifact or core approval is used. Record dsp-experiment-review/v1.
 
 Route experiment/measurement faults to revise_analyst, demonstrated original faults

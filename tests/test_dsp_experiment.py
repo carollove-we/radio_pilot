@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from .current_workflow import submit_current
-
 import copy
 import hashlib
 import io
@@ -20,17 +18,24 @@ from unittest import mock
 from gnu_radio_compile import GrcCompiler
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_dsp_experiment.cli import main as dsp_main
+from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.cli import main as flowgraph_main
-from gnu_radio_flowgraph_ir.current import read_active_ir, write_pointer, advance_active_ir, task_binding
+from gnu_radio_flowgraph_ir.current import (
+    advance_active_ir,
+    read_active_ir,
+    task_binding,
+    write_pointer,
+)
 from gnu_radio_review import (
     DspReviewRecorder,
     ReviewContextBuilder,
     ReviewerClearanceRecorder,
 )
 from gnu_radio_review.task_spec import TaskSpecStore
-from gnu_radio_dsp_experiment.runtime import ExperimentRunner
 
+from .current_workflow import submit_current
+from .fixture_specs import set_tone, tone_fixture
 from .review_evidence import evidence_args
 from .test_review import review_document
 from .test_simulation import _fixture, _installed_grc
@@ -80,13 +85,8 @@ def _document(workflow, frequency=1000):
                 {"id": "test_output", "kind": "file", "direction": "output",
                  "path": "captures/analyst-output.wav", "format": "wav"},
             ],
-            "fixtures": [{
-                "asset_id": "test_input", "waveform": "real_cosine",
-                "sample_format": "cf32_le", "sample_rate_hz": 48000,
-                "sample_count": 4800, "frequency_hz": frequency,
-                "amplitude": 0.3, "offset_real": 0.5,
-                "offset_imag": 0.0, "phase_rad": 0.0,
-            }],
+            "fixtures": [tone_fixture("test_input", count=4800, frequency=frequency,
+                amplitude=.3, real=True, offset=.5)],
             "variables": [{"id": "test_rate", "value_type": "integer", "value": 48000}],
             "adapter_nodes": [
                 {"id": "test_source", "block_id": "blocks_file_source", "role": "deterministic IQ",
@@ -343,39 +343,37 @@ class DspExperimentTests(unittest.TestCase):
                 submit_current(workflow, missing)
             missing = copy.deepcopy(document)
             missing["simulation_plan"]["fixtures"] = []
-            with self.assertRaises(Exception):
+            with self.assertRaises(ValueError):
                 submit_current(workflow, missing)
             mismatch = copy.deepcopy(document)
             mismatch["simulation_plan"]["fixtures"][0]["asset_id"] = "unknown_input"
             with self.assertRaisesRegex(ValueError, "every experiment input"):
                 submit_current(workflow, mismatch)
             unrepresentable = copy.deepcopy(document)
-            unrepresentable["simulation_plan"]["fixtures"][0].update(
-                {"sample_format": "f32_le", "offset_imag": 0.25})
-            with self.assertRaisesRegex(ValueError, "cannot represent an imaginary offset"):
+            unrepresentable["simulation_plan"]["fixtures"][0]["sample_format"] = "f32_le"
+            set_tone(unrepresentable["simulation_plan"]["fixtures"][0], offset=[.5,.25])
+            with self.assertRaises(ValueError):
                 submit_current(workflow, unrepresentable)
 
-    def test_analyst_declared_tone_fixture_is_generated_and_frozen(self):
+    def test_analyst_declared_fixture_is_generated_only_after_approval(self):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory), hardware=True)
-            document["simulation_plan"]["fixtures"][0]["sample_count"] = 9600
-            document["simulation_plan"]["fixtures"][0]["offset_imag"] = 0.25
+            set_tone(document["simulation_plan"]["fixtures"][0], count=9600, offset=[.5,.25])
             receipt = submit_current(workflow, document)
             experiment = workflow.context()["experiment"]
             generated = experiment["simulation_flowgraph"]["assets"][0]
-            self.assertTrue(Path(generated["path"]).is_file())
-            self.assertEqual(9600 * 8, Path(generated["path"]).stat().st_size)
-            self.assertEqual(generated["sha256"], hashlib.sha256(Path(generated["path"]).read_bytes()).hexdigest())
-            values = struct.unpack("<ff", Path(generated["path"]).read_bytes()[:8])
-            self.assertAlmostEqual(0.8, values[0], places=6)
-            self.assertAlmostEqual(0.25, values[1], places=6)
+            self.assertFalse(Path(generated["path"]).exists())
+            self.assertNotIn("sha256", generated)
             self.assertEqual(receipt["experiment_id"], submit_current(workflow, document)["experiment_id"])
+            with self.assertRaises(ValueError): workflow.generate()
+            self.assertFalse(Path(generated["path"]).exists())
             _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             self.assertEqual("dsp_simulation", workflow.generate()["stage"])
+            self.assertEqual(9600*8,Path(generated["path"]).stat().st_size)
+            values=struct.unpack("<ff",Path(generated["path"]).read_bytes()[:8])
+            self.assertAlmostEqual(.8,values[0],places=6);self.assertAlmostEqual(.25,values[1],places=6)
             Path(generated["path"]).write_bytes(b"tampered")
-            with self.assertRaisesRegex(ValueError, "fixture missing or modified"):
-                workflow.context()
-
+            with self.assertRaisesRegex(ValueError,"modified"): workflow.context()
 
     def test_planner_revision_lineage_verifies_second_review(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -429,7 +427,7 @@ class DspExperimentTests(unittest.TestCase):
             host_output = Path(directory) / "existing-host-output.wav"
             host_output.write_bytes(b"must remain unchanged")
             document["simulation_flowgraph"]["assets"][1]["path"] = str(host_output)
-            document["simulation_plan"]["fixtures"][0]["offset_imag"] = 0.25
+            set_tone(document["simulation_plan"]["fixtures"][0], offset=[.5,.25])
             document["simulation_plan"]["predictions"].extend([
                 {"asset_id": "test_output", "metric": "peak_amplitude", "value_type": "number",
                  "minimum": 0.837, "maximum": 0.839,
@@ -444,7 +442,7 @@ class DspExperimentTests(unittest.TestCase):
             output_asset = experiment["simulation_flowgraph"]["assets"][1]
             self.assertIn("/fixtures/", input_asset["path"])
             self.assertTrue(output_asset["path"].startswith("outputs/"))
-            self.assertEqual(4800 * 8, Path(input_asset["path"]).stat().st_size)
+            self.assertFalse(Path(input_asset["path"]).exists())
             _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
             compilation = workflow.compile()
@@ -455,7 +453,7 @@ class DspExperimentTests(unittest.TestCase):
             self.assertEqual(b"must remain unchanged", host_output.read_bytes())
             self.assertEqual(output_asset["path"], result["outputs"][0]["runtime_path"])
             self.assertEqual(input_asset["path"], result["inputs"][0]["path"])
-            self.assertEqual(input_asset["sha256"], result["inputs"][0]["sha256"])
+            self.assertEqual(hashlib.sha256(Path(input_asset["path"]).read_bytes()).hexdigest(), result["inputs"][0]["sha256"])
             self.assertEqual(4800, result["outputs"][0]["metrics"]["frames"])
             self.assertEqual(1000.0, result["outputs"][0]["metrics"]["dominant_frequency_hz"])
             self.assertGreater(result["outputs"][0]["metrics"]["peak_amplitude"], 0.83)

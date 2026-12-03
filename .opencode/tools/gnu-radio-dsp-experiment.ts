@@ -97,7 +97,7 @@ function expectation(args: {
 
 export const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
   description:
-    "Submit one dsp-experiment/v3 with the complete hardware-free simulation_flowgraph, sourced requirements, generated fixtures, measurement code and frozen predictions. In simulation_flowgraph, catalog block parameters with non-empty options (e.g., type, waveform) must use kind='catalog_symbol' with the exact option string rather than kind='literal'. No core submission is used. Reviewer must approve the entire method before execution. External IQ is not a simulation fixture; no GRC is generated.",
+    "Submit one dsp-experiment/v3 with the complete hardware-free simulation_flowgraph, sourced requirements, typed fixture-engine declarations, measurement code and frozen predictions. In simulation_flowgraph, catalog block parameters with non-empty options (e.g., type, waveform) must use kind='catalog_symbol' with the exact option string rather than kind='literal'. No core submission is used. Reviewer must approve the entire method before execution. Submission performs static validation only; no fixture data or GRC is generated. Formal input files and legacy waveform fixtures are unsupported.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
@@ -137,7 +137,7 @@ export const review = jsonTool("gnu-radio-dsp-experiment_review", {
 
 export const generate = jsonTool("gnu-radio-dsp-experiment_generate", {
   description:
-    "After independent approval, generate only the headless DSP simulation GRC, not the original full graph.",
+    "After independent approval, materialize the frozen fixture-engine declarations and generate the headless experiment GRC. The engine records input/reference hashes; only measurements can access declared reference nodes.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);

@@ -55,8 +55,8 @@ def measure(captures):
             review = _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
             self.assertEqual("compiled", workflow.compile()["outcome"])
-            err = io.StringIO()
-            with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            err, output = io.StringIO(), io.StringIO()
+            with redirect_stderr(err), redirect_stdout(output):
                 code = experiment_cli([
                     "run", "--expected-epoch", str(task_binding(workflow.state_dir)["epoch"]),
                     "--state-dir", str(workflow.state_dir), "--task-id", workflow.task_id,
@@ -65,26 +65,31 @@ def measure(captures):
                     "--expect-experiment-id", receipt["experiment_id"],
                     "--expect-review-id", review["review_id"],
                 ])
-            self.assertEqual(2, code)
-            feedback = json.loads(err.getvalue())
-            self.assertIn("changed captured output", feedback["message"])
-            self.assertEqual(["revise_analyst"], feedback["allowed_routes"])
-            self.assertEqual("MEASUREMENT_CAPTURE_CHANGED", feedback["failure_code"])
-            attempt = Path(feedback["diagnostic_directory"])
-            self.assertTrue((attempt / "runtime.log").is_file())
-            self.assertFalse((attempt.parent.parent / "report.json").exists())
+            self.assertEqual(0, code, err.getvalue())
+            report=json.loads(output.getvalue())
+            self.assertEqual('measurement_failed',report['outcome'])
+            self.assertIn('Read-only file system',report['measurement']['error'])
+            from gnu_radio_dsp_experiment.failures import current_failure
+            from gnu_radio_dsp_experiment.failures import feedback as fault_feedback
+            failure=current_failure(workflow.state_dir)
+            feedback=fault_feedback(workflow.state_dir,failure)
+            self.assertIn('revise_analyst',feedback['allowed_routes'])
+            self.assertEqual('MEASUREMENT_FAILED',feedback['failure_code'])
+            attempt=Path(report['outputs'][0]['artifact']).parent.parent
+            self.assertTrue((attempt/'runtime.log').is_file())
+            self.assertTrue((attempt/'report.json').is_file())
             response = io.StringIO()
             # This is the same reader used by gnu-radio-context_read, with no
             # context_id: the error's artifact can be fetched directly.
             with redirect_stdout(response), redirect_stderr(io.StringIO()):
                 code = context_cli([
                     "--state-dir", str(workflow.state_dir), "--session-id", "analyst-failure",
-                    "--agent", "simulation-analyst", "--artifact-id", feedback["failure_artifact_id"],
+                    "--agent", "simulation-analyst", "--artifact-id", feedback["failure_id"],
                 ])
             self.assertEqual(0, code)
             diagnostic = json.loads(response.getvalue())
             self.assertIn("capture mutation diagnostic", json.dumps(diagnostic))
-            self.assertIn("ValueError", json.dumps(diagnostic))
+            self.assertIn("Read-only file system", json.dumps(diagnostic))
 
     def test_custom_typed_measurement_is_reviewed_executed_and_delivered(self):
         with tempfile.TemporaryDirectory() as directory:

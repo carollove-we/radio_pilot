@@ -2,12 +2,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import inspect
-import json
-import math
 import os
 import shutil
-import struct
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -56,9 +52,6 @@ from gnu_radio_review.task_spec import TaskSpecStore
 from gnu_radio_validation import depend, temporary_evidence, validated, verified
 from gnu_radio_validation import file_digest as _sha256
 
-from .burst import GENERATOR as BURST_GENERATOR
-from .burst import WAVEFORM as BURST_WAVEFORM
-from .burst import burst_bytes
 from .design import validate_predictions
 from .failures import (
     current_failure,
@@ -66,10 +59,15 @@ from .failures import (
     require_execution,
     verify_failure_report,
 )
-from .fixture_cache import FixtureCache
-from .fixtures import CAPABILITIES, verify_file, wav_bytes
+from .fixture_engine import contract as engine_contract
+from .fixture_engine import fingerprint as engine_fingerprint
+from .fixture_engine import infer as infer_fixture
+from .fixture_store import captures as fixture_captures
+from .fixture_store import materialize as materialize_fixture
+from .fixture_store import verify as verify_fixture
 from .fixtures import contracts as input_contracts
 from .fixtures import validate as validate_fixtures
+from .fixtures import verify_file
 from .measurements import (
     measure_program,
     prediction_check,
@@ -82,7 +80,7 @@ _write_pointer = write_pointer
 
 
 def _missing_outputs(outputs):
-    return [item["asset_id"] for item in outputs if not item["exists"] or not item.get("bytes")]
+    return [item["asset_id"] for item in outputs if not item["exists"] or (not item.get("bytes") and not item.get("allow_empty", False))]
 
 
 def _simulation_outcome(runtime: dict[str, Any], outputs: list[dict[str, Any]],
@@ -136,10 +134,14 @@ def _finalize_simulation_attempt(
     execution_reuse: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     plan = experiment["document"]["simulation_plan"]
+    by_asset = {output["id"]: output for output in outputs}
+    for item in observed:
+        if by_asset[item["asset_id"]].get("metadata", {}).get("allow_empty", False):
+            item["allow_empty"] = True
     measurement = None
     if plan.get("measurement_program"):
         if not _missing_outputs(observed):
-            measured, measurement = measure_program(plan, _capture_contract(outputs), staging)
+            measured, measurement = measure_program(plan, workflow.measurement_captures(experiment, outputs), staging)
             for item in observed:
                 item["metrics"] = measured.get(item["asset_id"], {})
                 if measurement["status"] != "passed":
@@ -177,64 +179,10 @@ def _finalize_simulation_attempt(
     return report
 
 
-MAX_FIXTURE_SAMPLE_COUNT = 1_000_000
-
-
-def _fixture_bytes(spec: dict[str, Any]) -> bytes:
-    numbers = (spec["sample_rate_hz"], spec["frequency_hz"], spec["amplitude"],
-               spec["offset_real"], spec["offset_imag"], spec["phase_rad"])
-    if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in numbers):
-        raise ValueError("fixture numeric fields must be finite")
-    rate, frequency = spec["sample_rate_hz"], spec["frequency_hz"]
-    if rate <= 0:
-        raise ValueError("fixture sample rate must be positive")
-    if spec["amplitude"] < 0 or not 1 <= spec["sample_count"] <= MAX_FIXTURE_SAMPLE_COUNT:
-        raise ValueError("fixture amplitude/sample_count is outside supported range")
-    if spec["waveform"] == BURST_WAVEFORM:
-        return burst_bytes(spec)
-    if frequency < 0 or frequency >= rate / 2:
-        raise ValueError("fixture frequency must lie within [0, Nyquist)")
-    if spec["waveform"] == "complex_exponential" and spec["sample_format"] != "cf32_le":
-        raise ValueError("complex exponential fixture requires cf32_le")
-    if spec["sample_format"] not in CAPABILITIES:
-        raise ValueError("unsupported fixture encoding")
-    if spec["sample_format"] == "wav_pcm16":
-        wav_bytes(b"", rate)
-    if spec["sample_format"] != "cf32_le" and spec["offset_imag"] != 0:
-        raise ValueError("real float32 fixture cannot represent an imaginary offset")
-    result = bytearray()
-    for sample in range(spec["sample_count"]):
-        phase = 2 * math.pi * frequency * sample / rate + spec["phase_rad"]
-        real = spec["offset_real"] + spec["amplitude"] * math.cos(phase)
-        imaginary = spec["offset_imag"] + (
-            spec["amplitude"] * math.sin(phase)
-            if spec["waveform"] == "complex_exponential" else 0.0
-        )
-        if not math.isfinite(real) or not math.isfinite(imaginary):
-            raise ValueError("fixture generated a non-finite sample")
-        try:
-            if spec["sample_format"] == "cf32_le":
-                result.extend(struct.pack("<ff", real, imaginary))
-            elif spec["sample_format"] == "wav_pcm16":
-                result.extend(struct.pack("<h", min(32767, max(-32768, round(real * 32768)))))
-            else:
-                result.extend(struct.pack("<f", real))
-        except (OverflowError, struct.error) as error:
-            raise ValueError("fixture samples exceed float32 range") from error
-    return wav_bytes(bytes(result), rate) if spec["sample_format"] == "wav_pcm16" else bytes(result)
-
-
-_FIXTURE_IMPLEMENTATION = hashlib.sha256((inspect.getsource(_fixture_bytes) + inspect.getsource(burst_bytes) + inspect.getsource(wav_bytes)).encode()).hexdigest()
-
-
-def _fixture_digest(serialized_spec: str, cache_dir: Path) -> str:
-    return FixtureCache(cache_dir, _FIXTURE_IMPLEMENTATION).expected(json.loads(serialized_spec), _fixture_bytes)
-
-
 class DspExperimentWorkflow:
     """Review and execute one complete frozen experiment."""
 
-    FIXTURE_GENERATOR = "analytical-tone/v1"
+    FIXTURE_GENERATOR = "fixture-engine/v1"
     CAPTURE_LAYOUT = "task-relative-output/v1"
 
     def __init__(self, state_dir: Path, task_id: str, block_index: Path,
@@ -296,6 +244,8 @@ class DspExperimentWorkflow:
         if compiler:
             paths["grcc"] = Path(compiler).resolve()
         paths["measurement_worker"] = Path(__file__).with_name("measurements.py")
+        for module in ("fixture_engine.py", "fixture_store.py", "fixtures.py"):
+            paths[module] = Path(__file__).with_name(module)
         result = {name: {"path": str(path), "sha256": _sha256(path)} for name, path in paths.items()}
         versions = {"gnuradio": gr.version()}
         for package in ("numpy", "scipy"):
@@ -319,17 +269,15 @@ class DspExperimentWorkflow:
             "resolved_ports": FlowgraphReferenceValidator().resolve_ports(original, index),
             "block_descriptions": [block for block in index['blocks'] if block['id'] in selected],
             "fixture_contract": {
-                "capabilities": CAPABILITIES,
-                "max_sample_count": MAX_FIXTURE_SAMPLE_COUNT,
+                **engine_contract(),
                 "duration_policy": (
-                    "Each generated fixture file is capped at max_sample_count samples. "
-                    "Offline simulation verifies DSP/EPB correctness over a representative finite window and need not match full hardware capture duration, "
+                    "Fixture size is constrained by byte and working-memory budgets, not a fixed duration. "
+                    "Do not reject an experiment merely because its duration differs from hardware capture duration. Offline simulation verifies DSP/EPB correctness over a representative finite window, "
                     "provided the offline window still exercises all required algorithm paths (past startup/guard skip, filter settling, required FFT/frame/Welch segmentation, or requested events) "
                     "and predictions and verification_scope.limitations state the offline length explicitly. "
                     "When a periodic fixture needs more samples to reach a minimum valid algorithm window, repeat=True bounded by blocks_head may be used."
                 ),
                 "inputs": input_contracts(original, FlowgraphReferenceValidator().resolve_ports(original, index)),
-                "signal": "theta=2*pi*frequency_hz*n/sample_rate_hz+phase_rad; real=offset_real+amplitude*cos(theta); complex_exponential adds amplitude*sin(theta) to offset_imag",
                 "selection": "Choose each fixture sample_format from its input's allowed_encodings. default_encoding is supplied for one choice. Input adapters may differ in a proposed experiment; the host recomputes contracts from its actual readers. Check inherited EPBs and required file semantics.",
             },
             "measurement_contract": {
@@ -337,7 +285,7 @@ class DspExperimentWorkflow:
                 "program": "simulation_plan.measurement_program: language=python, source defines measure(captures) returning {asset_id: {metric_name: JSON_value}}, outputs declares each metric name and value_type. captures maps asset_id to path/format/metadata; predictions are never passed to the measurement worker.",
                 "types": ["number", "integer", "boolean", "string", "array", "object", "null"],
                 "prediction": "asset_id, metric, value_type, derivation, optional units; either minimum/maximum or expected plus abs_tolerance/rel_tolerance. Derive before execution; independently review code and output contract.",
-                "delivery": "Cite simulation_report_id in the terminal report; omit prediction_results. The host attaches exact verified prediction_checks, preserving all frozen types, predictions and observations without retranscription.",
+                "delivery": "Cite simulation_report_id in the terminal report; omit prediction_results. The host attaches exact verified prediction_checks, preserving all frozen types, predictions and observations without retranscription. Generated input/reference files are available only to measurements under captures[fixture:asset_id] and captures[fixture:asset_id:node_id]; dtype/count/layout are metadata, not predictions.",
                 "provenance": "Measured quantities must come from actual captured output. Raw files do not encode sample rate; if a method uses declared timing metadata, explain its provenance instead of claiming it was measured from the file.",
                 "execution": "Reviewed source runs in a separate bounded project-venv Python process. Source, captures, output JSON and logs are hashed. A source/type/expected-value change needs a new experiment and review.",
             },
@@ -347,10 +295,7 @@ class DspExperimentWorkflow:
 
 
     def fixture_generator(self, document):
-        fixtures = document["simulation_plan"]["fixtures"]
-        if any(f["sample_format"] == "wav_pcm16" for f in fixtures):
-            return "analytical-input/v2"
-        return BURST_GENERATOR if any(f["waveform"] == BURST_WAVEFORM for f in fixtures) else self.FIXTURE_GENERATOR
+        return _id("fixture-engine", engine_fingerprint())
 
     def _experiment_id(self, document: dict[str, Any], clearance_id: str) -> str:
         return _id("dsp-experiment", {"document": document,
@@ -360,44 +305,28 @@ class DspExperimentWorkflow:
 
     def fixture_path(self, experiment_id, asset_id, sample_format):
         suffix = {"cf32_le": ".cf32", "f32_le": ".f32", "wav_pcm16": ".wav"}[sample_format]
-        filename = hashlib.sha256(asset_id.encode()).hexdigest()[:16] + suffix
-        return self.state_dir / "dsp-experiments" / experiment_id / "fixtures" / filename
+        folder = hashlib.sha256(asset_id.encode()).hexdigest()[:16]
+        return self.state_dir / "dsp-experiments" / experiment_id / "fixtures" / folder / ("signal" + suffix)
 
-    def _attach_fixtures(self, document: dict[str, Any], graph: dict[str, Any],
-                         experiment_id: str, create: bool) -> None:
-        assets = {asset["id"]: asset for asset in graph["assets"]}
+    def _attach_fixtures(self, document, graph, experiment_id, create=False):
+        assets = {a["id"]: a for a in graph["assets"]}
         for fixture in document["simulation_plan"]["fixtures"]:
-            asset = assets[fixture["asset_id"]]
-            cache_dir = self.state_dir / "fixture-digests"
-            expected = None
-            # Creation and later reads share the same generation evidence.
-            cache = FixtureCache(cache_dir, _FIXTURE_IMPLEMENTATION)
-            path = self.fixture_path(experiment_id, asset["id"], fixture["sample_format"])
-            if create and not path.exists():
-                expected = _fixture_bytes(fixture)
-                cache.put(fixture, hashlib.sha256(expected).hexdigest())
-            digest = (
-                hashlib.sha256(expected).hexdigest() if expected is not None else
-                _fixture_digest(json.dumps(fixture, sort_keys=True, separators=(",", ":")), cache_dir)
-            )
-            if "sha256" in asset and asset["sha256"] != digest:
-                raise ValueError(f"fixture hash differs from declared input: {asset['id']}")
+            infer_fixture(fixture)
+            path = self.fixture_path(experiment_id, fixture["asset_id"], fixture["sample_format"])
             if create:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                if not path.exists():
-                    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".fixture-",
-                                                     delete=False) as stream:
-                        staged = Path(stream.name)
-                        stream.write(expected)
-                    try:
-                        os.replace(staged, path)
-                    finally:
-                        staged.unlink(missing_ok=True)
-            if not path.is_file() or path.is_symlink() or _sha256(path) != digest:
-                raise ValueError(f"generated DSP fixture missing or modified: {path}")
-            verify_file(path, fixture)
-            asset["path"] = relative_path(path)
-            asset["sha256"] = digest
+                materialize_fixture(path.parent, fixture)
+            elif (path.parent / "manifest.json").is_file():
+                verify_fixture(path.parent, fixture)
+            # Review contexts remain declaration-only and stable after materialization.
+            assets[fixture["asset_id"]]["path"] = relative_path(path)
+
+    def measurement_captures(self, experiment, outputs):
+        result = _capture_contract(outputs)
+        exp_id = self._simulation_directory(experiment).name
+        for fixture in experiment["document"]["simulation_plan"]["fixtures"]:
+            path = self.fixture_path(exp_id, fixture["asset_id"], fixture["sample_format"])
+            result.extend(fixture_captures(path.parent, fixture))
+        return result
 
     @staticmethod
     def _attach_output_paths(document: dict[str, Any], graph: dict[str, Any]) -> None:
@@ -680,6 +609,9 @@ class DspExperimentWorkflow:
     @execution_step("generate", "dsp_compile")
     def generate(self) -> dict[str, Any]:
         experiment, review = self.approved(for_execution=True)
+        if not self._reuses_simulation(experiment):
+            self._attach_fixtures(experiment["document"], experiment["simulation_flowgraph"],
+                                  experiment["artifact"]["experiment_id"], create=True)
         if experiment["artifact"].get("execution_source"):
             from .verification import source_workflow
             source = source_workflow(self, experiment["artifact"]["execution_source"])
@@ -815,17 +747,21 @@ class DspExperimentWorkflow:
                     raise ValueError("simulation input must be an Analyst-generated fixture")
                 if not path.is_file() or path.stat().st_size > ExperimentRunner.MAX_INPUT_BYTES:
                     raise ValueError(f"simulation input missing or too large: {path}")
-                if _sha256(path) != asset["sha256"]:
-                    raise ValueError(f"simulation input changed from frozen plan: {path}")
+                fixture = next(f for f in experiment["document"]["simulation_plan"]["fixtures"] if f["asset_id"] == asset["id"])
+                receipt = verify_fixture(path.parent, fixture)
+                verify_file(path, fixture)
                 inputs.append({"id": asset["id"], "path": relative_path(path),
-                               "bytes": path.stat().st_size, "sha256": asset["sha256"]})
+                               "bytes": path.stat().st_size, "sha256": receipt["signal"]["sha256"],
+                               "fixture_manifest_sha256": _sha256(path.parent / "manifest.json")})
             else:
                 requested = Path(declared[asset["id"]]["path"])
                 expected = Path("outputs") / (hashlib.sha256(asset["id"].encode()).hexdigest()[:16] +
                                               requested.suffix.lower())
                 if path != expected:
                     raise ValueError("simulation output capture must use the task-private relative path")
-                outputs.append({"id": asset["id"], "path": str(path)})
+                outputs.append({"id": asset["id"], "path": str(path),
+                                "format": asset.get("format") if isinstance(asset.get("format"), str) else path.suffix.lstrip("."),
+                                "metadata": asset.get("metadata", {})})
         if not outputs or len({item["path"] for item in inputs + outputs}) != len(inputs + outputs):
             raise ValueError("simulation outputs must exist and asset paths must be unique")
         return inputs, outputs
@@ -948,6 +884,8 @@ class DspExperimentWorkflow:
             if (item["asset_id"] != output["id"] or item["runtime_path"] != output["path"] or
                 absolute_path(item["artifact"]) != file):
                 raise ValueError("DSP simulation output identity changed")
+            if item.get("allow_empty", False) != output.get("metadata", {}).get("allow_empty", False):
+                raise ValueError("DSP output empty-file contract differs from the approved asset")
             if item["exists"] and (not file.is_file() or file.is_symlink() or
                                    item["sha256"] != _sha256(file)):
                 raise ValueError("DSP simulation output was modified")
@@ -956,7 +894,7 @@ class DspExperimentWorkflow:
             if not isinstance(measurement, dict):
                 raise ValueError("Analyst-defined measurement evidence is missing")
             if all(item["exists"] for item in report["outputs"]) and measurement.get("status") != "not_run":
-                measured = verify_measurement_evidence(plan, _capture_contract(outputs), destination, measurement)
+                measured = verify_measurement_evidence(plan, self.measurement_captures(experiment, outputs), destination, measurement)
                 for item, output in zip(report["outputs"], outputs):
                     error = report["measurement"].get("error") if report["measurement"]["status"] != "passed" else None
                     if (item.get("metrics") != measured.get(item["asset_id"], {}) or

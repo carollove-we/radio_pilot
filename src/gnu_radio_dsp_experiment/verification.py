@@ -1680,7 +1680,7 @@ def execution_source(workflow, current, document, graph):
         if (
             report["runtime"]["exit_code"] != 0
             or report["runtime"]["timed_out"]
-            or any(not o.get("bytes") for o in report["outputs"])
+            or any(not o.get("exists") or (not o.get("bytes") and not o.get("allow_empty", False)) for o in report["outputs"])
         ):
             return None
         if report["report_id"] != reference["report_id"]:

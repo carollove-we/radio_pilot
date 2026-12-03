@@ -25,17 +25,25 @@ parameter-bound ports.
 Cite current requirement IDs in input_basis. Derive representative signals from
 the requirements, not from the Planner's selected chain. Mark assumptions.
 Use fixture://asset_id for every input and relative capture names for outputs.
-Choose sample_format from fixture_contract.inputs[].allowed_encodings and a waveform
-from that input's generators. A single choice has default_encoding. Respect the
-declared rate and channels, and keep each generated fixture within
-fixture_contract.max_sample_count. For longer hardware captures, select a
-representative finite window (or repeat=True on a periodic fixture bounded by
-blocks_head) that still exercises startup/guard skip, filter settling and required
-FFT/frame/Welch segmentation, and state the offline length explicitly in
-verification_scope.limitations and predictions. A raw f32 stream and a PCM16 WAV both decode to float,
-so inspect the file reader contract. For a proposed adapter the host recomputes
-compatibility at submit. Empty choices identify an unsupported encoding or a
-reader conflict; return the supplied input_contract diagnostic to Planner.
+Choose sample_format from fixture_contract.inputs[].allowed_encodings. Fixtures are
+typed engine declarations: {asset_id, sample_format, sample_rate_hz, nodes:
+[{id, op, args}], output, optional seed and references}. Compose only operators in
+fixture_contract.operators; input references name earlier nodes. No Python or
+formal input file is accepted. Submit only the declaration: generation happens
+after independent experiment approval, through experiment_generate/execute.
+Respect byte/working-memory budgets and declared rate/channels. Read inferred
+node lengths/rates to check training, guards, framing and filter alignment.
+Use a representative finite window; matching full hardware duration is normally
+unnecessary. Shorten only when all necessary behavior remains exercised; periodic
+repetition must preserve the tested semantics. State offline length and limits.
+For BER/CRC, declare reference nodes before modulation. Measurements receive the
+generated signal as captures['fixture:asset_id'] and references as
+captures['fixture:asset_id:node_id']; metadata supplies dtype/count/layout. The
+tested graph cannot read those reference files. Freeze behavioral predictions,
+not a file hash that is unavailable before generation. Do not replace an uncovered
+positive path with only a no-signal test. A raw f32 stream and PCM16 WAV both decode
+to float, so inspect the reader contract; unsupported encodings/operators return
+diagnostics to Planner rather than requesting access to formal input.
 Bind every File Source/Sink file parameter with asset_ref. An original_epb
 inherits its file bindings by asset ID. Declare the same asset IDs with fixture
 URIs or relative capture names. Every declared capture must have a bound writer.

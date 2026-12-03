@@ -9,8 +9,6 @@ The experiment review approves the supplied measurement method before execution.
 
 from __future__ import annotations
 
-from gnu_radio_artifacts.process import launch, finish
-
 import hashlib
 import json
 import math
@@ -22,6 +20,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from gnu_radio_artifacts.process import finish, launch
+from gnu_radio_artifacts.sandbox import isolated_command
 from gnu_radio_flowgraph_ir.paths import project_python
 from gnu_radio_validation import file_digest, read_text
 
@@ -395,7 +395,8 @@ def measure_program(
     with out_path.open("wb") as out, err_path.open("wb") as err:
         try:
             process = launch(
-                [python, str(wrapper_path), str(source_path)],
+                isolated_command([python, str(wrapper_path), str(source_path)], folder,
+                                 readonly=tuple(Path(item["path"]) for item in worker.values())),
                 cwd=workspace,
                 env=env,
                 stdin=subprocess.PIPE,
@@ -450,7 +451,7 @@ def measure_program(
         "stdout_sha256": _file_digest(out_path),
         "stderr_sha256": _file_digest(err_path),
         "python_executable": python,
-        "execution_mode": "host_direct",
+        "execution_mode": "bubblewrap",
         "exit_code": exit_code,
         "timed_out": timed_out,
         "elapsed_seconds": time.monotonic() - started,
@@ -503,7 +504,7 @@ def verify_measurement_evidence(
     # Older measurements used the interpreter of the calling host.
     if (
         evidence.get("python_executable") not in (project_python(), sys.executable)
-        or evidence.get("execution_mode") != "host_direct"
+        or evidence.get("execution_mode") != "bubblewrap"
     ):
         raise ValueError(
             "measurement runtime does not match the current Python environment"

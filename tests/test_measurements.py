@@ -189,10 +189,11 @@ def measure(captures):
         )
 
     def test_timeout_terminates_measurement_process_group(self):
-        source = """import subprocess, sys, time
+        source = """import os, subprocess, sys, time
 def measure(captures):
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])
     open('child.pid', 'w').write(str(child.pid))
+    open('child.namespace', 'w').write(os.readlink('/proc/self/ns/pid'))
     time.sleep(120)
 """
         plan = plan_for(source, timeout=1)
@@ -200,10 +201,15 @@ def measure(captures):
         self.assertEqual({}, values)
         self.assertTrue(evidence["timed_out"])
         self.assertLess(evidence["elapsed_seconds"], 5)
-        pid = (self.root / "child.pid").read_text()
-        status = Path(f"/proc/{pid}/status")
-        if status.exists():
-            self.assertIn("Z (zombie)", status.read_text())
+        folder=(self.root/evidence["worker_path"]).parent
+        self.assertTrue((folder/"child.pid").is_file())
+        namespace=(folder/"child.namespace").read_text()
+        for process in Path('/proc').iterdir():
+            if not process.name.isdigit():continue
+            try:
+                if (process/'ns/pid').readlink().as_posix()==namespace:
+                    self.assertIn('Z (zombie)',(process/'status').read_text())
+            except (FileNotFoundError,PermissionError,ProcessLookupError):pass
         self.assertEqual(
             {}, verify_measurement_evidence(plan, self.captures, self.root, evidence)
         )

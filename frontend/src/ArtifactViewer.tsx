@@ -225,7 +225,7 @@ export function Simulation({ state }: { state: State }) {
         </details>
       ))}
       <details>
-        <summary>Frozen fixture hashes</summary>
+        <summary>Declared experiment assets</summary>
         <pre>
           {JSON.stringify(
             experiment?.simulation_flowgraph?.assets ?? [],

@@ -16,11 +16,11 @@ from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.paths import absolute_path, project_root
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 
+from .fixture_specs import set_tone
 from .review_evidence import evidence_args
 from .test_complete_experiment import complete_fixture
 from .test_flowgraph_ir import BLOCK_INDEX, ENVIRONMENT, flowgraph_document
 from .test_simulation import _installed_grc
-
 
 SOURCE = """import numpy as np
 from gnuradio import gr
@@ -91,7 +91,7 @@ class EmbeddedPythonTests(unittest.TestCase):
         bwrap = shutil.which("bwrap")
         if not bwrap or subprocess.run(
             [bwrap, "--unshare-net", "--ro-bind", "/", "/", "--", "/usr/bin/true"],
-            capture_output=True, timeout=5,
+            capture_output=True, timeout=5, check=False,
         ).returncode:
             self.skipTest("requires usable Bubblewrap namespaces")
         python = str(project_root() / ".venv/bin/python")
@@ -246,7 +246,7 @@ class EmbeddedPythonTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "RUN_EXPIRED"):
                 FinalFlowgraphExecutor.read(workflow.state_dir, report["run_id"])
 
-            plan["fixtures"][0]["sample_count"] = 32
+            set_tone(plan["fixtures"][0], count=32)
             failed_receipt = workflow.submit(
                 document, expected_epoch=2, expected_experiment_id=receipt["experiment_id"],
             )

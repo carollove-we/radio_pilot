@@ -6,13 +6,14 @@ from pathlib import Path
 
 from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
-from gnu_radio_review.designs import DesignStore
 from gnu_radio_flowgraph_ir.current import advance_active_ir, task_binding
+from gnu_radio_review.designs import DesignStore
 from gnu_radio_review.planner_stage import stage_context
 from gnu_radio_review.task_spec import TaskSpecStore
 
-from .test_simulation import _fixture, _installed_grc
+from .fixture_specs import tone_fixture
 from .review_evidence import evidence_args
+from .test_simulation import _fixture, _installed_grc
 
 
 def complete_fixture(root, *, edit_ir=None):
@@ -30,9 +31,7 @@ def complete_fixture(root, *, edit_ir=None):
         "simulation_plan": {
             "input_basis": {"task_spec_id": spec["task_spec_id"], "claims": [
                 {"statement": spec["summary"], "source_kind": "requirement", "source_ref": "goal"}], "assumptions": []},
-            "fixtures": [{"asset_id": "iq_input", "waveform": "complex_exponential", "sample_format": "cf32_le",
-                "sample_rate_hz": 48000, "sample_count": 128, "frequency_hz": 1000,
-                "amplitude": 0.25, "offset_real": 0, "offset_imag": 0, "phase_rad": 0}],
+            "fixtures": [tone_fixture()],
             "measurement_program": {"language": "python", "timeout_seconds": 20,
                 "source": "import wave,struct\ndef measure(captures):\n with wave.open(captures['wav_output']['path'],'rb') as w:\n  n=w.getnframes(); data=w.readframes(n)\n values=struct.unpack('<'+'h'*(len(data)//2),data)\n return {'wav_output':{'frames':n,'mean':sum(values)/len(values)/32768}}\n",
                 "outputs": [{"asset_id": "wav_output", "metrics": [
@@ -54,8 +53,8 @@ class CompleteExperimentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             workflow, document = complete_fixture(Path(tmp))
             contract = workflow.design_context()["fixture_contract"]
-            self.assertEqual(1_000_000, contract["max_sample_count"])
-            self.assertIn("max_sample_count", contract["duration_policy"])
+            self.assertGreater(contract["max_output_bytes"], 28_582_400)
+            self.assertIn("Do not reject", contract["duration_policy"])
             receipt = workflow.submit(document, expected_epoch=2)
             self.assertFalse(hasattr(workflow, "core_submit"))
             stored = json.loads((workflow.state_dir / "dsp-experiment.json").read_text())
@@ -78,8 +77,8 @@ class CompleteExperimentTests(unittest.TestCase):
                 "self_check": ["Observed values came from captured WAV samples"],
                 "remaining_uncertainty": ["Synthetic fixture does not establish arbitrary real-input behavior"]})
             # Select a different design, then explicitly execute this design's delivery.
-            from gnu_radio_review.designs import conversation_state
             from gnu_radio_execution import FinalFlowgraphExecutor
+            from gnu_radio_review.designs import conversation_state
             owner = conversation_state(workflow.state_dir)
             store = DesignStore(owner)
             store.create("Another design", TaskSpecStore().load(workflow.state_dir)["requirements"], workflow.task_id, summary="Independent second design")

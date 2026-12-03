@@ -1,5 +1,3 @@
-import copy
-import hashlib
 import json
 import tempfile
 import unittest
@@ -9,75 +7,6 @@ from unittest.mock import patch
 import yaml
 
 from gnu_radio_compile.compiler import _template_fingerprint, _verify_grc_semantics
-from gnu_radio_dsp_experiment.workflow import (
-    DspExperimentWorkflow,
-    _fixture_bytes,
-    _fixture_digest,
-)
-
-
-class FixtureValidationCacheTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.workflow = DspExperimentWorkflow(
-            self.root / "task-1234567890abcdef",
-            "task-1234567890abcdef",
-            self.root / "index.json",
-            self.root / "environment.json",
-        )
-        self.spec = {
-            "asset_id": "iq",
-            "waveform": "complex_exponential",
-            "sample_format": "cf32_le",
-            "sample_rate_hz": 48000,
-            "sample_count": 512,
-            "frequency_hz": 1000,
-            "amplitude": 0.5,
-            "offset_real": 0,
-            "offset_imag": 0,
-            "phase_rad": 0,
-        }
-
-    def test_repeat_reads_reuse_synthesis_but_still_detect_fixture_tampering(self):
-        document = {"simulation_plan": {"fixtures": [self.spec]}}
-        graph = {"assets": [{"id": "iq", "path": "fixture://iq"}]}
-        self.workflow._attach_fixtures(document, graph, "experiment-test", create=True)
-        path = Path(graph["assets"][0]["path"])
-        original = path.read_bytes()
-        with patch(
-            "gnu_radio_dsp_experiment.workflow._fixture_bytes", wraps=_fixture_bytes
-        ) as synthesize:
-            for _ in range(8):
-                current = {"assets": [{"id": "iq", "path": "fixture://iq"}]}
-                self.workflow._attach_fixtures(
-                    document, current, "experiment-test", create=False
-                )
-                self.assertEqual(
-                    hashlib.sha256(original).hexdigest(), current["assets"][0]["sha256"]
-                )
-            self.assertEqual(0, synthesize.call_count)
-            changed = bytearray(original)
-            changed[-1] ^= 1
-            path.write_bytes(changed)
-            with self.assertRaisesRegex(ValueError, "modified"):
-                self.workflow._attach_fixtures(
-                    document, copy.deepcopy(graph), "experiment-test", create=False
-                )
-            self.assertEqual(0, synthesize.call_count)
-
-    def test_changed_fixture_parameters_get_their_own_expected_digest(self):
-        def serialized(spec):
-            return json.dumps(spec, sort_keys=True, separators=(",", ":"))
-
-        changed = {**self.spec, "frequency_hz": 2000}
-        first, second = (
-            _fixture_digest(serialized(self.spec), self.root / "digests"),
-            _fixture_digest(serialized(changed), self.root / "digests"),
-        )
-        self.assertNotEqual(first, second)
-        self.assertEqual(hashlib.sha256(_fixture_bytes(changed)).hexdigest(), second)
 
 
 class GrcValidationCacheTests(unittest.TestCase):

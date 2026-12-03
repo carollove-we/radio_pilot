@@ -7,15 +7,16 @@ import unittest
 import wave
 from pathlib import Path
 
+from gnu_radio_dsp_experiment.fixture_engine import generate, infer
 from gnu_radio_dsp_experiment.fixtures import (
     FixtureError,
     contracts,
     validate,
     verify_file,
 )
-from gnu_radio_dsp_experiment.workflow import _fixture_bytes
 from gnu_radio_flowgraph_ir.file_formats import encodings
 
+from .fixture_specs import tone_fixture
 from .test_complete_experiment import complete_fixture
 from .test_execution_failures import approve
 from .test_simulation import _installed_grc
@@ -39,19 +40,15 @@ def graph(block="blocks_wavfile_source", format_name=None):
 
 
 def fixture(**changes):
-    return {
-        "asset_id": "audio",
-        "waveform": "real_cosine",
-        "sample_format": "wav_pcm16",
-        "sample_rate_hz": 48000,
-        "sample_count": 4800,
-        "frequency_hz": 1000,
-        "amplitude": 0.5,
-        "offset_real": 0,
-        "offset_imag": 0,
-        "phase_rad": 0,
-        **changes,
-    }
+    return tone_fixture("audio", count=changes.get("count",4800),
+        frequency=changes.get("frequency",1000), amplitude=changes.get("amplitude",.5),
+        rate=changes.get("rate",48000), format=changes.get("format","wav_pcm16"),
+        real=changes.get("real",True), offset=changes.get("offset",0))
+
+def data(spec):
+    with tempfile.TemporaryDirectory() as directory:
+        receipt=generate(spec,Path(directory))
+        return (Path(directory)/receipt["signal"]["path"]).read_bytes()
 
 
 PORTS = {"source": {"outputs": [{"dtype": "float"}]}}
@@ -73,8 +70,8 @@ class FixtureContractTests(unittest.TestCase):
         contract = contracts(value, PORTS)[0]
         self.assertEqual(["f32_le", "wav_pcm16"], contract["allowed_encodings"])
         self.assertNotIn("default_encoding", contract)
-        validate([fixture(sample_format="f32_le")], value, PORTS)
-        validate([fixture(sample_format="wav_pcm16")], value, PORTS)
+        validate([fixture(format="f32_le")], value, PORTS)
+        validate([fixture(format="wav_pcm16")], value, PORTS)
         value["nodes"].append(
             {
                 "id": "raw",
@@ -133,21 +130,21 @@ class FixtureContractTests(unittest.TestCase):
         value = graph(format_name="wav_pcm16")
         value["assets"][0]["metadata"] = {"sample_rate_hz": 48000, "channels": 1}
         for changes in (
-            {"sample_rate_hz": 44100},
-            {"sample_format": "f32_le"},
-            {"waveform": "complex_exponential"},
-            {"offset_imag": 0.5},
+            {"rate": 44100},
+            {"format": "f32_le"},
+            {"real":False},
+            {"offset":[0,.5]},
         ):
-            with self.subTest(changes=changes), self.assertRaises(FixtureError):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
                 validate([fixture(**changes)], value, PORTS)
         value["assets"][0]["metadata"]["channels"] = 2
         self.assertEqual("format_conflict", contracts(value, PORTS)[0]["status"])
 
     def test_pcm16_wav_is_deterministic_and_has_the_declared_header_and_samples(self):
-        spec = fixture(sample_count=4, frequency_hz=12000, amplitude=1)
-        data = _fixture_bytes(spec)
-        self.assertEqual(data, _fixture_bytes(spec))
-        with wave.open(io.BytesIO(data), "rb") as stream:
+        spec = fixture(count=4, frequency=12000, amplitude=1)
+        payload = data(spec)
+        self.assertEqual(payload, data(spec))
+        with wave.open(io.BytesIO(payload), "rb") as stream:
             self.assertEqual(
                 (48000, 1, 2, 4),
                 (
@@ -160,13 +157,13 @@ class FixtureContractTests(unittest.TestCase):
             self.assertEqual(b"\xff\x7f\x00\x00\x00\x80\x00\x00", stream.readframes(4))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "input.wav"
-            path.write_bytes(data)
+            path.write_bytes(payload)
             verify_file(path, spec)
-            path.write_bytes(data[:-2])
+            path.write_bytes(payload[:-2])
             with self.assertRaises(ValueError):
                 verify_file(path, spec)
         with self.assertRaisesRegex(ValueError, "integer"):
-            _fixture_bytes(fixture(sample_rate_hz=48000.5))
+            infer(fixture(rate=48000.5))
 
 
 @unittest.skipUnless(_installed_grc(), "requires installed GNU Radio")
@@ -181,9 +178,7 @@ class FixtureSubmissionTests(unittest.TestCase):
             pointer = workflow.state_dir / "dsp-experiment.json"
             previous = pointer.read_bytes()
             changed = copy.deepcopy(document)
-            changed["simulation_plan"]["fixtures"][0].update(
-                waveform="real_cosine", sample_format="wav_pcm16"
-            )
+            changed["simulation_plan"]["fixtures"][0] = tone_fixture(format="wav_pcm16",real=True)
             with self.assertRaises(FixtureError) as rejected:
                 workflow.submit(
                     changed,
@@ -233,9 +228,7 @@ class blk(gr.sync_block):
                 format="wav_pcm16", metadata={"sample_rate_hz": 48000, "channels": 1}
             )
             Path(asset["path"]).write_bytes(
-                _fixture_bytes(
-                    fixture(sample_count=128, frequency_hz=0, amplitude=0.25)
-                )
+                data(fixture(count=128, frequency=0, amplitude=0.25))
             )
             node = document["nodes"][0]
             node.update(
@@ -255,9 +248,7 @@ class blk(gr.sync_block):
             node = document["simulation_flowgraph"]["nodes"][0]
             node.pop("embedded_python")
             node.update(parameters={}, original_epb=node["id"])
-            document["simulation_plan"]["fixtures"][0].update(
-                waveform="real_cosine", sample_format="wav_pcm16", frequency_hz=0
-            )
+            document["simulation_plan"]["fixtures"][0] = tone_fixture(format="wav_pcm16",real=True,frequency=0)
             receipt = workflow.submit(document, expected_epoch=2)
             approve(workflow, document, receipt)
             result = workflow.execute()

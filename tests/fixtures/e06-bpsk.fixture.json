@@ -1,0 +1,190 @@
+{
+  "asset_id": "tx_input",
+  "sample_format": "cf32_le",
+  "sample_rate_hz": 1000000,
+  "seed": 20261203,
+  "nodes": [
+    {
+      "id": "payload",
+      "op": "random_bytes",
+      "args": {
+        "count": 25600
+      }
+    },
+    {
+      "id": "frames",
+      "op": "frames",
+      "args": {
+        "input": "payload",
+        "payload_bytes": 128,
+        "preamble_hex": "1acffc1d1acffc1d",
+        "seq_bytes": 2,
+        "length_bytes": 2,
+        "byteorder": "big"
+      }
+    },
+    {
+      "id": "frame_bits",
+      "op": "bits",
+      "args": {
+        "input": "frames",
+        "bitorder": "big"
+      }
+    },
+    {
+      "id": "frame_symbols",
+      "op": "map_symbols",
+      "args": {
+        "input": "frame_bits",
+        "points": [
+          [
+            1,
+            0
+          ],
+          [
+            -1,
+            0
+          ]
+        ],
+        "symbol_rate_hz": 100000
+      }
+    },
+    {
+      "id": "gapped_frames",
+      "op": "pad",
+      "args": {
+        "input": "frame_symbols",
+        "after": 128,
+        "block_size": 1152
+      }
+    },
+    {
+      "id": "training_bytes",
+      "op": "shake_bytes",
+      "args": {
+        "text": "L3-training-v2",
+        "count": 256
+      }
+    },
+    {
+      "id": "training_all_bits",
+      "op": "bits",
+      "args": {
+        "input": "training_bytes",
+        "bitorder": "big"
+      }
+    },
+    {
+      "id": "training_bits",
+      "op": "slice",
+      "args": {
+        "input": "training_all_bits",
+        "count": 1024
+      }
+    },
+    {
+      "id": "training",
+      "op": "map_symbols",
+      "args": {
+        "input": "training_bits",
+        "points": [
+          [
+            1,
+            0
+          ],
+          [
+            -1,
+            0
+          ]
+        ],
+        "symbol_rate_hz": 100000
+      }
+    },
+    {
+      "id": "guard",
+      "op": "constant",
+      "args": {
+        "count": 50000,
+        "value": [
+          0,
+          0
+        ],
+        "rate_hz": 100000
+      }
+    },
+    {
+      "id": "training_gap",
+      "op": "constant",
+      "args": {
+        "count": 256,
+        "value": [
+          0,
+          0
+        ],
+        "rate_hz": 100000
+      }
+    },
+    {
+      "id": "symbols",
+      "op": "concat",
+      "args": {
+        "inputs": [
+          "guard",
+          "training",
+          "training_gap",
+          "gapped_frames",
+          "guard"
+        ]
+      }
+    },
+    {
+      "id": "impulses",
+      "op": "upsample",
+      "args": {
+        "input": "symbols",
+        "factor": 10
+      }
+    },
+    {
+      "id": "rrc",
+      "op": "rrc",
+      "args": {
+        "sps": 10,
+        "alpha": 0.35,
+        "num_taps": 101,
+        "gain": 1
+      }
+    },
+    {
+      "id": "shaped",
+      "op": "fir",
+      "args": {
+        "input": "impulses",
+        "taps": "rrc",
+        "mode": "same"
+      }
+    },
+    {
+      "id": "normalized",
+      "op": "normalize_peak",
+      "args": {
+        "input": "shaped",
+        "peak": 0.4
+      }
+    },
+    {
+      "id": "iq",
+      "op": "frequency_shift",
+      "args": {
+        "input": "normalized",
+        "frequency_hz": 100000
+      }
+    }
+  ],
+  "output": "iq",
+  "references": [
+    "payload",
+    "frames",
+    "training_bits"
+  ]
+}

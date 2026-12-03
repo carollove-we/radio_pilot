@@ -95,8 +95,13 @@ first experiment). Experiment replacements have their own increasing generation,
 so restoring a method does not revive its old review. Use generated fixture:// inputs and task-private relative output captures.
 Choose each fixture's sample_format from fixture_contract.inputs[].allowed_encodings;
 the host combines the asset declaration, every file reader and generator support.
-A float stream port alone does not determine the file container. Use the
-per-input generators for waveform choices and burst_example when relevant. Analyst owns inputs, measurements and analytic predictions. Reviewer
+A float stream port alone does not determine the file container. Declare a typed
+fixture-engine DAG using fixture_contract.operators. Only the approved execution
+stage generates data; formal inputs remain unavailable. Reference nodes are
+measurement-only. For spec syntax, framing and E06 composition, read
+[fixture declarations](references/fixtures.md). Representative duration is normally
+sufficient; reject it only when a necessary behavior cannot be exercised.
+Analyst owns inputs, measurements and analytic predictions. Reviewer
 checks the complete method against the requirements and approved original,
 including functional coverage and simulation substitutions. Keep review records
 short; do not repeat the graph or measurement source in their summaries.

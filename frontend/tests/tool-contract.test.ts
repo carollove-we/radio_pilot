@@ -166,7 +166,8 @@ it("publishes unconverted JSON schemas for every project tool", () => {
     );
   }
   const schema = JSON.stringify(contractFor("gnu-radio-dsp-experiment_submit"));
-  expect(schema).toContain('"maximum":1000000');
+  expect(schema).toContain('"maxItems":128');
+  expect(schema).not.toContain('"complex_multitone_burst"');
   expect(schema).toContain('"maximum":120');
   expect(schema).toContain('"oneOf"');
   expect(schema).toContain('"allOf"');
@@ -386,16 +387,16 @@ it("supports batch queries in gnu-radio-blocks_search and block_ids in gnu-radio
 });
 
 
-it("accepts declared encoding alternatives and PCM16 WAV fixtures while rejecting complex WAVs", async () => {
+it("accepts lightweight engine declarations and rejects legacy waveform fields", async () => {
   const execute = vi.fn(async () => "recorded");
   const submit = jsonTool("gnu-radio-dsp-experiment_submit", { description: "submit", execute });
   const document = structuredClone(fixtures.experiment);
   document.simulation_flowgraph.assets[0].format = ["f32_le", "wav_pcm16"];
   const fixture = document.simulation_plan.fixtures[0];
   fixture.sample_format = "wav_pcm16";
-  fixture.waveform = "real_cosine";
+  fixture.nodes[0].args.real = true;
   await submit.execute({ task_id, expected_epoch: 2, expected_experiment_id: null, document } as never, ctx);
-  fixture.waveform = "complex_exponential";
+  fixture.waveform = "complex_exponential"; // Legacy envelope is structurally rejected; numeric typing is checked by the backend engine.
   await expect(submit.execute({
     task_id, expected_epoch: 2, expected_experiment_id: null, document,
   } as never, ctx)).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
