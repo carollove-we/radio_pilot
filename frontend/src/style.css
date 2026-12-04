@@ -647,21 +647,6 @@ td small {
   overflow-wrap: anywhere;
   color: #71877e;
 }
-.execution-panel {
-  padding: 32px;
-  overflow: auto;
-  height: 100%;
-}
-.execution-panel > label {
-  max-width: 320px;
-  display: block;
-}
-.execution-actions {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  margin: 20px 0;
-}
 .binding-input input,
 .binding-input select {
   font-size: 11px;
@@ -1767,13 +1752,6 @@ select:focus {
 .usage-bar.output {
   background: #aaa;
 }
-.run-controls {
-  padding: 16px;
-  border-top: 1px solid #eee;
-}
-.run-controls > summary {
-  cursor: pointer;
-}
 .markdown-body code {
   color: #333;
   background: #f2f2f2;
@@ -1807,14 +1785,6 @@ select:focus {
 }
 .modal {
   box-shadow: 0 15px 80px #0003;
-}
-.run-controls .execution-panel {
-  padding: 18px 0 0;
-  height: auto;
-}
-.run-controls .execution-actions {
-  flex-wrap: wrap;
-  gap: 8px;
 }
 @media (max-width: 1100px) {
   .workspace .workspace-body {

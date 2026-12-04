@@ -1,10 +1,11 @@
 """Observe IR destinations in place; never redirect, copy or publish outputs."""
 
 import json
+import math
 import stat
 import wave
 
-from gnu_radio_dsp_experiment.observations import measure
+from gnu_radio_dsp_experiment.observations import InvalidOutputData, measure
 from gnu_radio_flowgraph_ir.file_formats import encodings
 from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_validation import file_digest
@@ -28,6 +29,29 @@ def _json_summary(value):
     if isinstance(value, list):
         return {"type": "array", "length": len(value)}
     return {"type": type(value).__name__}
+
+
+def _reject_json_number(token):
+    raise InvalidOutputData(f"non-finite JSON number: {token[:64]}")
+
+
+def _finite_json_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        _reject_json_number(token)
+    return value
+
+
+def _validate_json_strings(value):
+    if isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _validate_json_strings(key)
+            _validate_json_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_json_strings(item)
 
 
 def _read_preview_json(path, size):
@@ -216,15 +240,13 @@ class RunOutputs:
                         sha256=state["sha256"],
                         updated=state != before,
                     )
-                    metrics, error = measure(path)
                     encoding = encodings(item.get("format")) or set()
-                    width = (
-                        8
-                        if "cf32_le" in encoding
-                        else 4
-                        if "f32_le" in encoding
-                        else None
+                    raw_encoding = next(
+                        (name for name in ("cf32_le", "f32_le") if name in encoding),
+                        None,
                     )
+                    metrics, error = measure(path, raw_encoding=raw_encoding)
+                    width = {"cf32_le": 8, "f32_le": 4}.get(raw_encoding)
                     if width:
                         metrics["measured_frames"] = metrics.get("frames", 0)
                         metrics["frames"] = state["bytes"] // (
@@ -304,11 +326,22 @@ class RunOutputs:
         width = 8 if "cf32_le" in encoding else 4 if "f32_le" in encoding else None
         if width and state["bytes"] % (width * metadata.get("channels", 1)):
             reasons.append("partial raw sample/frame at end of file")
-        if "json" in encoding:
+        if "json" in encoding or path.suffix.lower() == ".json":
             try:
-                with path.open() as stream:
-                    json.load(stream)
-            except (ValueError, UnicodeError) as error:
+                with path.open(encoding="utf-8") as stream:
+                    value = json.load(
+                        stream,
+                        parse_constant=_reject_json_number,
+                        parse_float=_finite_json_float,
+                    )
+                _validate_json_strings(value)
+            except InvalidOutputData:
+                raise
+            except UnicodeEncodeError as error:
+                raise InvalidOutputData(
+                    "JSON contains an unpaired Unicode surrogate"
+                ) from error
+            except (ValueError, RecursionError) as error:
                 reasons.append("invalid JSON: " + str(error))
         if any(name.startswith("wav_") for name in encoding):
             try:

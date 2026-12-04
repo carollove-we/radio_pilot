@@ -1,7 +1,9 @@
 """Real worker tests for single-generation, direct-destination Runner semantics."""
 
 import copy
+import json
 import os
+import struct
 import tempfile
 import time
 import unittest
@@ -356,6 +358,43 @@ class task_1234567890abcdef:
         result = self.executor(expected_frames=2).run()
         self.assertEqual("output_incomplete", result["outcome"])
 
+    def test_nonfinite_output_invalidates_artifact_but_preserves_report(self):
+        raw = struct.pack("<ff", 1.0, float("nan"))
+        result = self.executor(payload=raw).run()
+        self.assertEqual("executed", result["process_outcome"])
+        self.assertEqual("output_incomplete", result["outcome"])
+        self.assertEqual(["result"], result["incomplete_outputs"])
+        output = result["outputs"][0]
+        self.assertEqual("invalid", output["status"])
+        self.assertIn("non-finite cf32_le sample component (nan)", output["error"])
+        self.assertIn("byte offset 4", output["error"])
+        self.assertNotIn("metrics", output)
+        self.assertEqual(raw, self.target.read_bytes())
+        self.assertEqual(result, RunRecord(self.state).read(result["run_id"]))
+        json.dumps(result, allow_nan=False)
+
+    def test_raw_validation_reads_past_the_metrics_prefix_using_declared_encoding(self):
+        self.target = self.root / "values.bin"
+        context = self.context()
+        context["ir"]["assets"][0]["format"] = "f32_le"
+        outputs = RunOutputs(context)
+        offset = 2_000_000 * 4
+        with self.target.open("wb") as destination:
+            destination.seek(offset)
+            destination.write(struct.pack("<f", float("-inf")))
+        output = outputs.collect()["outputs"][0]
+        self.assertEqual("invalid", output["status"])
+        self.assertIn("non-finite f32_le sample component (-inf)", output["error"])
+        self.assertIn(f"byte offset {offset}", output["error"])
+
+    def test_large_finite_components_keep_finite_metrics(self):
+        outputs = RunOutputs(self.context())
+        self.target.write_bytes(struct.pack("<ffff", *(3e38,) * 4))
+        output = outputs.collect()["outputs"][0]
+        self.assertEqual("valid", output["status"])
+        self.assertGreater(output["metrics"]["peak_amplitude"], 3e38)
+        json.dumps(output, allow_nan=False)
+
     def test_truncated_wav_detected_even_when_header_claims_full_length(self):
         self.target = self.root / "target.wav"
         context = self.context()
@@ -478,8 +517,6 @@ class task_1234567890abcdef:
         self.assertNotIn("content_preview", stale["outputs"][0])
 
     def test_large_json_invalid_json_and_csv_outputs_are_bounded_properly(self):
-        import json
-
         from gnu_radio_execution.outputs import MAX_INLINE_BYTES, PREVIEW_BYTES
 
         self.target = self.root / "large.json"
@@ -510,10 +547,20 @@ class task_1234567890abcdef:
         self.assertEqual("incomplete", broken["status"])
         self.assertNotIn("content", broken)
 
-        for raw in (b'{"value": NaN}', b'{"value": 1e999}', b'{"key": "\\ud800"}'):
+        invalid_json_values = (
+            (b'{"value": NaN}', "non-finite JSON number: NaN"),
+            (b'{"value": Infinity}', "non-finite JSON number: Infinity"),
+            (b'{"value": 1e999}', "non-finite JSON number: 1e999"),
+            (b'{"key": "\\ud800"}', "unpaired Unicode surrogate"),
+        )
+        for raw, message in invalid_json_values:
             with self.subTest(raw=raw):
-                self.target.write_bytes(raw)
-                self.assertNotIn("content", outputs.collect()["outputs"][0])
+                self.target.write_bytes(b" " * (MAX_INLINE_BYTES + 1) + raw)
+                output = outputs.collect()["outputs"][0]
+                self.assertEqual("invalid", output["status"])
+                self.assertIn(message, output["error"])
+                self.assertNotIn("content", output)
+                self.assertNotIn("content_preview", output)
 
         self.target.write_bytes(json.dumps({"x" * (MAX_INLINE_BYTES + 1): 1}).encode())
         summary = outputs.collect()["outputs"][0]["content_summary"]

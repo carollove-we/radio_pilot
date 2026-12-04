@@ -4,7 +4,6 @@ export type Tab =
   | (typeof tabs)[number]
   | "TaskSpec"
   | "IR"
-  | "Execution"
   | "Generated GRC"
   | "Generated Python"
   | "Logs"

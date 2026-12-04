@@ -12,7 +12,7 @@ from pathlib import Path
 from gnu_radio_compile.bundle import module_path
 from gnu_radio_flowgraph_ir.current import write_pointer
 from gnu_radio_flowgraph_ir.paths import absolute_path
-from gnu_radio_validation import read_json
+from gnu_radio_validation import file_digest, read_json
 
 
 def run(request):
@@ -20,12 +20,18 @@ def run(request):
     stop, finished = threading.Event(), threading.Event()
     graph, app, waiter = None, None, None
     status = {
-        "constructed": False,
         "started": False,
         "stop_called": False,
         "wait_completed": False,
         "effective_configuration": [],
         "window_opened": False,
+    }
+
+    startup = status["startup"] = {
+        "phase": "input_validation" if request["inputs"] else "graph_construction",
+        "input_validation": "running" if request["inputs"] else "not_required",
+        "graph_construction": "pending" if request["inputs"] else "running",
+        "device_readback": "pending" if request.get("devices") else "not_required",
     }
 
     def interrupted(*_):
@@ -36,6 +42,22 @@ def run(request):
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
+        write_pointer(output / "lifecycle.json", status)
+        for item in request["inputs"]:
+            if stop.is_set():
+                return
+            if file_digest(absolute_path(item["path"])) != item["sha256"]:
+                raise ValueError("approved input changed")
+        if stop.is_set():
+            return
+        if request["inputs"]:
+            startup.update(
+                phase="graph_construction",
+                input_validation="passed",
+                inputs_verified_monotonic=time.monotonic(),
+                graph_construction="running",
+            )
+            write_pointer(output / "lifecycle.json", status)
         source = absolute_path(request["python_path"])
         data = source.read_bytes()
         if hashlib.sha256(data).hexdigest() != request["python_sha256"]:
@@ -47,12 +69,6 @@ def run(request):
             if hashlib.sha256(code).hexdigest() != digest:
                 raise ValueError(f"approved Python module hash changed: {name}")
             modules[path] = code
-        for item in request["inputs"]:
-            if (
-                hashlib.sha256(absolute_path(item["path"]).read_bytes()).hexdigest()
-                != item["sha256"]
-            ):
-                raise ValueError("approved input changed")
         if request["gui"]:
             from PyQt5 import Qt
 
@@ -66,13 +82,19 @@ def run(request):
         module.__file__ = str(source)
         exec(compile(data, str(source), "exec"), module.__dict__)  # noqa: S102 - verified generated graph
         graph = getattr(module, request["task_id"].replace("-", "_"))()
-        status["constructed"] = True
-        if request.get("devices"):
+        startup["graph_construction"] = "passed"
+        if request.get("devices") and not stop.is_set():
+            startup.update(phase="device_readback", device_readback="running")
+            write_pointer(output / "lifecycle.json", status)
             from gnu_radio_hardware.readback import effective_configuration
 
             status["effective_configuration"] = effective_configuration(
                 graph, request["devices"]
             )
+            startup["device_readback"] = "passed"
+        if stop.is_set():
+            return
+        startup["phase"] = "graph_start"
         status["activation_monotonic"] = time.monotonic()
         write_pointer(output / "lifecycle.json", status)
         if stop.is_set():

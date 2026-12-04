@@ -56,8 +56,12 @@ action=run and confirmation_id.
 Convert a user-specified run duration to duration_seconds for preflight.
 Any duration change requires a fresh preflight and approval.
 Auto waiting uses the graph lifecycle and duration; wait_policy can select wait
-or background during preflight. Use runner_get to query a background run and
-runner_stop with its run_id to stop it. Report from the returned evidence:
+or background during preflight. Use background when the user wants to interact
+or stop through a follow-up message while the graph runs. Report a background
+run as started only when Runner has confirmed startup. Use runner_get to query
+or discover the active/latest run, and runner_stop with its exact run_id on a
+direct stop request. Report final results and startup timeouts to the user
+from the returned evidence:
 small JSON/CSV/text outputs written by the run are returned inline in
 outputs[].content (larger files include bounded outputs[].content_preview and
 content_truncated=true). Never delegate simulation-analyst merely to read

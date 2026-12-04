@@ -319,6 +319,11 @@ it("opens a conversation's active design and exposes its original graph", async 
   await screen.findByLabelText("Agent message");
   fireEvent.click(screen.getByRole("button", { name: "Graph" }));
   expect(await screen.findByText("receiver-source")).toBeTruthy();
+  expect(screen.queryByText("Run flowgraph")).toBeNull();
+  expect(screen.queryByText("Stop flowgraph")).toBeNull();
+  expect(
+    vi.mocked(api).mock.calls.some(([path]) => /\/(hardware|execution)(\/|$)/.test(path)),
+  ).toBe(false);
   expect(
     (screen.getByLabelText("Current design") as HTMLSelectElement).value,
   ).toBe("task-design");

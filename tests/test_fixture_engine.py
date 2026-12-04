@@ -128,13 +128,30 @@ class FixtureEngineTests(unittest.TestCase):
                 np.testing.assert_array_equal(self.samples(declaration), expected)
 
     def test_fractional_delay_phase_and_zero_extension(self):
-        declaration = spec(
-            [
-                node("x", "values", values=[0, 1, 0], rate_hz=48000),
-                node("y", "delay", input="x", samples=0.5, mode="full"),
-            ]
+        cases = (
+            ([0, 1, 0], 0.5, "full", [0, 0.5, 0.5, 0]),
+            ([1, 2], 0.5, "full", [0.5, 1.5, 1]),
+            ([1, 2], 0.5, "same", [0.5, 1.5]),
+            (
+                [[1, -2], [2, 3]],
+                1.25,
+                "full",
+                [0, 0.75 - 1.5j, 1.75 + 1.75j, 0.5 + 0.75j],
+            ),
+            ([1, 2], 0, "same", [1, 2]),
+            ([1, 2], 2, "full", [0, 0, 1, 2]),
+            ([1, 2], 3.25, "same", [0, 0]),
         )
-        np.testing.assert_array_equal(self.samples(declaration), [0, 0.5, 0.5, 0])
+        for values, delay, mode, expected in cases:
+            with self.subTest(values=values, delay=delay, mode=mode):
+                declaration = spec(
+                    [
+                        node("x", "values", values=values, rate_hz=48000),
+                        node("y", "delay", input="x", samples=delay, mode=mode),
+                    ]
+                )
+                self.assertEqual(len(expected), infer(declaration)["sample_count"])
+                np.testing.assert_array_equal(self.samples(declaration), expected)
 
     def test_random_streams_are_seeded_and_independent_of_node_order(self):
         a = spec([node("noise", "noise", count=100_000, std=0.2)], seed=42)

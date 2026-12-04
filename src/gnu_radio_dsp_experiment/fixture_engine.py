@@ -471,18 +471,24 @@ def _evaluate_node(declaration, nodes, rate, seed, materialize, work):
                     delay, mode = number("samples", minimum=0), take("mode", "same")
                     if mode not in {"same", "full"}:
                         raise FixtureSpecError("delay mode must be same or full")
+                    whole = math.floor(delay)
+                    fraction = delay - whole
                     count += math.ceil(delay) if mode == "full" else 0
 
                     def fn():
-                        t = np.arange(count) - delay
-                        x = np.arange(item.count)
-                        result = np.interp(t, x, item.data.real, left=0, right=0)
-                        return (
-                            result
-                            if kind == "real"
-                            else result
-                            + 1j * np.interp(t, x, item.data.imag, left=0, right=0)
-                        )
+                        # The two weighted copies interpolate against zero at each end.
+                        result = np.zeros(count, dtype=item.data.dtype)
+                        size = min(item.count, count - whole)
+                        if size <= 0:
+                            return result
+                        result[whole : whole + size] = item.data[:size]
+                        if fraction:
+                            result[whole : whole + size] *= 1 - fraction
+                            tail = min(size, count - whole - 1)
+                            result[whole + 1 : whole + 1 + tail] += (
+                                item.data[:tail] * fraction
+                            )
+                        return result
                 else:
                     taps, mode = source("taps", {"taps", "real"}), take("mode", "full")
                     if not taps.count or taps.rate_hz not in {None, node_rate}:

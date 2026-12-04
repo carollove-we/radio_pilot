@@ -1,11 +1,11 @@
 
-from .current_workflow import submit_current
 import hashlib
 import json
 import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -13,12 +13,14 @@ from gnu_radio_dsp_experiment import DspExperimentWorkflow
 from gnu_radio_execution import FinalFlowgraphExecutor
 from gnu_radio_execution.executor import execution_outcome, host_process
 from tests.test_dsp_experiment import (
-    _ready_original,
     _document,
+    _ready_original,
     _review,
     _review_after_read,
 )
 from tests.test_simulation import _fixture, _installed_grc
+
+from .current_workflow import submit_current
 
 
 class HostProcessTests(unittest.TestCase):
@@ -76,6 +78,45 @@ class task_1234567890abcdef:
             self.assertTrue(result["timed_out"])
             self.assertNotEqual(0, result["exit_code"])
             self.assertIn("started", Path(result["stdout_log"]).read_text())
+
+    def test_separate_startup_and_input_deadlines_publish_the_active_phase(self):
+        cases = [
+            ("input_validation", "running", "pending", "pending", "input_validation"),
+            ("device_readback", "passed", "passed", "running", "startup"),
+        ]
+        for phase, inputs, construction, readback, deadline in cases:
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                startup = {
+                    "phase": phase,
+                    "input_validation": inputs,
+                    "graph_construction": construction,
+                    "device_readback": readback,
+                }
+                if inputs == "passed":
+                    startup["inputs_verified_monotonic"] = time.monotonic()
+                (root / "lifecycle.json").write_text(json.dumps({
+                    "started": False, "startup": startup
+                }))
+                result = host_process(
+                    [sys.executable, "-c", "import time;time.sleep(30)"],
+                    root,
+                    None,
+                    threading.Event(),
+                    startup_timeout=0.5,
+                    input_timeout=0.8,
+                    has_devices=True,
+                )
+                self.assertTrue(result["timed_out"])
+                self.assertFalse(result["duration_reached"])
+                self.assertEqual({
+                    "phase": phase,
+                    "deadline": deadline,
+                    "limit_seconds": 0.8 if deadline == "input_validation" else 0.5,
+                    "input_validation": inputs,
+                    "graph_construction": construction,
+                    "device_readback": readback,
+                }, result["startup_timeout"])
 
     def test_stop_interrupts_execution_without_waiting_for_timeout(self):
         with tempfile.TemporaryDirectory() as directory:

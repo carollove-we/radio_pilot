@@ -316,21 +316,29 @@ class Runtime:
             )
         return result
 
+    async def wait_for_start(self, task_id, run):
+        return await self._active_run(task_id, run, wait_for_start=True)
+
     async def get_run(self, task_id, run_id=None):
         run = self.graph_runs.get(task_id)
         if run is not None and (run_id is None or run.run_id == run_id):
-            if run.job.done():
-                return {"status": "finished", **await self.wait_with_logs(task_id, run)}
-            current = self._running_state(task_id, run)
-            if current["status"] == "finished":
-                return {"status": "finished", **await self.wait_with_logs(task_id, run)}
-            return {
-                **current,
-                "logs": await asyncio.to_thread(
-                    self._log_tails, task_id, run.mode, run.run_id, True
-                ),
-            }
+            return await self._active_run(task_id, run)
         return await asyncio.to_thread(self._stored_run, task_id, run_id)
+
+    async def _active_run(self, task_id, run, *, wait_for_start=False):
+        while not run.job.done():
+            current = await asyncio.to_thread(self._running_state, task_id, run)
+            if current["status"] == "finished":
+                break
+            if not wait_for_start or current["status"] != "starting":
+                return {
+                    **current,
+                    "logs": await asyncio.to_thread(
+                        self._log_tails, task_id, run.mode, run.run_id, True
+                    ),
+                }
+            await asyncio.wait({run.job}, timeout=0.1)
+        return {"status": "finished", **await self.wait_with_logs(task_id, run)}
 
     def _running_state(self, task_id, run):
         record = RunRecord(self.tasks.artifacts.state(task_id))
@@ -373,6 +381,7 @@ class Runtime:
         persisted = report.get("status") is not None
         if persisted:
             record.read(report["run_id"])
+        timeout = (report.get("runtime") or {}).get("startup_timeout")
         return {
             "task_id": task_id,
             "run_id": report.get("run_id"),
@@ -388,6 +397,7 @@ class Runtime:
             "report_path": "runner/report.json" if persisted else None,
             "record_directory": report.get("record_directory"),
             "error": report.get("error") or report.get("output_error"),
+            **({"startup_timeout": timeout} if timeout else {}),
             "logs": self._log_tails(task_id, mode, report["run_id"])
             if persisted
             else {},

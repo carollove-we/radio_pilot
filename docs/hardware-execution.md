@@ -10,17 +10,11 @@
   → Hardware Runtime Report
 ```
 
-前端 Execution 页识别硬件 IR，显示 Hardware Preflight、七项证据、设备配置、批准复选框、运行与停止按钮，以及运行报告。通过预检不会自动批准或启动硬件。含 TX 的图需要额外勾选发射确认。Agent 负责设计、诊断与分析。Planner 的 `release` 交付通过 DSP 审查和离线实验的代码，实机验收以当前设计的运行报告为准。
+在 Agent 对话中要求运行选中的已交付流图，例如「运行当前流图 30 秒」。Planner 通过 `gnu-radio-runner_run` 发起预检，在 OpenCode 原生确认中展示输入、输出路径、写入方式和指定的运行时长。用户选择 **Approve run**，含 TX 时还需选择 **Approve RF transmit**。后端绑定本轮答复、确认 ID 和当前设计。预检失败、拒绝、过期或已用确认都会阻止启动。
 
-也可在 Agent 中要求 Planner 运行选中的已交付流图。Planner 通过 `gnu-radio-runner_run` 发起预检，用 OpenCode 原生问题等待用户选择 **Approve run**。含 TX 的图还须选择 **Approve RF transmit**。后端核对同一对话轮中的答复、确认 ID 和当前设计，再交给同一个 Runner。失败预检、拒绝、过期或已用确认均不能启动。运行报告和停止按钮仍在 Execution 页。纯软件流图在询问前核对交付和运行条件。
+默认等待有限流图或有时限的运行结束。后台运行在 `graph.start()` 成功后返回 `run_id`，供对话中的查询或停止请求使用。正式启动前的超时返回输入校验、流图构建和设备读回状态。用户可要求 Planner 读取当前报告或停止流图，Planner 用 `gnu-radio-runner_get` 或 `gnu-radio-runner_stop` 获取结果后汇报。停止等待清理和报告写入，返回本次结果和 stdout、stderr，工具每个输出流最多返回末尾 8 KiB。
 
-在 Agent 中可以直接指定运行时长，例如“运行当前流图 30 秒”。Planner 在 `action=preflight` 时设置 `duration_seconds`，并在原生确认问题中展示时长。Execution 页的 **Run duration (seconds)** 接受相同设置，软件和硬件流图均支持小数秒。留空时根据流图自然结束、窗口关闭或 Stop 停止。
-
-预检结果列出项目 Python、设计代次、读取的文件及交付路径。Agent 的 `action=run` 在有已批准时长时等待本次运行写完报告，再返回 `finished`、实际结束状态和日志。流图自然结束或从 Execution 提前停止时也会返回。没有时长时，Runner 接单后立即返回 `started` 和 `run_id`。Execution 页的启动按钮仍即时返回接单状态。
-
-Planner 使用 `gnu-radio-runner_stop` 停止当前设计的运行。工具等待清理和报告写入后，返回该次运行的结果、`stdout`、`stderr` 和日志路径。每个输出流最多返回末尾 8 KiB，完整日志仍存于该次运行的 Artifacts。
-
-新交付流图的文件输出由 GRC 字符串参数绑定。Runner 为每个 `run_id` 分配独立捕获目录，收齐非空文件并计算 SHA-256 后才发布到交付路径。报告分别记录 `process_outcome`、`output_status` 和缺失资产 ID。已交付的固定路径流图继续使用其获批路径，按运行前后的文件状态识别旧产物。
+输出直接写入 IR 声明的路径。Runner 按运行前后的文件状态区分新产物与旧文件，收尾报告分别记录进程结论、产物状态和缺失资产。当前报告及完整日志的目录约定见 [Runner](runner.md)。
 
 ## 恢复设计与离线验证
 
@@ -141,7 +135,7 @@ hardware-approvals/<ID>.consumed.json        消费记录
 - 完整获审查 UHD IR：离线核心实验预测通过、完整原图编译成功；针对不存在的序列号，真实 UHD 驱动预检报告无法访问设备，批准被阻止。此负例的设备扫描与审查资料为测试夹具，不代表本机存在 USRP。
 - 硬件 runner 生命周期：用真实 GNU Radio 的离线替身流图验证启动、stop/wait、停止、超时和报告；替身的硬件能力为模拟，未产生 RF 收发。
 - 本机真实 RTL-SDR：通过 gr-soapy + SoapySDRUtil 路径完成七项只读能力检查。被检查请求为 RX 通道 0、100 MHz、2.4 MS/s；频率查询范围为 23.999 MHz–1.764001 GHz，采样率查询范围为 225001–300000 与 900001–3200000 S/s。查询进程使用 `.venv/bin/python`、当前 UID；没有调用设置频率、设置采样率或 start，没有开始采集。原始只读检查结果留在忽略的 `.cache/hardware-readonly-check/`。
-- 在线 WebUI 已加载全部硬件 API；数字 `1` 不能冒充明确的布尔批准。没有为上述 RTL-SDR 创建执行批准，也没有运行实际硬件流图。实际采集/发射仍需操作者在前端批准具体获审查流图。
+- 在线 WebUI 已加载全部硬件 API；数字 `1` 不能冒充明确的布尔批准。没有为上述 RTL-SDR 创建执行批准，也没有运行实际硬件流图。实际采集或发射仍由操作者在 Agent 对话中批准具体已审查流图。
 
 ## 2026-10-12 实际接收验证
 
@@ -149,5 +143,4 @@ hardware-approvals/<ID>.consumed.json        消费记录
 
 Planner 的等待方式与时限分离，默认等待有限／定时图；持续／未知图返回运行 ID。
 后台结果由 `gnu-radio-runner_get` 读取，停止工具必须指定同一 `run_id`。
-Execution 的停止请求 JSON 为 `{ "run_id": "hardware-run-…" }`；等待设备清理并返回日志。
 对最近一次已结束运行重复停止返回该次结果；新运行开始后，旧 ID 的查询和停止都返回 `RUN_EXPIRED`（HTTP 410）。

@@ -40,6 +40,29 @@ from .outputs import RunOutputs, output_contracts
 from .records import RunRecord, validate_output_destination
 
 COMPLETED_OUTCOMES = {"executed", "duration_reached"}
+STARTUP_TIMEOUTS = {"software": 10, "hardware": 30}
+
+
+def _worker_lifecycle(directory):
+    try:
+        return _json(directory / "lifecycle.json")
+    except FileNotFoundError:
+        return {}
+
+
+def _published_lifecycle(value):
+    return {key: item for key, item in value.items() if key != "startup"}
+
+
+def _startup_diagnostic(startup, deadline, limit):
+    return {
+        "phase": startup.get("phase", "worker_launch"),
+        "deadline": deadline,
+        "limit_seconds": limit,
+        "input_validation": startup.get("input_validation", "pending"),
+        "graph_construction": startup.get("graph_construction", "pending"),
+        "device_readback": startup.get("device_readback", "pending"),
+    }
 
 
 def host_process(
@@ -52,8 +75,11 @@ def host_process(
     duration_seconds=None,
     log_directory=None,
     lifecycle_callback=None,
+    startup_timeout=None,
+    input_timeout=None,
+    has_devices=False,
 ):
-    """Supervise a host command, optionally timing a flowgraph from activation."""
+    """Supervise a host command with independent startup and activation deadlines."""
     env = {
         name: os.environ[name]
         for name in (
@@ -74,9 +100,11 @@ def host_process(
     started = time.monotonic()
     timeout_at = started + timeout if timeout is not None else float("inf")
     duration_at = float("inf")
+    needs_startup = startup_timeout is not None
     offsets = [0, 0]
     decoders = [codecs.getincrementaldecoder("utf-8")("replace") for _ in range(2)]
     reason = None
+    startup_diagnostic = None
     with (
         (logs / "stdout.log").open("w+b") as out,
         (logs / "stderr.log").open("w+b") as err,
@@ -118,19 +146,42 @@ def host_process(
                 if stop.is_set():
                     reason = "stopped"
                     break
-                if duration_seconds is not None and duration_at == float("inf"):
-                    try:
-                        activation = _json(cwd / "lifecycle.json").get(
-                            "activation_monotonic"
-                        )
-                    except FileNotFoundError:
-                        activation = None
-                    if activation is not None:
+                startup_at = float("inf")
+                lifecycle = {}
+                if needs_startup or (
+                    duration_seconds is not None and duration_at == float("inf")
+                ):
+                    lifecycle = _worker_lifecycle(cwd)
+                    activation = lifecycle.get("activation_monotonic")
+                    if duration_seconds is not None and activation is not None:
                         duration_at = activation + duration_seconds
-                remaining = min(timeout_at, duration_at) - time.monotonic()
+                if lifecycle.get("started"):
+                    needs_startup = False
+                if needs_startup:
+                    startup = {
+                        "input_validation": "not_required" if input_timeout is None else "pending",
+                        "device_readback": "pending" if has_devices else "not_required",
+                        **lifecycle.get("startup", {}),
+                    }
+                    inputs_verified = startup.get("inputs_verified_monotonic")
+                    if input_timeout is not None and inputs_verified is None:
+                        deadline, limit = "input_validation", input_timeout
+                        startup_at = started + limit
+                    else:
+                        deadline, limit = "startup", startup_timeout
+                        startup_at = (inputs_verified or started) + limit
+                remaining = min(timeout_at, duration_at, startup_at) - time.monotonic()
                 if remaining <= 0:
+                    if needs_startup and startup_at <= min(timeout_at, duration_at):
+                        startup_diagnostic = _startup_diagnostic(startup, deadline, limit)
+                    elif needs_startup and duration_at < timeout_at:
+                        startup_diagnostic = _startup_diagnostic(
+                            startup, "duration_before_start", duration_seconds
+                        )
                     reason = (
-                        "duration_reached" if duration_at < timeout_at else "timed_out"
+                        "duration_reached"
+                        if startup_diagnostic is None and duration_at < timeout_at
+                        else "timed_out"
                     )
                     break
                 stop.wait(min(remaining, 0.05 if duration_seconds is not None else 0.1))
@@ -144,6 +195,7 @@ def host_process(
         "timed_out": reason == "timed_out",
         "stopped": reason == "stopped",
         "duration_reached": reason == "duration_reached",
+        **({"startup_timeout": startup_diagnostic} if startup_diagnostic else {}),
         "elapsed_seconds": time.monotonic() - started,
         "execution_mode": "host_direct",
         "python_executable": command[0],
@@ -470,7 +522,7 @@ class FinalFlowgraphExecutor:
                 def progress():
                     path = directory / "lifecycle.json"
                     if path.is_file():
-                        value = _json(path)
+                        value = _published_lifecycle(_json(path))
                         if value != report.get("lifecycle"):
                             report.update(
                                 lifecycle=value,
@@ -486,6 +538,12 @@ class FinalFlowgraphExecutor:
                             with task_state_lock(self.state):
                                 record.save(report)
 
+                inputs = context["inputs"]
+                input_timeout = (
+                    min(300, 10 + sum(item["bytes"] for item in inputs) / (32 * 1024**2))
+                    if inputs
+                    else None
+                )
                 runtime = host_process(
                     [
                         context.get("python_executable") or project_python(),
@@ -501,13 +559,18 @@ class FinalFlowgraphExecutor:
                     duration_seconds=self.duration_seconds,
                     log_directory=record.directory,
                     lifecycle_callback=progress,
+                    startup_timeout=STARTUP_TIMEOUTS[mode],
+                    input_timeout=input_timeout,
+                    has_devices=bool(context.get("devices")),
                 )
-                lifecycle = (
-                    _json(directory / "lifecycle.json")
-                    if (directory / "lifecycle.json").is_file()
-                    else None
-                )
+                lifecycle = _published_lifecycle(_worker_lifecycle(directory)) or None
                 outcome = execution_outcome(runtime, lifecycle)
+                error = (lifecycle or {}).get("error")
+                if diagnostic := runtime.get("startup_timeout"):
+                    error = (
+                        f"Runner timed out in {diagnostic['phase']} "
+                        f"({diagnostic['deadline']} limit {diagnostic['limit_seconds']:g} seconds)"
+                    )
             except Exception as exception:  # noqa: BLE001 - persist all unexpected startup/supervisor failures
                 error = f"{type(exception).__name__}: {exception}"
                 outcome = (
@@ -519,14 +582,20 @@ class FinalFlowgraphExecutor:
                 )
                 with (record.directory / "stderr.log").open("a") as stream:
                     stream.write(traceback.format_exc())
-                if (directory / "lifecycle.json").is_file():
-                    lifecycle = _json(directory / "lifecycle.json")
+                lifecycle = _published_lifecycle(_worker_lifecycle(directory)) or None
             process_outcome = outcome
+            # Avoid retrying slow input I/O when an interrupted worker never
+            # reached activation. The approval gates already checked the inputs.
+            interrupted_before_activation = (
+                process_outcome in {"stopped", "timed_out"}
+                and not (lifecycle or {}).get("activation_monotonic")
+            )
             try:
-                for item in context["inputs"]:
-                    path = absolute_path(item["path"])
-                    if not path.is_file() or _sha256(path) != item["sha256"]:
-                        outcome = "input_changed"
+                if not interrupted_before_activation:
+                    for item in context["inputs"]:
+                        path = absolute_path(item["path"])
+                        if not path.is_file() or _sha256(path) != item["sha256"]:
+                            outcome = "input_changed"
                 entry = absolute_path(compiled["python_path"])
                 if not entry.is_file() or _sha256(entry) != compiled["python_sha256"]:
                     outcome = "artifact_changed"
@@ -537,7 +606,8 @@ class FinalFlowgraphExecutor:
                 with task_state_lock(self.state):
                     require_current_ir(self.state, ir_id)
                     require_task_epoch(self.state, self.expected_epoch)
-                    verify_after()
+                    if not interrupted_before_activation:
+                        verify_after()
             except (OSError, ValueError):
                 outcome = "stale_evidence"
             try:

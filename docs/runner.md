@@ -1,6 +1,10 @@
 # Runner 记录和文件输出
 
-软件和硬件运行共用执行、进程清理和文件核验实现。交付、IR、session/task/epoch 的审批门禁保持不变；硬件仍需预检、明确批准及 TX 单独批准。
+软件和硬件运行共用执行、进程清理和文件核验。审批绑定交付、IR 和 session/task/epoch。硬件仍需预检、明确批准及 TX 单独批准。Web 中通过 Agent 对话提出运行、停止或获取报告，由 Planner 调用 Runner 工具并反馈结果。
+
+Worker 的启动上限默认为软件 10 秒、硬件 30 秒，覆盖流图构建、设备读回和 `graph.start()`。Worker 对已批准输入的复核采用分块哈希，预算为 `min(300, 10 + 输入总字节数 / 32 MiB)` 秒；复核完成后开始计算启动上限。预检及批准校验各自先行。指定的运行时长从调用 `graph.start()` 前计时，限制设备可能已激活但启动调用尚未返回的时间。后台启动只在该调用成功后返回运行中，提前结束则返回最终结果。
+
+启动超时后的工具结果包含 `startup_timeout`，记录超时阶段、触发的时限及输入校验、流图构建和设备读回的状态。正常结果省略该字段。启动前收到停止信号也会清理并返回该次运行的日志和报告。
 
 运行根目录默认为 `.cache/gnu-radio-agent/runs`，每个任务的运行记录为：
 
@@ -32,14 +36,14 @@ IR 输出 asset 的 `format` 与 `metadata` 定义文件约定。支持的可选
 | `channels` | 正整数；核验原始数据帧对齐或 WAV 通道数 |
 | `sample_rate_hz` | WAV 采样率；裸 IQ 文件自身不包含采样率，不能据此声称已实测采样率 |
 
-另外检查原始 CF32/F32 数据帧对齐、WAV 头与负载一致性、JSON 可解析性。对本次新写入的 JSON/CSV/TXT 文本输出，8 KiB 以内直接随 `outputs[].content` 返回解析后的对象或文本（`content_truncated: false`）；超过 8 KiB 仅返回有界预览 `content_preview`（及中小 JSON 的顶层结构摘要 `content_summary`，`content_truncated: true`），不复制目标产物到内部目录。格式有效与实测指标不等同于 DSP 或 RF 验收；未声明长度时，不能仅凭非空文件证明全部样本被消费。异常退出后的文件完整性未确认时标记 `incomplete`。
+另外检查原始 CF32/F32 数据帧对齐、WAV 头与负载一致性、JSON 可解析性。CF32/F32 文件逐块检测非有限样本，发现后将产物标为 `invalid`，在 `outputs[].error` 中给出首个异常分量的字节偏移。JSON 中的非有限数字及未配对的 Unicode 代理项也标为 `invalid`。原始文件保留，报告记录错误。对本次新写入的 JSON/CSV/TXT 文本输出，8 KiB 以内直接随 `outputs[].content` 返回解析后的对象或文本（`content_truncated: false`）；超过 8 KiB 仅返回有界预览 `content_preview`（及中小 JSON 的顶层结构摘要 `content_summary`，`content_truncated: true`），不复制目标产物到内部目录。格式有效与实测指标不等同于 DSP 或 RF 验收；未声明长度时，不能仅凭非空文件证明全部样本被消费。异常退出后的文件完整性未确认时标记 `incomplete`。
 
 报告字段分别表达执行和文件状态：
 
 | 字段 | 常见值 |
 |---|---|
 | `status` | `starting`、`running`、`awaiting_window_close`、`finished` |
-| `process_outcome` | `executed`、`duration_reached`、`stopped`、`runtime_failed`、`blocked` |
+| `process_outcome` | `executed`、`duration_reached`、`stopped`、`timed_out`、`runtime_failed`、`blocked` |
 | 每个输出的 `status` | `valid`、`missing`、`unchanged`、`incomplete`、`invalid` |
 | `output_status` | `none`、`valid`、`missing`、`incomplete` |
 | `outcome` | 原有整体结果；正常退出但文件缺失为 `output_missing`，不完整为 `output_incomplete` |

@@ -1,15 +1,17 @@
 """Run finite streams once, observe background runs, and stop only their owner."""
 
 import copy
+import hashlib
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, patch
 
-from gnu_radio_execution import FinalFlowgraphExecutor
-from gnu_radio_execution.records import RunRecord
-from gnu_radio_execution.lifecycle import graph_lifecycle, waiting_policy
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
-from tests import test_web, test_hardware_api
+from gnu_radio_execution import FinalFlowgraphExecutor
+from gnu_radio_execution.lifecycle import graph_lifecycle, waiting_policy
+from gnu_radio_execution.records import RunRecord
+from tests import test_hardware_api, test_web
 
 
 def graph(repeat=False):
@@ -114,10 +116,20 @@ class RunnerLifecycleApiTests(unittest.TestCase):
     setUp = test_web.WebApiTests.setUp
     tearDown = test_web.WebApiTests.tearDown
 
-    def setup_runner(self, finite):
+    def setup_runner(self, finite, *, stall_start=False):
         context = test_hardware_api.HardwareApiTests.context(self, finite=finite)
+        if stall_start:
+            source = self.root / "surrogate.py"
+            code = source.read_text() + (
+                "\n    def start(self):\n"
+                "        print('start called', flush=True)\n"
+                "        __import__('time').sleep(60)\n"
+            )
+            source.write_text(code)
+            context["compiled"]["python_sha256"] = hashlib.sha256(code.encode()).hexdigest()
         context.update(
             hardware=False,
+            devices=[],
             ir=graph(repeat=not finite),
             delivery={"experiment_id": "exp-test"},
         )
@@ -220,7 +232,9 @@ class RunnerLifecycleApiTests(unittest.TestCase):
     def test_background_eof_can_be_queried_and_old_stop_does_not_touch_next_run(self):
         self.setup_runner(finite=True)
         first = self.start(wait_policy="background")
-        self.assertIn(first["status"], {"starting", "running", "finished"})
+        self.assertIn(first["status"], {"running", "finished"})
+        self.assertTrue(first["lifecycle"]["started"])
+        self.assertNotIn("startup_timeout", first)
         for _ in range(100):
             result = self.call("get", run_id=first["run_id"]).json()
             if result["status"] == "finished":
@@ -256,14 +270,11 @@ class RunnerLifecycleApiTests(unittest.TestCase):
         self.setup_runner(finite=False)
         result = self.start()
         self.assertEqual("background", result["wait_policy"])
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            active = self.call("get", run_id=result["run_id"]).json()
-            if active["status"] == "running":
-                break
-            time.sleep(0.03)
-        self.assertEqual("running", active["status"])
-        self.assertIn("stdout", active["logs"])
+        self.assertEqual("running", result["status"])
+        self.assertTrue(result["lifecycle"]["started"])
+        self.assertNotIn("startup_timeout", result)
+        self.assertNotIn("startup", result["lifecycle"])
+        self.assertIn("stdout", result["logs"])
         self.bridge.statuses[self.task] = "idle"
         message = self.client.post(
             self.url + "/messages", json={"text": "Stop the flowgraph"}
@@ -287,7 +298,60 @@ class RunnerLifecycleApiTests(unittest.TestCase):
         self.bridge.statuses[self.task] = "running"
         stopped = self.call("stop", run_id=result["run_id"])
         self.assertEqual(200, stopped.status_code, stopped.text)
-        self.assertEqual("stopped", stopped.json()["outcome"])
+        result = stopped.json()
+        self.assertEqual("stopped", result["outcome"])
+        self.assertTrue(result["lifecycle"]["stop_called"])
+        self.assertTrue(result["lifecycle"]["wait_completed"])
+        self.assertTrue(result["logs"]["stdout"]["path"])
+        self.assertEqual(result, self.call("stop", run_id=result["run_id"]).json())
+
+    def test_start_timeout_returns_diagnostics_instead_of_background_success(self):
+        self.setup_runner(finite=False, stall_start=True)
+        result = self.start(wait_policy="background", duration_seconds=0.05)
+        self.assertEqual("finished", result["status"])
+        self.assertEqual("timed_out", result["outcome"])
+        self.assertFalse(result["lifecycle"]["started"])
+        self.assertEqual(
+            {
+                "phase": "graph_start",
+                "deadline": "duration_before_start",
+                "limit_seconds": 0.05,
+                "input_validation": "not_required",
+                "graph_construction": "passed",
+                "device_readback": "not_required",
+            },
+            result["startup_timeout"],
+        )
+        self.assertIn("start called", result["logs"]["stdout"]["content"])
+        self.assertEqual(
+            result["startup_timeout"],
+            self.call("get", run_id=result["run_id"]).json()["startup_timeout"],
+        )
+
+    def test_stop_while_background_call_awaits_start_returns_the_same_report(self):
+        self.setup_runner(finite=False, stall_start=True)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            launch = pool.submit(self.start, wait_policy="background")
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                active = self.call("get").json()
+                lifecycle = active.get("lifecycle") or {}
+                if lifecycle.get("activation_monotonic"):
+                    break
+                time.sleep(0.03)
+            self.assertEqual("starting", active["status"])
+            self.assertFalse(launch.done())
+            stopped = self.call("stop", run_id=active["run_id"])
+            self.assertEqual(200, stopped.status_code, stopped.text)
+            result = stopped.json()
+            self.assertEqual("stopped", result["process_outcome"])
+            self.assertFalse(result["lifecycle"]["started"])
+            self.assertNotIn("startup_timeout", result)
+            self.assertIn("start called", result["logs"]["stdout"]["content"])
+            self.assertEqual(
+                {"wait_policy": "background", **result},
+                launch.result(timeout=5),
+            )
 
     def test_failed_start_diagnostics_survive_runtime_recreation(self):
         from gnu_radio_web.runtime import Runtime

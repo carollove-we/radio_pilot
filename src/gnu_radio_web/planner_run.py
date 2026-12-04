@@ -1,11 +1,11 @@
 """Bind a Planner execution request to a fresh native OpenCode question answer."""
 
-from dataclasses import dataclass
 import time
+from dataclasses import dataclass
 from uuid import uuid4
 
-from gnu_radio_flowgraph_ir.current import task_state_lock
 from gnu_radio_execution.lifecycle import waiting_policy
+from gnu_radio_flowgraph_ir.current import task_state_lock
 from gnu_radio_review.designs import DesignStore, conversation_state
 from gnu_radio_review.planner_stage import stage_context
 
@@ -34,7 +34,7 @@ class PendingRun:
 @dataclass(frozen=True)
 class WaitingRun:
     run: GraphRun
-    duration_seconds: float | None
+    wait_policy: str
 
 
 def _question(header, text, approval, description):
@@ -375,10 +375,4 @@ class PlannerRun:
                 from_planner=True,
                 expected_plan=pending.plan,
             )
-        duration = pending.target.duration_seconds
-        if pending.wait_policy == "wait":
-            return WaitingRun(run, duration)
-        return {
-            "wait_policy": "background",
-            **await self.runtime.get_run(task_id, run.run_id),
-        }
+        return WaitingRun(run, pending.wait_policy)

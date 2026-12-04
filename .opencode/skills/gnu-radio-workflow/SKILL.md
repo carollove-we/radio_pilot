@@ -157,8 +157,10 @@ requires a new preflight and approval. If awaiting_confirmation, pass question_a
 unchanged to the native question tool. After the operator explicitly approves
 every choice, call runner_run with action=run and the confirmation_id. TX also
 requires separate RF transmission approval. Auto waiting returns the final logs for
-finite graphs and timed runs; other runs return starting/running and run_id.
-Set wait_policy=wait or background during preflight when intent requires it.
+finite graphs and timed runs. Background calls wait for successful startup and
+return the run_id, or return the final report if the run ends first.
+Choose wait_policy during preflight. Use background when the operator wants to
+send more messages while the graph runs.
 completion_policy controls EOF versus keeping a Qt window open. A time limit is
 independent of waiting. Unknown/custom graph completion uses background by default.
 Use runner_get to discover the active/latest run or query its current run_id;
@@ -173,8 +175,9 @@ Partial files are kept on failure.
 Declare output asset metadata.allow_empty=true when an empty result is valid;
 expected_bytes or expected_frames can express a known finite output length.
 Check output_status, missing_outputs and incomplete_outputs separately from the
-process outcome. Runs and manual stop controls also appear under Execution. Use
-the Runner report for requested hardware acceptance criteria.
+process outcome. Report the final result to the user from the Runner tools.
+A startup timeout includes the input validation, graph construction and device
+readback states. Use the Runner report for requested hardware acceptance criteria.
 
 For native task, use the suggested stage or prompt JSON with stage and a short goal.
 Formal stages are original_review, experiment_design, experiment_review and

@@ -4,6 +4,12 @@ import wave
 from pathlib import Path
 from typing import Any
 
+_RAW_OBSERVATION_COMPONENTS = 2_000_000
+
+
+class InvalidOutputData(ValueError):
+    """The output contains a value its format or report cannot represent."""
+
 
 def wav_metrics(path: Path) -> dict[str, Any]:
     with wave.open(str(path), "rb") as stream:
@@ -32,7 +38,7 @@ def wav_metrics(path: Path) -> dict[str, Any]:
         values = samples.astype(np.float64) / 32768.0
         result.update(
             {
-                "measured_frames": int(len(values)),
+                "measured_frames": len(values),
                 "peak_amplitude": float(np.max(np.abs(values))),
                 "rms_amplitude": float(np.sqrt(np.mean(values * values))),
                 "mean_amplitude": float(np.mean(values)),
@@ -49,18 +55,39 @@ def wav_metrics(path: Path) -> dict[str, Any]:
         return result
 
 
-def raw_metrics(path: Path) -> dict[str, Any]:
-    """Small, format-labelled observations; these are not an automatic DSP verdict."""
-    if path.suffix.lower() == ".wav":
-        return wav_metrics(path)
-    if path.suffix.lower() not in {".f32", ".cf32"}:
+def raw_metrics(path: Path, *, raw_encoding: str | None = None) -> dict[str, Any]:
+    """Validate raw samples throughout the file and measure a bounded prefix."""
+    suffix = path.suffix.lower()
+    if raw_encoding is None:
+        if suffix == ".wav":
+            return wav_metrics(path)
+        raw_encoding = {".f32": "f32_le", ".cf32": "cf32_le"}.get(suffix)
+    if raw_encoding not in {"f32_le", "cf32_le"}:
         return {}
     import numpy as np
 
-    values = np.fromfile(path, dtype="<f4", count=2_000_000)
-    if path.suffix.lower() == ".cf32":
-        if len(values) % 2:
-            values = values[:-1]
+    prefix = None
+    offset = 0
+    with path.open("rb") as stream:
+        while (
+            chunk := np.fromfile(stream, dtype="<f4", count=_RAW_OBSERVATION_COMPONENTS)
+        ).size:
+            invalid = ~np.isfinite(chunk)
+            if invalid.any():
+                first = int(invalid.argmax())
+                raise InvalidOutputData(
+                    f"non-finite {raw_encoding} sample component ({chunk[first]}) "
+                    f"at byte offset {offset + first * chunk.itemsize}"
+                )
+            if prefix is None:
+                prefix = chunk
+            offset += chunk.nbytes
+    if prefix is None:
+        return {"frames": 0}
+    # Widen before computing a complex magnitude or accumulating a mean.
+    values = prefix.astype(np.float64)
+    if raw_encoding == "cf32_le":
+        values = values[: len(values) - len(values) % 2]
         values = values[::2] + 1j * values[1::2]
     if not len(values):
         return {"frames": 0}
@@ -68,13 +95,17 @@ def raw_metrics(path: Path) -> dict[str, Any]:
     return {
         "frames": len(values),
         "peak_amplitude": float(magnitudes.max()),
-        "rms_amplitude": float(np.sqrt(np.mean(magnitudes.astype(np.float64) ** 2))),
+        "rms_amplitude": float(np.sqrt(np.mean(magnitudes**2))),
         "mean_amplitude": float(np.mean(values.real)),
     }
 
 
-def measure(path: Path) -> tuple[dict[str, Any], str | None]:
+def measure(
+    path: Path, *, raw_encoding: str | None = None
+) -> tuple[dict[str, Any], str | None]:
     try:
-        return raw_metrics(path), None
+        return raw_metrics(path, raw_encoding=raw_encoding), None
+    except InvalidOutputData:
+        raise
     except (OSError, ValueError, EOFError, wave.Error) as error:
         return {}, str(error)

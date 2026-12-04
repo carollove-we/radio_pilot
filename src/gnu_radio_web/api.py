@@ -327,11 +327,14 @@ def routes(tasks, runtime, spawn):
         async with tasks.locks.setdefault(task_id, asyncio.Lock()):
             result = await planner_run.handle(task_id, request)
         if isinstance(result, WaitingRun):
-            logs = await runtime.wait_with_logs(task_id, result.run)
+            if result.wait_policy == "background":
+                return {
+                    "wait_policy": "background",
+                    **await runtime.wait_for_start(task_id, result.run),
+                }
             return {
                 "status": "finished",
-                "duration_seconds": result.duration_seconds,
-                **logs,
+                **await runtime.wait_with_logs(task_id, result.run),
             }
         return result
 

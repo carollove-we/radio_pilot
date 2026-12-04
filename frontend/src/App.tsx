@@ -12,7 +12,6 @@ import { Experiment, ExperimentResults } from "./Experiment";
 import { DesignSelector } from "./DesignSelector";
 import { Variables } from "./Variables";
 import { ApiSettings } from "./ApiSettings";
-import { Execution } from "./Execution";
 import { LlmUsage } from "./LlmUsage";
 import { Sidebar } from "./Sidebar";
 import { Composer } from "./Composer";
@@ -178,8 +177,7 @@ function Workspace({ id }: { id: string }) {
     [error, setError] = useState<Error | null>(null),
     [side, setSide] = useState<"properties" | "agent">("properties"),
     [experimentSelected, setExperimentSelected] = useState<string | null>(null),
-    [restored, setRestored] = useState(false),
-    [runControls, setRunControls] = useState(false);
+    [restored, setRestored] = useState(false);
   const selected = useWorkspace((s) => s.selected),
     tab = useWorkspace((s) => s.tab),
     setTab = useWorkspace((s) => s.setTab);
@@ -485,18 +483,7 @@ function Workspace({ id }: { id: string }) {
                       </small>
                     </div>
                     {ir && (
-                      <>
-                        <Variables ir={ir} mutate={(o) => mutation.mutate(o)} />
-                        <details
-                          className="run-controls"
-                          onToggle={(event) =>
-                            setRunControls(event.currentTarget.open)
-                          }
-                        >
-                          <summary>Run flowgraph</summary>
-                          {runControls && <Execution id={id} state={data} />}
-                        </details>
-                      </>
+                      <Variables ir={ir} mutate={(o) => mutation.mutate(o)} />
                     )}
                   </>
                 )}

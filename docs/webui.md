@@ -67,7 +67,7 @@ URL、提供商和模型写入项目 `opencode.json`，密钥写入 OpenCode 本
 | `Canvas.tsx`、`mapping.ts` | IR 节点 / 连接映射；使用真实 React Flow Handle |
 | `Palette.tsx`、`Bindings.tsx`、`Properties.tsx`、`Variables.tsx` | Registry 驱动的 typed binding / 变量编辑 |
 | `Chat.tsx`、`ArtifactViewer.tsx`、`Status.tsx` | OpenCode 交互、只读产物、门禁和仿真状态 |
-| `ApiSettings.tsx`、`Execution.tsx` | 本机密钥配置、完整交付流图执行与停止 |
+| `ApiSettings.tsx` | 本机密钥配置 |
 | `api.ts`、`store.ts` | TanStack Query + WebSocket、Zustand 显示状态 |
 | `src/gnu_radio_web/api.py`、`models.py` | FastAPI 路由、严格的 Pydantic 请求协议 |
 | `tasks.py` | 任务发现、状态投影、现有证据链验证 |
@@ -260,19 +260,17 @@ Agent 上下文工具现在默认返回小索引：原始及最新用户消息 I
 `simulation_stderr`、`simulation_log`、`simulation_result`、`compile_started`、
 `compile_result`、`delivery_ready`、`tool_error`、`blocked`。
 完整流图执行还发布 `execution_started`、`execution_stdout`、`execution_stderr`、
-`execution_result`，前端更新执行报告和 Artifacts。
-事件是通知，不是审批或执行凭据。Web 直接执行的 stdout / stderr 使用有界增量读取；
-最终日志及报告仍由既有运行器持久化并校验哈希。
+`execution_result`，供运行状态和客户端订阅使用。审批和运行以工具接口为准。
+最终日志及报告由 Runner 持久化，Agent 通过工具获取。
 
 ## 页面
 
 Dashboard 提供空白、实信号增益、IQ 幅度、硬件设计需求模板，以及 Recent / Completed /
 Blocked / Archived 分类。需求模板交给 Planner 生成合法 IR，走全部审批，不内置审批。
 
-Workspace 显示九个流程阶段，三栏为 Registry / React Flow /
-Properties 或 Agent。内容 Tab 有 Graph、Agent、TaskSpec、IR、Experiment、
-Execution、Generated GRC、Generated Python、Logs、Artifacts。端口显示 domain /
-dtype，连接使用 IR 的实际 source / target handle ID；后端负责语义验证。
+Workspace 显示六个流程阶段和 Graph、Agent、Usage、Experiment 四个标签。
+端口显示 domain / dtype，连接使用 IR 的实际 source / target handle ID。
+后端负责语义验证。
 
 工作区已移除整个执行顶栏及其说明 / 操作反馈。流程由既定 Planner → Reviewer →
 Analyst 链路推进，用户通过 Agent 对话提出修改、继续任务或回答追问。校验结果随
@@ -285,7 +283,7 @@ Agent 对话区提供 `Stop Agent`；取消期间显示 `Stopping Agent…`，�
 活动 Reviewer / Analyst 子会话停止、工具进程退出后才允许再次发送。自定义 Python
 工具监听 OpenCode 的取消信号，Linux 子进程监管器会清理各自独立进程组中的后代；
 API 还按精确任务状态目录及项目工作目录清理旧版编译、仿真等带任务目录的工具进程。
-该入口控制 Agent；Execution 页发起的独立最终流图或硬件运行仍通过各自停止按钮控制。
+停止流图须在对话中提出，由 Planner 调用对应运行的 Runner Stop 工具。
 
 同一项目的后续消息使用原 OpenCode 主会话 ID，既有消息、可信 TaskSpec、IR 和持久化
 产物保留。停止本身不修改需求或使审批失效；新增用户消息只保存对话；仅 Planner 显式提交有效交接才更新 TaskSpec，并按既有
@@ -298,14 +296,11 @@ Experiment 用不可编辑的 Canvas 显示全部模拟节点与连线，右栏�
 实际输出 / 指标比较以及日志。页面明确：仿真仅验证获批 DSP 核心的冻结测试条件。
 GRC / Python 和所有 trust-critical JSON 默认只读。
 
-`Execution` 执行最终交付的原流图，和 DSP 核心仿真分别记录。运行前要求当前
-独立审批、冻结预测全部通过、Analyst `release`、delivery 与编译哈希相符；旧 ID
-或输入缺失会拒绝。当前执行器支持本机离线文件和 QtGUI 场景，拒绝硬件流图。
-Execute 可设置运行时长；离线与硬件执行共用 Runner 与 worker，GUI 只增加 Qt 事件循环。
-文件流图自然运行到 EOF；连续流运行到用户点击 Stop。Completion 的 Auto 对有限图在 EOF 后关闭 Qt 窗口，亦可选择保留窗口到用户关闭或 Stop。
-不设置默认执行期限，不自动截图。硬件仍要求预检和一次性显式批准，审批仅限定启动有效期，
-不限定已经启动后的运行时间。预检探针、编译和可重复的 DSP 验证测试仍有超时。
-使用 uv 的 Python 直接在主机运行；Stop 先发 SIGTERM 等待清理，3 秒后仍未退出才强制终止。
+最终交付流图由 Agent 调用 Runner 工具预检、向用户确认、运行、停止和获取报告。
+软件和硬件共用 Runner 与 worker。用户可在对话中指定运行时长、要求在后台运行或在
+Qt 窗口关闭后结束。默认等待有限流图和定时运行结束；持续流图在确认启动成功后返回
+运行 ID，用户可以继续对话请求查询、停止或获取报告。硬件运行仍要求预检和显式批准，
+含 TX 时需要单独批准。启动超时独立于运行时长，细节见 Runner 文档。
 运行记录固定为 `runs/<task_hash>/{stdout.log,stderr.log,report.json}`，Web Artifacts 的 `runner/` 指向该任务当前记录。每次通过门禁与批准的新运行覆盖旧记录，旧运行 ID 返回 `RUN_EXPIRED`。文件直接写入 IR 目标路径，收尾只核验；详见 [Runner](runner.md)。已通过的
 DSP Simulation 状态不会因为完整流图运行而改成 running。
 
@@ -347,7 +342,7 @@ Validator 与 Compiler 支持范围约束；没有声称兼容全部 GNU Radio �
 [FastAPI WebSockets](https://fastapi.tiangolo.com/advanced/websockets/)。
 
 后台最终流图运行时，Agent 空闲即可继续发送消息，请求查询或停止；设计编辑仍受运行锁保护。
-Agent 忙碌、DSP 仿真和过期快照继续阻止发送。Execution 显示当前运行 ID 对应的启动／运行状态，停止按钮只停止该次运行。
+Agent 忙碌、DSP 仿真和过期快照继续阻止发送。Agent 按当前运行 ID 停止流图并汇报结果。
 
 模型流式进度：Web 桥接处理 OpenCode 的 `message.part.delta`，在原生消息结束落盘前
 合并实时正文。推理只显示阶段和持续时间，不展示推理正文。
