@@ -23,6 +23,8 @@ from gnu_radio_review.evidence import EvidenceReader, digest
 from gnu_radio_review.hardware import HARDWARE_PREFIXES
 from gnu_radio_validation import file_digest
 
+from .cases import case_plans
+
 _HARDWARE_INTERFACE_KEYS = (
     "node_id",
     "direction",
@@ -117,9 +119,12 @@ def _normalized_hardware_binding(binding: Any) -> Any:
 
 def _prediction_summary(document: dict[str, Any]) -> list[dict[str, Any]]:
     """Compact frozen prediction targets so Original Reviewer can spot metadata assertions."""
-    predictions = (document.get("simulation_plan") or {}).get("predictions") or []
+    predictions = [
+        (case_id, item) for case_id, plan in case_plans(document.get("simulation_plan") or {})
+        for item in plan.get("predictions", [])
+    ]
     summary = []
-    for item in predictions:
+    for case_id, item in predictions:
         if not isinstance(item, dict):
             continue
         entry = {
@@ -137,6 +142,8 @@ def _prediction_summary(document: dict[str, Any]) -> list[dict[str, Any]]:
         ):
             if key in item:
                 entry[key] = item[key]
+        if case_id is not None:
+            entry["case_id"] = case_id
         summary.append(entry)
     return summary
 
@@ -539,12 +546,17 @@ def execution_basis(graph, document, dependencies, index):
             templates[block["id"]] = (
                 file_digest(path) if path.is_file() else content_id("block", block)
             )
+    plan = document["simulation_plan"]
+    fixtures = (
+        {"cases": [{"id": case_id, "fixtures": case["fixtures"]} for case_id, case in case_plans(plan)]}
+        if "cases" in plan else {"fixtures": plan["fixtures"]}
+    )
     return content_id(
         "experiment-execution",
         {
             "graph": graph,
             "block_templates": templates,
-            "fixtures": document["simulation_plan"]["fixtures"],
+            **fixtures,
             "dependencies": dependencies,
         },
     )
@@ -1266,13 +1278,12 @@ def _derive_experiment(
         workflow._attach_fixtures(derived_doc, graph, identity, create=True)
         workflow._attach_output_paths(derived_doc, graph)
         graph["artifact"] = {"ir_id": identity}
-        workflow._assets(
-            {
-                "document": derived_doc,
-                "simulation_flowgraph": graph,
-                "artifact": {"experiment_id": identity},
-            }
-        )
+        for case_id, _ in case_plans(derived_doc["simulation_plan"]):
+            workflow._assets(
+                {"document": derived_doc, "simulation_flowgraph": graph,
+                 "artifact": {"experiment_id": identity}},
+                case_id,
+            )
     else:
         # Ensure the immutable simulation source artifact exists on disk (1-hop).
         sim_artifact_path = state / "dsp-experiments" / sim_exp_id / "experiment.json"
@@ -1639,6 +1650,8 @@ def execution_source(workflow, current, document, graph):
     if (
         not current
         or current["artifact"].get("approved_method")
+        or "cases" in document["simulation_plan"]
+        or "cases" in current["document"]["simulation_plan"]
         or document["simulation_plan"].get("fresh_execution_required")
         or current["document"]["simulation_plan"].get("fresh_execution_required")
     ):

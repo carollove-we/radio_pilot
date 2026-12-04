@@ -101,6 +101,9 @@ stage generates data; formal inputs remain unavailable. Reference nodes are
 measurement-only. For spec syntax, framing and E06 composition, read
 [fixture declarations](references/fixtures.md). Representative duration is normally
 sufficient; reject it only when a necessary behavior cannot be exercised.
+For multiple signal conditions on the same graph, declare
+`simulation_plan.cases` with a fixture and predictions per scenario. All case
+predictions must pass for delivery.
 Analyst owns inputs, measurements and analytic predictions. Reviewer
 checks the complete method against the requirements and approved original,
 including functional coverage and simulation substitutions. Keep review records

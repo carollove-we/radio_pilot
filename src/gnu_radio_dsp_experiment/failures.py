@@ -136,14 +136,17 @@ def execution_step(operation, stage):
                     "revise_analyst", "revise_planner", "blocked",
                 ]
                 report = result.pop("failed_compile", result)
+                runtimes = [report.get("runtime", {})]
+                runtimes.extend(case["report"]["runtime"] for case in report.get("cases", []))
                 startup_failed = any(item.get("failure_kind") == "startup_failed"
-                                     for item in (report, report.get("stage", {}), report.get("runtime", {})))
+                                     for item in (report, report.get("stage", {}), *runtimes))
                 if startup_failed:
                     routes = ["blocked"]
                 failed_stage = "prediction" if outcome == "prediction_mismatch" else stage
                 measurement_error = (result.get("measurement") or {}).get("error")
                 failed = [{"asset_id": c["prediction"]["asset_id"], "metric": c["prediction"]["metric"],
                            "observed": c.get("observed"),
+                           **({"case_id": c["case_id"]} if "case_id" in c else {}),
                            **{k: v for k, v in c["prediction"].items() if k in {"expected", "minimum", "maximum", "tolerance"}}}
                           for c in result.get("prediction_checks", []) if not c["passed"]]
                 diagnostic = {

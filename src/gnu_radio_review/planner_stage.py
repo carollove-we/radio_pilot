@@ -528,6 +528,7 @@ def persisted_result(
                     "predictions_passed": sum(c["passed"] for c in checks),
                     "predictions_total": len(checks),
                     "outputs": [{"asset_id": o["asset_id"], "bytes": o["bytes"],
+                                 **({"case_id": o["case_id"]} if "case_id" in o else {}),
                                  "sample_count": o.get("metrics", {}).get("sample_count"),
                                  "sha256": o["sha256"]} for o in simulation["outputs"]],
                     "compile": compilation["outcome"],

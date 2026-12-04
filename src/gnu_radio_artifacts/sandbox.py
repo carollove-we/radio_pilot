@@ -20,10 +20,17 @@ def isolated_command(command, workspace, *, readonly=(), environment=None):
         "/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/alternatives",
         "/etc/gnuradio", "/etc/matplotlibrc",
     )
-    for path in dict.fromkeys(Path(p) for p in (*system, venv_bin.parent, *readonly)):
-        if path.exists():
+    workspace = Path(workspace)
+    mounts = [path for path in dict.fromkeys(Path(p) for p in (*system, venv_bin.parent, *readonly))
+              if path.exists()]
+    for path in mounts:
+        if not path.is_relative_to(workspace):
             args.extend(["--ro-bind", str(path), str(path)])
-    args.extend(["--bind", str(workspace), str(workspace), "--chdir", str(workspace)])
+    args.extend(["--bind", str(workspace), str(workspace)])
+    for path in mounts:
+        if path.is_relative_to(workspace):
+            args.extend(["--ro-bind", str(path), str(path)])
+    args.extend(["--chdir", str(workspace)])
     for name, value in {
         "PATH": f"{venv_bin}:/usr/bin:/bin", "VIRTUAL_ENV": str(venv_bin.parent),
         "LANG": "C.UTF-8", "HOME": str(workspace),

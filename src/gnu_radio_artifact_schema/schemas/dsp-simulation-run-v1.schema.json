@@ -158,6 +158,33 @@
         }
       },
       "additionalProperties": false
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "report"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$"
+          },
+          "report": {
+            "$ref": "#",
+            "not": {
+              "required": [
+                "cases"
+              ]
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {

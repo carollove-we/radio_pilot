@@ -18,6 +18,7 @@ from gnu_radio_flowgraph_ir.paths import relative_path
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_review.task_spec import TaskSpecStore
 
+from .cases import case_plans
 from .design import _external_device_or_network, check_input_basis, validate_predictions
 from .fixture_engine import infer as infer_fixture
 from .fixtures import contracts
@@ -101,18 +102,8 @@ def validate(workflow, document, *, check_writers=False, reused=False):
     if check_writers:
         require_output_bindings(graph)
     plan = document["simulation_plan"]
-    fixtures = {f["asset_id"] for f in plan["fixtures"]}
     inputs = {a["id"] for a in graph["assets"] if a["direction"] == "input"}
     outputs = {a["id"] for a in graph["assets"] if a["direction"] == "output"}
-    if (
-        not inputs
-        or not outputs
-        or fixtures != inputs
-        or len(fixtures) != len(plan["fixtures"])
-    ):
-        raise ValueError(
-            "every experiment input needs one generated fixture and an output capture"
-        )
     for asset in graph["assets"]:
         if "allow_empty" in asset.get("metadata", {}) and type(asset["metadata"]["allow_empty"]) is not bool:
             raise ValueError("asset metadata.allow_empty must be boolean")
@@ -125,14 +116,29 @@ def validate(workflow, document, *, check_writers=False, reused=False):
             and asset["path"] != "fixture://" + asset["id"]
         ):
             raise ValueError("experiment input must use fixture://asset_id")
-    if check_writers:
-        validate_fixtures(plan["fixtures"], graph, ports)
-    transient = {**document, "simulation_plan": {**plan, "assets": graph["assets"]}}
-    validate_predictions(transient)
-    if any(p["asset_id"] not in outputs for p in plan["predictions"]):
-        raise ValueError("prediction names an unknown output")
-    if outputs != {p["asset_id"] for p in plan["predictions"]}:
-        raise ValueError("every experiment output requires frozen predictions")
+    cases = case_plans(plan)
+    if len({case_id for case_id, _ in cases}) != len(cases):
+        raise ValueError("experiment case IDs must be unique")
+    formats = {}
+    for case_id, case in cases:
+        try:
+            fixtures = {item["asset_id"]: item["sample_format"] for item in case["fixtures"]}
+            if not inputs or not outputs or fixtures.keys() != inputs or len(fixtures) != len(case["fixtures"]):
+                raise ValueError("every experiment input needs one generated fixture and an output capture")
+            if formats and fixtures != formats:
+                raise ValueError("fixture sample format for each input must be the same in all cases")
+            formats = fixtures
+            if check_writers:
+                validate_fixtures(case["fixtures"], graph, ports)
+            if any(p["asset_id"] not in outputs for p in case["predictions"]):
+                raise ValueError("prediction names an unknown output")
+            if outputs != {p["asset_id"] for p in case["predictions"]}:
+                raise ValueError("every experiment output requires frozen predictions")
+        except ValueError as error:
+            if case_id is None:
+                raise
+            raise ValueError(f"case {case_id}: {error}") from error
+    validate_predictions({**document, "simulation_flowgraph": graph})
     return graph, clearance
 
 
@@ -329,7 +335,7 @@ def experiment(workflow, artifact, *, verify_assets=True):
         workflow._attach_fixtures(
             artifact["document"], graph, fixture_exp_id, create=False
         )
-    else:
+    elif "cases" not in artifact["document"]["simulation_plan"]:
         # Display identities without synthesis or capture byte validation.
         # All execution and review paths still verify the actual assets.
         fixtures = {
@@ -399,6 +405,11 @@ def context(workflow, *, verify_assets=True):
         n["block_id"] for n in base["original_ir"]["nodes"]
     }
     base["block_descriptions"] = [b for b in index["blocks"] if b["id"] in needed]
+    plans = case_plans(value["document"]["simulation_plan"])
+    analysis = {
+        case_id: {fixture["asset_id"]: infer_fixture(fixture) for fixture in plan["fixtures"]}
+        for case_id, plan in plans
+    }
     return {
         **base,
         "experiment": value,
@@ -408,7 +419,6 @@ def context(workflow, *, verify_assets=True):
         "fixture_contract": {
             **base["fixture_contract"],
             "inputs": contracts(graph, FlowgraphReferenceValidator().resolve_ports(graph, index)),
-            "analysis": {fixture["asset_id"]: infer_fixture(fixture)
-                         for fixture in value["document"]["simulation_plan"]["fixtures"]},
+            "analysis": analysis[None] if None in analysis else analysis,
         },
     }

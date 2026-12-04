@@ -52,6 +52,7 @@ export function ExperimentResults({ state }: { state: State }) {
     report_id: string;
     execution_reuse?: { mode: "remeasured"; report_id: string };
     prediction_checks: {
+      case_id?: string;
       observed: unknown;
       passed: boolean;
       prediction: {
@@ -110,7 +111,10 @@ export function ExperimentResults({ state }: { state: State }) {
             <section className="prediction-result" key={index}>
               <strong>{check.prediction.metric}</strong>{" "}
               <Badge status={check.passed ? "passed" : "failed"} />
-              <small>{check.prediction.asset_id}</small>
+              <small>
+                {check.case_id && `Case ${check.case_id} · `}
+                {check.prediction.asset_id}
+              </small>
               <p>
                 Observed: <code>{JSON.stringify(check.observed)}</code>
               </p>

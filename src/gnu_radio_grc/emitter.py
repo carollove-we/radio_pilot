@@ -27,6 +27,7 @@ from gnu_radio_flowgraph_ir.paths import (
     project_python,
     project_root,
     relative_path,
+    simulation_input_path,
 )
 from gnu_radio_validation import file_digest
 
@@ -216,7 +217,10 @@ class GrcEmitter:
                 raise ValueError(f"unknown asset: {asset_id}")
             asset = assets[asset_id]
             value = asset["path"]
-            if not value.startswith("fixture://") and not (capture_outputs and asset["direction"] == "output"):
+            if capture_outputs and asset["direction"] == "input" and value.startswith("fixture://"):
+                # Case inputs are linked into the private execution directory.
+                value = str(simulation_input_path(asset_id, asset.get("fixture_suffix", "")))
+            elif not value.startswith("fixture://") and not (capture_outputs and asset["direction"] == "output"):
                 value = str(absolute_path(value))
             return _python_value(value)
         if kind == "catalog_symbol":

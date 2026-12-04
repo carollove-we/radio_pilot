@@ -84,6 +84,8 @@ experiment_review: Review the ONE complete simulation graph and method against
 the current requirements and approved original. Check functional coverage and
 simulation substitutions, all blocks and edges, representative generated fixtures,
 measurement source and output types, and precommitted predictions/tolerances.
+For `simulation_plan.cases`, check each fixture and its own predictions against
+the requirement that the scenario covers. Approval applies to the entire suite.
 Verify measured values come from captures and are not theoretical constants.
 Check that inherited EPB file references resolve to the same asset IDs, each
 capture has a bound writer and measurements read the task-local capture paths.

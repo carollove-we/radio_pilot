@@ -55,6 +55,11 @@ gain controls whose effects this offline test does not establish—and explain
 each exclusion. Never exclude DSP or EPB parameters.
 Freeze fixture parameters, measurement_program defining measure(captures), typed
 metric outputs, and predictions with derivations and justified tolerances.
+For requested scenarios that share the simulation graph, use
+`simulation_plan.cases` with one `{id, fixtures, predictions}` per scenario
+and keep `measurement_program` at plan level. Keep the same input encoding for
+each graph input across cases. Declare the expected behavior for every output in
+every case. See the workflow's fixture reference.
 Read files through captures[asset_id]["path"]. Never return predictions as
 observations.
 Stop after submit until independent complete-experiment approval.

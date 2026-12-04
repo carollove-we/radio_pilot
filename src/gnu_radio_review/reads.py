@@ -191,11 +191,20 @@ def read_report(state: Path, session: str, agent: str, report) -> dict:
             "passed": sum(c["passed"] for c in checks),
             "total": len(checks),
         }
+    if "cases" in document:
+        view["cases"] = [
+            {"id": case["id"], "outcome": case["report"]["outcome"],
+             "predictions": [{"asset_id": check["prediction"]["asset_id"],
+                              "metric": check["prediction"]["metric"],
+                              "observed": check.get("observed"), "passed": check["passed"]}
+                             for check in case["report"]["prediction_checks"]]}
+            for case in document["cases"]
+        ]
     if "outputs" in document:
         view["outputs"] = [
             {
                 key: output[key]
-                for key in ("asset_id", "bytes", "sha256")
+                for key in ("case_id", "asset_id", "bytes", "sha256")
                 if key in output
             }
             for output in document["outputs"]
