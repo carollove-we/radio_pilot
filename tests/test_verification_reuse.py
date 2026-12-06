@@ -426,67 +426,36 @@ class VerificationReuseTests(unittest.TestCase):
         self.assertFalse(reader.content["verification_candidate"]["eligible"])
         self.assertEqual(2, self.original_review("reuse")[0])
 
-    def test_prediction_change_remeasures_without_rerunning_simulation(self):
+    def test_measurement_and_prediction_revisions_run_new_case_captures(self):
         draft = copy.deepcopy(self.document)
-        draft["simulation_plan"]["predictions"][0]["expected"] = 127
-        receipt = self.workflow.submit(
-            draft,
-            expected_epoch=2,
-            expected_experiment_id=self.receipt["experiment_id"],
-        )
-        self.assertIn("execution_source", self.workflow.experiment()["artifact"])
-        with self.assertRaisesRegex(ValueError, "independent review"):
-            self.workflow.execute()
-        self.review(draft, receipt)
-        with patch.object(
-            ExperimentRunner,
-            "host_command",
-            side_effect=AssertionError("must reuse raw capture"),
-        ):
-            self.workflow.execute()
-        report = self.workflow.run_get()
-        self.assertEqual("remeasured", report["execution_reuse"]["mode"])
-        self.assertEqual("prediction_mismatch", report["outcome"])
-        self.assertEqual(128, report["prediction_checks"][0]["observed"])
-        self.assertEqual(
-            self.source["outputs"][0]["sha256"], report["outputs"][0]["sha256"]
-        )
-        from gnu_radio_web.recorded import results
-
-        self.assertEqual(
-            report["report_id"], results(self.workflow)["simulation"]["report_id"]
-        )
-
-    def test_reuse_after_remeasurement_preserves_raw_evidence(self):
-        from gnu_radio_web.recorded import results
-
-        draft = copy.deepcopy(self.document)
-        draft["simulation_plan"]["predictions"][0]["derivation"] += " Count captured frames."
-        receipt = self.workflow.submit(
-            draft,
-            expected_epoch=2,
-            expected_experiment_id=self.receipt["experiment_id"],
-        )
-        self.review(draft, receipt)
-        self.workflow.execute()
-        measured = self.workflow.run_get()
-        self.assertEqual("remeasured", measured["execution_reuse"]["mode"])
-        self.workflow.report(
-            {
-                "schema_version": "dsp-analysis/v1",
-                "route": "release",
-                "stage": "delivery",
-                "summary": "Saved captures satisfy the revised predictions",
-                "evidence": [measured["report_id"]],
-                "self_check": ["Remeasured the saved captures"],
-                "remaining_uncertainty": ["Synthetic input coverage only"],
-            }
-        )
-        self.edit()
-        code, _, error = self.original_review("reuse", receipt["experiment_id"])
-        self.assertEqual(0, code, error)
-        self.assertEqual(measured, self.workflow.run_get())
-        self.assertEqual(measured, results(self.workflow)["simulation"])
+        source = self.source
+        expected_id = self.receipt["experiment_id"]
+        for change in ("measurement", "prediction"):
+            with self.subTest(change=change):
+                plan = draft["simulation_plan"]
+                if change == "measurement":
+                    plan["measurement_program"]["source"] += "\n# reviewed measurement revision\n"
+                else:
+                    plan["cases"][0]["predictions"][0]["expected"] = 127
+                receipt = self.workflow.submit(
+                    draft, expected_epoch=2, expected_experiment_id=expected_id,
+                )
+                with self.assertRaisesRegex(ValueError, "independent review"):
+                    self.workflow.execute()
+                self.review(draft, receipt)
+                with patch.object(
+                    ExperimentRunner, "host_command", wraps=ExperimentRunner.host_command
+                ) as command:
+                    self.workflow.execute()
+                self.assertEqual(1, command.call_count)
+                report = self.workflow.run_get()
+                self.assertNotIn("execution_reuse", report)
+                self.assertNotEqual(source["attempt_id"], report["attempt_id"])
+                self.assertNotEqual(source["compile_report_id"], report["compile_report_id"])
+                self.assertNotEqual(source["outputs"][0]["artifact"], report["outputs"][0]["artifact"])
+                self.assertEqual(source["outputs"][0]["sha256"], report["outputs"][0]["sha256"])
+                self.assertEqual("passed" if change == "measurement" else "prediction_mismatch", report["outcome"])
+                source, expected_id = report, receipt["experiment_id"]
 
     def test_rereview_can_switch_experiment_action_on_same_state(self):
         state = self.workflow.state_dir
@@ -640,96 +609,11 @@ class VerificationReuseTests(unittest.TestCase):
         )
         self.assertFalse(reader.content["verification_candidate"]["eligible"])
 
-    def test_reassess_uses_project_relative_artifact_paths(self):
-        from gnu_radio_flowgraph_ir.paths import project_root
-
-        cache_dir = project_root() / ".cache"
-        cache_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=cache_dir) as folder:
-            workflow, doc = complete_fixture(Path(folder))
-            doc["verification_scope"] = copy.deepcopy(SCOPE)
-            first = workflow.submit(doc, expected_epoch=2)
-            workflow.review(
-                _review(doc, first["experiment_id"]),
-                **evidence_args(workflow, "experiment"),
-            )
-            workflow.execute()
-
-            draft = copy.deepcopy(doc)
-            draft["simulation_plan"]["predictions"][0]["abs_tolerance"] = 5
-            second = workflow.submit(
-                draft,
-                expected_epoch=2,
-                expected_experiment_id=first["experiment_id"],
-            )
-            workflow.review(
-                _review(draft, second["experiment_id"]),
-                **evidence_args(workflow, "experiment"),
-            )
-            with patch.object(
-                ExperimentRunner,
-                "host_command",
-                side_effect=AssertionError("must reuse raw capture"),
-            ):
-                workflow.execute()
-            report = workflow.run_get()
-            self.assertEqual("passed", report["outcome"])
-            self.assertEqual("remeasured", report["execution_reuse"]["mode"])
-            self.assertFalse(Path(report["outputs"][0]["artifact"]).is_absolute())
-
-    def test_measurement_change_remeasures_saved_capture(self):
-        draft = copy.deepcopy(self.document)
-        draft["simulation_plan"]["measurement_program"]["source"] += (
-            "\n# independently reviewed measurement correction\n"
-        )
-        receipt = self.workflow.submit(
-            draft,
-            expected_epoch=2,
-            expected_experiment_id=self.receipt["experiment_id"],
-        )
-        self.review(draft, receipt)
-        with patch.object(
-            ExperimentRunner,
-            "host_command",
-            side_effect=AssertionError("must reuse raw capture"),
-        ):
-            self.workflow.execute()
-        report = self.workflow.run_get()
-        self.assertEqual("passed", report["outcome"])
-        self.assertEqual("remeasured", report["execution_reuse"]["mode"])
-
-    def test_fixture_or_freshness_change_requires_new_simulation(self):
-        draft = copy.deepcopy(self.document)
-        draft["simulation_plan"]["fresh_execution_required"] = True
-        draft["simulation_plan"]["predictions"][0]["derivation"] += (
-            " Fresh execution is required."
-        )
-        receipt = self.workflow.submit(
-            draft,
-            expected_epoch=2,
-            expected_experiment_id=self.receipt["experiment_id"],
-        )
-        self.assertNotIn("execution_source", self.workflow.experiment()["artifact"])
-        self.review(draft, receipt)
-        with patch.object(
-            ExperimentRunner, "host_command", wraps=ExperimentRunner.host_command
-        ) as command:
-            self.workflow.execute()
-        self.assertEqual(1, command.call_count)
-        self.assertNotIn("execution_reuse", self.workflow.run_get())
-        # Dropping the flag in a subsequent method does not retroactively turn
-        # a prospective run into reusable observations.
-        draft["simulation_plan"].pop("fresh_execution_required")
-        draft["simulation_plan"]["predictions"][0]["derivation"] += " Revised again."
-        self.workflow.submit(
-            draft, expected_epoch=2, expected_experiment_id=receipt["experiment_id"]
-        )
-        self.assertNotIn("execution_source", self.workflow.experiment()["artifact"])
-
     def test_new_fixture_cannot_reuse_old_capture(self):
         draft = copy.deepcopy(self.document)
-        set_tone(draft["simulation_plan"]["fixtures"][0], amplitude=0.5)
-        draft["simulation_plan"]["predictions"][1]["expected"] = 0.5
+        case, = draft["simulation_plan"]["cases"]
+        set_tone(case["fixtures"][0], amplitude=0.5)
+        case["predictions"][1]["expected"] = 0.5
         receipt = self.workflow.submit(
             draft,
             expected_epoch=2,
@@ -740,33 +624,9 @@ class VerificationReuseTests(unittest.TestCase):
         self.workflow.execute()
         self.assertEqual("passed", self.workflow.run_get()["outcome"])
 
-    def test_reassessment_rejects_modified_source_after_review(self):
-        draft = copy.deepcopy(self.document)
-        draft["simulation_plan"]["measurement_program"]["source"] += (
-            "\n# revised method\n"
-        )
-        receipt = self.workflow.submit(
-            draft,
-            expected_epoch=2,
-            expected_experiment_id=self.receipt["experiment_id"],
-        )
-        self.review(draft, receipt)
-        Path(self.source["outputs"][0]["artifact"]).write_bytes(
-            b"modified after approval"
-        )
-        with (
-            patch.object(
-                ExperimentRunner,
-                "host_command",
-                side_effect=AssertionError("must not rerun"),
-            ),
-            self.assertRaisesRegex(ValueError, "modified"),
-        ):
-            self.workflow.execute()
-
-    def test_faulty_new_measurement_cannot_corrupt_source_capture(self):
-        source = Path(self.source["outputs"][0]["artifact"])
-        before = source.read_bytes()
+    def test_faulty_new_measurement_cannot_modify_new_capture(self):
+        source = self.source["outputs"][0]
+        expected = Path(source["artifact"]).read_bytes()
         draft = copy.deepcopy(self.document)
         draft["simulation_plan"]["measurement_program"]["source"] += """
 previous_measure = measure
@@ -785,8 +645,11 @@ def measure(captures):
         result = self.workflow.execute()
         self.assertEqual("needs_attribution", result["route"])
         self.assertEqual("measurement_failed", result["simulation"]["outcome"])
-        self.assertIn("Read-only file system", self.workflow.run_get()["measurement"]["error"])
-        self.assertEqual(before, source.read_bytes())
+        report = self.workflow.run_get()
+        self.assertIn("Read-only file system", report["measurement"]["error"])
+        captured = report["outputs"][0]
+        self.assertNotEqual(source["artifact"], captured["artifact"])
+        self.assertEqual(expected, Path(captured["artifact"]).read_bytes())
 
 
     def test_chained_reuse_keeps_single_hop_and_cli_rolls_back_on_refresh_error(self):
@@ -1635,7 +1498,7 @@ class MethodRerunTests(unittest.TestCase):
         # Analyst can immediately submit a revised experiment without a wasted attribution turn.
         revised = copy.deepcopy(self.document)
         revised["flowgraph_ir_id"] = edited["artifact"]["ir_id"]
-        revised["simulation_plan"]["predictions"][1]["expected"] = 0.75
+        revised["simulation_plan"]["cases"][0]["predictions"][1]["expected"] = 0.75
         submitted = self.workflow.submit(
             revised,
             expected_epoch=3,

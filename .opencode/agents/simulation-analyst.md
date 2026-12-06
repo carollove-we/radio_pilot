@@ -55,21 +55,18 @@ gain controls whose effects this offline test does not establish—and explain
 each exclusion. Never exclude DSP or EPB parameters.
 Freeze fixture parameters, measurement_program defining measure(captures), typed
 metric outputs, and predictions with derivations and justified tolerances.
-For requested scenarios that share the simulation graph, use
-`simulation_plan.cases` with one `{id, fixtures, predictions}` per scenario
-and keep `measurement_program` at plan level. Keep the same input encoding for
+Declare `simulation_plan.cases` with one `{id, fixtures, predictions}` per
+scenario, including single-scenario experiments. Keep `measurement_program`
+at plan level. Keep the same input encoding for
 each graph input across cases. Declare the expected behavior for every output in
 every case. See the workflow's fixture reference.
 Read files through captures[asset_id]["path"]. Never return predictions as
 observations.
 Stop after submit until independent complete-experiment approval.
 
-Set simulation_plan.fresh_execution_required=true for prospective/precommitted acceptance.
-After test-only revisions of the same IR, the host can reuse verified captures and
-remeasure/recheck them without rerunning GNU Radio.
-Report execution_reuse explicitly instead of claiming a new simulation or RF run.
-Fixture, graph or execution dependency changes require fresh execution. Pass
-expected_epoch from write_basis on every experiment mutation.
+After a test-only revision of the same IR, obtain approval for the updated
+experiment and run every case again. Pass expected_epoch from write_basis on
+every experiment mutation.
 
 experiment_execution: Verify current original and experiment approvals. Call
 experiment_execute once with exact expected IDs. Read the resulting evidence and

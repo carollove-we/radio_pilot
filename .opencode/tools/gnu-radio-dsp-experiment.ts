@@ -97,7 +97,7 @@ function expectation(args: {
 
 export const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
   description:
-    "Submit one dsp-experiment/v3 with the complete hardware-free simulation_flowgraph, sourced requirements, typed fixture-engine declarations, measurement code and frozen predictions. In simulation_flowgraph, catalog block parameters with non-empty options (e.g., type, waveform) must use kind='catalog_symbol' with the exact option string rather than kind='literal'. For multiple stimuli, use simulation_plan.cases=[{id,fixtures,predictions}] in place of plan-level fixtures/predictions. Cases share a graph and measurement program. Reviewer must approve the entire method before execution. Submission performs static validation only; no fixture data or GRC is generated. Formal input files and legacy waveform fixtures are unsupported.",
+    "Submit one dsp-experiment/v3 with the complete hardware-free simulation_flowgraph, sourced requirements, typed fixture-engine declarations, measurement code and frozen predictions. In simulation_flowgraph, catalog block parameters with non-empty options (e.g., type, waveform) must use kind='catalog_symbol' with the exact option string rather than kind='literal'. Declare simulation_plan.cases=[{id,fixtures,predictions}] for every experiment, with one entry for a single scenario. Cases share a graph and measurement program. Reviewer must approve the entire method before execution. Submission performs static validation only; no fixture data or GRC is generated. Formal input files and legacy waveform fixtures are unsupported.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);

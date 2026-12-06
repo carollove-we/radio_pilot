@@ -317,7 +317,8 @@
       "additionalProperties": false,
       "required": [
         "input_basis",
-        "measurement_program"
+        "measurement_program",
+        "cases"
       ],
       "properties": {
         "input_basis": {
@@ -371,12 +372,6 @@
               }
             }
           }
-        },
-        "fixtures": {
-          "$ref": "#/$defs/fixtures"
-        },
-        "predictions": {
-          "$ref": "#/$defs/predictions"
         },
         "measurement_program": {
           "type": "object",
@@ -450,16 +445,11 @@
             }
           }
         },
-        "fresh_execution_required": {
-          "type": "boolean",
-          "default": false,
-          "description": "Require a new simulation process after experiment changes, including prediction-only changes; use for prospective/precommitted acceptance."
-        },
         "cases": {
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "Scenarios run separately using the same graph and measurement program. All predictions in every case must pass.",
+          "description": "Declare one case for a single scenario. Cases use the same graph and measurement program. All predictions in every case must pass.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -481,33 +471,6 @@
             }
           }
         }
-      },
-      "if": {
-        "required": [
-          "cases"
-        ]
-      },
-      "then": {
-        "not": {
-          "anyOf": [
-            {
-              "required": [
-                "fixtures"
-              ]
-            },
-            {
-              "required": [
-                "predictions"
-              ]
-            }
-          ]
-        }
-      },
-      "else": {
-        "required": [
-          "fixtures",
-          "predictions"
-        ]
       }
     },
     "verification_scope": {

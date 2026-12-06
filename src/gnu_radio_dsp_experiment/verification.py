@@ -17,7 +17,6 @@ from typing import Any
 from gnu_radio_artifacts import content_id, read_object, utc_now
 from gnu_radio_flowgraph_ir.current import invalidate_after, task_binding
 from gnu_radio_flowgraph_ir.embedded import EPB_ID, resolve_embedded_parameters
-from gnu_radio_flowgraph_ir.paths import absolute_path, relative_path
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_review.evidence import EvidenceReader, digest
 from gnu_radio_review.hardware import HARDWARE_PREFIXES
@@ -732,43 +731,6 @@ def reused_simulation_workflow(workflow, experiment: dict[str, Any]):
     )
 
 
-def source_workflow(workflow, reference):
-    reader = frozen_reader(workflow.state_dir, reference["review_id"])
-    if reader.context_id != reference["context_id"]:
-        raise ValueError("source review context identity changed")
-    content = _expand(reader.content)
-    artifact = content["experiment"]
-    artifact["document"]["simulation_flowgraph"] = content["simulation_graph"]
-    from gnu_radio_review.task_spec import TaskSpecStore
-
-    current_spec = TaskSpecStore().load(workflow.state_dir)
-    if any(
-        content["task_spec"].get(key) != current_spec.get(key)
-        for key in ("task_id", "source_session_id")
-    ):
-        raise ValueError(
-            "execution evidence cannot be reused across session/task identities"
-        )
-    if artifact["artifact"]["experiment_id"] != reference["experiment_id"]:
-        raise ValueError("source experiment identity changed")
-    from .workflow import DspExperimentWorkflow
-
-    inherited_original = (
-        workflow.frozen_source.original if workflow.frozen_source else None
-    )
-    return DspExperimentWorkflow(
-        workflow.state_dir,
-        workflow.task_id,
-        workflow.block_index,
-        workflow.environment,
-        frozen_source=FrozenSource(
-            artifact=artifact,
-            review_id=reference["review_id"],
-            original=inherited_original,
-        ),
-    )
-
-
 def current_delivery(
     workflow, experiment: dict[str, Any], original: dict[str, Any], clearance: dict[str, Any]
 ) -> dict[str, Any] | None:
@@ -835,6 +797,8 @@ def verify_approved_method(workflow, artifact, original, clearance):
         sim_artifact = _load_experiment_artifact(
             workflow.state_dir, sim_exp_id, frozen_content
         )
+        if "execution_source" in sim_artifact["artifact"]:
+            raise RevalidationRequired("submit a new experiment to replace a retired capture reassessment")
         expected = subject(original, scope, index, environment, dependencies)
         if (
             sim_artifact["artifact"].get("verification", {}).get("subject_id")
@@ -883,7 +847,7 @@ def _rerun_graph_valid(state, original, artifact, review_id, index, environment,
             original=(original, {"artifact": {"clearance_id": "probe"}}, index, environment),
         ),
     )
-    validate_complete(probe, derived_doc, check_writers=True, reused=True)
+    validate_complete(probe, derived_doc, check_writers=True, reused=True, allow_legacy=True)
 
 
 def candidate(state, original, index, environment, dependencies, workflow=None):
@@ -923,6 +887,8 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
         "rerun_eligible": False,
     }
     try:
+        if "execution_source" in artifact["artifact"]:
+            raise ValueError("retired capture reassessment requires a new experiment")
         if origin != current and (
             not origin
             or not current
@@ -1224,7 +1190,7 @@ def _derive_experiment(
         **copy.deepcopy(source_exp["document"]),
         "flowgraph_ir_id": ir_id,
     }
-    graph, _ = validate_complete(workflow, derived_doc, check_writers=True, reused=True)
+    graph, _ = validate_complete(workflow, derived_doc, check_writers=True, reused=True, allow_legacy=True)
     binding = task_binding(state)
     generation = state / "experiment-epoch.json"
     epoch = (read_object(generation)["epoch"] if generation.exists() else 0) + 1
@@ -1311,17 +1277,8 @@ def _prune_experiments(state: Path, keep: set[str]) -> None:
     if not (state / "design.json").exists():
         return
     directory = state / "dsp-experiments"
-    # Remeasurement references the original capture directly. Keep it
-    # alongside any retained experiment that relies on those bytes.
-    retained = set(keep)
-    for experiment_id in keep:
-        path = directory / experiment_id / "experiment.json"
-        if path.is_file():
-            source = read_object(path)["artifact"].get("execution_source")
-            if source:
-                retained.add(source["experiment_id"])
     for old in directory.iterdir():
-        if old.name not in retained and old.is_dir():
+        if old.name not in keep and old.is_dir():
             shutil.rmtree(old)
 
 
@@ -1643,112 +1600,3 @@ def rerun_delivery(state, index, environment):
                 ),
             )
         )
-
-
-def execution_source(workflow, current, document, graph):
-    """Identify reusable verified captures for a method revision of the same IR."""
-    if (
-        not current
-        or current["artifact"].get("approved_method")
-        or "cases" in document["simulation_plan"]
-        or "cases" in current["document"]["simulation_plan"]
-        or document["simulation_plan"].get("fresh_execution_required")
-        or current["document"]["simulation_plan"].get("fresh_execution_required")
-    ):
-        return None
-    # Capture reuse applies only to experiment-method revisions of the same IR
-    # and task generation, never across a revalidate decision on a new IR.
-    if (
-        current["document"]["flowgraph_ir_id"] != document["flowgraph_ir_id"]
-        or current["artifact"].get("task_binding") != task_binding(workflow.state_dir)
-    ):
-        return None
-    metadata = current["artifact"].get("verification", {})
-    if metadata.get("execution_id") != execution_basis(
-        graph,
-        document,
-        workflow.execution_dependencies(),
-        read_object(workflow.block_index),
-    ):
-        return None
-    try:
-        identity = current["artifact"]["experiment_id"]
-        reference = current["artifact"].get("execution_source")
-        if reference is None:
-            review = read_object(workflow.state_dir / "dsp-experiment-review.json")
-            if review["document"]["experiment_id"] != identity:
-                return None
-            proof, _ = _load_snapshot(workflow.state_dir, review["review_id"])
-            report = read_object(
-                workflow.experiment_directory(current) / "simulation" / "report.json"
-            )
-            reference = {
-                "experiment_id": identity,
-                "review_id": review["review_id"],
-                "context_id": proof["context_id"],
-                "report_id": report["report_id"],
-            }
-        source = source_workflow(workflow, reference)
-        report = source.run_get()
-        if (
-            report["runtime"]["exit_code"] != 0
-            or report["runtime"]["timed_out"]
-            or any(not o.get("exists") or (not o.get("bytes") and not o.get("allow_empty", False)) for o in report["outputs"])
-        ):
-            return None
-        if report["report_id"] != reference["report_id"]:
-            raise ValueError("source simulation report changed")
-        return reference
-    except (OSError, ValueError, KeyError):
-        return None
-
-
-def reassess(workflow, experiment, review, compilation, inputs, outputs, stage):
-    """Re-evaluate measurements and predictions from verified saved captures."""
-    from gnu_radio_artifacts.attempts import (
-        attempt_directory,
-        attempt_workspace,
-        new_attempt,
-        publish_attempt,
-    )
-
-    from .workflow import _finalize_simulation_attempt
-
-    source_ref = experiment["artifact"]["execution_source"]
-    source = source_workflow(workflow, source_ref)
-    report = source.run_get()
-    source_dir = attempt_directory(
-        source.experiment_directory(source.experiment()) / "simulation", report
-    )
-    attempt_id, destination = new_attempt(stage)
-    with attempt_workspace(
-        destination, prefix=".reassess-", state=workflow.state_dir
-    ) as temporary:
-        folder = Path(temporary)
-        observed = copy.deepcopy(report["outputs"])
-        for item in observed:
-            target = folder / item["runtime_path"]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            # Measurements receive a private copy so a faulty method cannot
-            # corrupt the approved source capture through a hard link.
-            shutil.copyfile(absolute_path(item["artifact"]), target)
-            item["artifact"] = relative_path(destination / item["runtime_path"])
-            item["metrics"] = {}
-            item.pop("measurement_error", None)
-        shutil.copyfile(source_dir / "runtime.log", folder / "runtime.log")
-        value = _finalize_simulation_attempt(
-            workflow=workflow,
-            experiment=experiment,
-            review=review,
-            compilation=compilation,
-            inputs=inputs,
-            outputs=outputs,
-            observed=observed,
-            runtime=report["runtime"],
-            staging=folder,
-            destination=destination,
-            attempt_id=attempt_id,
-            execution_reuse={**source_ref, "mode": "remeasured"},
-        )
-    publish_attempt(stage, value)
-    return value

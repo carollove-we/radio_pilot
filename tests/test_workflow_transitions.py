@@ -93,7 +93,7 @@ class WorkflowTransitionsTests(unittest.TestCase):
             "experiment_design", stage_context(self.workflow.state_dir)["phase"]
         )
         revised = copy.deepcopy(self.document)
-        revised["simulation_plan"]["predictions"][0]["maximum"] += 1
+        revised["simulation_plan"]["cases"][0]["predictions"][0]["maximum"] += 1
         second = submit_current(self.workflow, revised)
         self.assertEqual(
             "experiment_review", stage_context(self.workflow.state_dir)["phase"]
@@ -104,7 +104,7 @@ class WorkflowTransitionsTests(unittest.TestCase):
         self.receipt = second
         prior = self.analysis()
         self.assertEqual("blocked", stage_context(self.workflow.state_dir)["phase"])
-        revised["simulation_plan"]["predictions"][0]["maximum"] += 1
+        revised["simulation_plan"]["cases"][0]["predictions"][0]["maximum"] += 1
         third = submit_current(self.workflow, revised)
         self.assertFalse((self.workflow.state_dir / "dsp-analysis.json").exists())
         self.assertFalse(Path(prior["artifact_path"]).exists())

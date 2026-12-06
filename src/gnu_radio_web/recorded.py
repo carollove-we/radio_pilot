@@ -39,20 +39,7 @@ def results(workflow):
             validate_report(document, task_id=workflow.task_id, expected=expected)
             return document
 
-        sim_artifact = (
-            experiment["artifact"] if sim_exp_id == identity
-            else _json(sim_base / "experiment.json")["artifact"]
-        )
-        source = sim_artifact.get("execution_source")
-        if source:
-            raw_base = workflow.state_dir / "dsp-experiments" / source["experiment_id"]
-            dsp_compile = report(raw_base, "compilation", {
-                "task_id": workflow.task_id,
-                "experiment_id": source["experiment_id"],
-                "experiment_review_id": source["review_id"],
-            })
-        else:
-            dsp_compile = report(sim_base, "compilation", sim_binding)
+        dsp_compile = report(sim_base, "compilation", sim_binding)
         simulation = report(sim_base, "simulation", sim_binding)
         if simulation:
             _matches(simulation, {"compile_report_id": dsp_compile["report_id"] if dsp_compile else None})

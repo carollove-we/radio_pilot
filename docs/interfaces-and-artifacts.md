@@ -60,11 +60,11 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 | dsp-review_submit | 独立核对当前需求、原图和环境配置；用 experiment_action 判定已有实验证据适用性。plausible 且完整阅读有效后记录当前薄许可。 |
 | dsp-experiment_submit | dsp-experiment/v3、expected_epoch、expected_experiment_id（首次 null）；提交一份完整模拟图和实验计划。 |
 | dsp-experiment_review | expected_epoch；二审完整方法、功能覆盖、替换、输入依据、测量、预测与 verification_scope。 |
-| dsp-experiment_execute | expected_epoch 及 expected_ir_id / expected_experiment_id / expected_review_id；执行当前方法或复用已核验捕获，通过后编译当前原图。 |
+| dsp-experiment_execute | expected_epoch 及 expected_ir_id / expected_experiment_id / expected_review_id；运行已批准的实验场景，通过后编译当前原图。 |
 | dsp-experiment_report | expected_epoch；Analyst 持久化归因或放行，省略 prediction_results 时后端附加经校验实测值。 |
 | gra-execute | 明确 conversation-dir/design-id 或 state-dir/task-id，并提供 expected-epoch 与三个产物 ID；运行指定交付。 |
 
-新实验只有一份 dsp-experiment/v3：document 内包含完整 simulation_flowgraph（节点、边、变量、资产等）及 simulation_plan（input_basis、fixtures、measurement_program、predictions）。无 dsp-core.json、core_node_ids 或独立核心核验。Reviewer 判断实验是否覆盖当前需求及获批原图功能；工具检查结构、禁止设备/GUI/网络、生成夹具、资产和预测合同。测量程序定义 measure(captures)，指标名与 JSON 类型由 Analyst 声明。
+新实验只有一份 dsp-experiment/v3：document 内包含完整 simulation_flowgraph（节点、边、变量、资产等）及 simulation_plan（input_basis、measurement_program、cases），各 case 包含夹具和预测。无 dsp-core.json、core_node_ids 或独立核心核验。Reviewer 判断实验是否覆盖当前需求及获批原图功能；工具检查结构、禁止设备/GUI/网络、生成夹具、资产和预测合同。测量程序定义 measure(captures)，指标名与 JSON 类型由 Analyst 声明。
 
 编译、仿真及最终运行继续校验来源许可、独立阅读凭据、当前身份、输入/输出、生成文件及报告哈希。任一步失败即停止，不能以子代理自然语言总结代替持久化产物。实际硬件仍需显式 preflight 与用户批准。
 

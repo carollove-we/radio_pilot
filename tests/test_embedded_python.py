@@ -154,7 +154,7 @@ class EmbeddedPythonTests(unittest.TestCase):
             measurement["outputs"].append({
                 "asset_id": "trace", "metrics": [{"name": "entries", "value_type": "integer"}],
             })
-            plan["predictions"].append({
+            plan["cases"][0]["predictions"].append({
                 "asset_id": "trace", "metric": "entries", "value_type": "integer", "expected": 128,
                 "derivation": "The EPB counts the input items and exports the final count at EOF.",
             })
@@ -189,7 +189,8 @@ class EmbeddedPythonTests(unittest.TestCase):
                     "summary": "Verified EPB magnitude port contract and captures", "findings": [],
                 }, **evidence_args(workflow, "experiment"))
 
-            first = {"id": "short-tone", "fixtures": plan.pop("fixtures"), "predictions": plan.pop("predictions")}
+            first = plan["cases"][0]
+            first["id"] = "short-tone"
             second = copy.deepcopy(first)
             second["id"] = "long-tone"
             set_tone(second["fixtures"][0], count=256)

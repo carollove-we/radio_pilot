@@ -315,7 +315,7 @@ class TwoReviewTests(unittest.TestCase):
         self.approve()
         old = self.workflow.experiment_directory(self.workflow.experiment())
         changed = copy.deepcopy(self.document)
-        changed["simulation_plan"]["predictions"][0]["derivation"] += " Revised method."
+        changed["simulation_plan"]["cases"][0]["predictions"][0]["derivation"] += " Revised method."
         submit_current(self.workflow, changed)
         self.assertFalse((self.state / "dsp-experiment-review.json").exists())
         self.assertFalse(old.exists())
@@ -335,7 +335,7 @@ class TwoReviewTests(unittest.TestCase):
         )
         compiler.chmod(0o755)
         original = copy.deepcopy(
-            self.workflow.experiment()["document"]["simulation_plan"]["predictions"]
+            self.workflow.experiment()["document"]["simulation_plan"]["cases"][0]["predictions"]
         )
         with patch.dict(
             os.environ, {"PATH": str(compiler.parent) + os.pathsep + os.environ["PATH"]}
@@ -351,7 +351,7 @@ class TwoReviewTests(unittest.TestCase):
         self.assertEqual("experiment_review", result["resume_phase"])
         self.assertEqual(
             original,
-            self.workflow.experiment()["document"]["simulation_plan"]["predictions"],
+            self.workflow.experiment()["document"]["simulation_plan"]["cases"][0]["predictions"],
         )
 
     def test_dependency_change_requires_new_experiment_and_review(self):

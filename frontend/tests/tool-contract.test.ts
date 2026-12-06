@@ -201,12 +201,12 @@ it("matches Python JSON Schema validation on full objects and rejects errors bef
   relativeCapture.simulation_flowgraph.assets[1].path = "captures/result.f32";
   add("gnu-radio-dsp-experiment_submit", relativeCapture, true);
   for (const mutate of [
-    (d: any) => (d.simulation_plan.fixtures[0].sample_count = 1200000),
+    (d: any) => (d.simulation_plan.cases[0].fixtures[0].sample_count = 1200000),
     (d: any) => (d.simulation_flowgraph.assets[0].path = "relative.cf32"),
     (d: any) => (d.simulation_flowgraph.assets[1].path = "/etc/result.f32"),
     (d: any) => (d.simulation_plan.measurement_program.timeout_seconds = 180),
     (d: any) => delete d.simulation_plan.measurement_program,
-    (d: any) => (d.simulation_plan.predictions[0].unknown_field = 1),
+    (d: any) => (d.simulation_plan.cases[0].predictions[0].unknown_field = 1),
   ]) {
     const d = structuredClone(fixtures.experiment);
     mutate(d);
@@ -387,12 +387,30 @@ it("supports batch queries in gnu-radio-blocks_search and block_ids in gnu-radio
 });
 
 
+it("requires cases even for one scenario and rejects plan-level fixture declarations", async () => {
+  const execute = vi.fn(async () => "recorded");
+  const submit = jsonTool("gnu-radio-dsp-experiment_submit", { description: "submit", execute });
+  const payload = (document: any) => ({ task_id, expected_epoch: 2, expected_experiment_id: null, document });
+  const single = structuredClone(fixtures.experiment);
+  const plan = single.simulation_plan;
+  const [firstCase] = plan.cases;
+  await expect(submit.execute(payload(single) as never, ctx)).resolves.toBe("recorded");
+  const legacy = structuredClone(single);
+  delete legacy.simulation_plan.cases;
+  legacy.simulation_plan.fixtures = firstCase.fixtures;
+  legacy.simulation_plan.predictions = firstCase.predictions;
+  await expect(submit.execute(payload(legacy) as never, ctx)).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
+  plan.cases.push({ ...structuredClone(firstCase), id: "other-tone" });
+  await expect(submit.execute(payload(single) as never, ctx)).resolves.toBe("recorded");
+  expect(execute).toHaveBeenCalledTimes(2);
+});
+
 it("accepts lightweight engine declarations and rejects legacy waveform fields", async () => {
   const execute = vi.fn(async () => "recorded");
   const submit = jsonTool("gnu-radio-dsp-experiment_submit", { description: "submit", execute });
   const document = structuredClone(fixtures.experiment);
   document.simulation_flowgraph.assets[0].format = ["f32_le", "wav_pcm16"];
-  const fixture = document.simulation_plan.fixtures[0];
+  const fixture = document.simulation_plan.cases[0].fixtures[0];
   fixture.sample_format = "wav_pcm16";
   fixture.nodes[0].args.real = true;
   await submit.execute({ task_id, expected_epoch: 2, expected_experiment_id: null, document } as never, ctx);

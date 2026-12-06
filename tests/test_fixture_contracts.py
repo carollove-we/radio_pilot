@@ -178,7 +178,7 @@ class FixtureSubmissionTests(unittest.TestCase):
             pointer = workflow.state_dir / "dsp-experiment.json"
             previous = pointer.read_bytes()
             changed = copy.deepcopy(document)
-            changed["simulation_plan"]["fixtures"][0] = tone_fixture(format="wav_pcm16",real=True)
+            changed["simulation_plan"]["cases"][0]["fixtures"][0] = tone_fixture(format="wav_pcm16",real=True)
             with self.assertRaises(FixtureError) as rejected:
                 workflow.submit(
                     changed,
@@ -189,6 +189,7 @@ class FixtureSubmissionTests(unittest.TestCase):
                 ["cf32_le"],
                 rejected.exception.details["input_contract"]["allowed_encodings"],
             )
+            self.assertEqual("tone", rejected.exception.details["case_id"])
             self.assertEqual(previous, pointer.read_bytes())
             self.assertEqual(
                 ["cf32_le"],
@@ -248,7 +249,7 @@ class blk(gr.sync_block):
             node = document["simulation_flowgraph"]["nodes"][0]
             node.pop("embedded_python")
             node.update(parameters={}, original_epb=node["id"])
-            document["simulation_plan"]["fixtures"][0] = tone_fixture(format="wav_pcm16",real=True,frequency=0)
+            document["simulation_plan"]["cases"][0]["fixtures"][0] = tone_fixture(format="wav_pcm16",real=True,frequency=0)
             receipt = workflow.submit(document, expected_epoch=2)
             approve(workflow, document, receipt)
             result = workflow.execute()
@@ -256,7 +257,6 @@ class blk(gr.sync_block):
             self.assertEqual(
                 {"passed": 2, "total": 2}, result["simulation"]["predictions"]
             )
-            generated = workflow.experiment()["simulation_flowgraph"]["assets"][0][
-                "path"
-            ]
-            self.assertTrue(generated.endswith(".wav"))
+            generated = Path(workflow.run_get()["inputs"][0]["path"])
+            self.assertEqual(".wav", generated.suffix)
+            self.assertIn("tone", generated.parts)

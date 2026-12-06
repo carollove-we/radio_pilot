@@ -74,7 +74,10 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
     current_experiment_id = (experiment_doc or {}).get("artifact", {}).get("experiment_id")
     retained = (
         current_experiment_id
-        if experiment_doc and experiment_doc.get("document", {}).get("flowgraph_ir_id") != active["flowgraph_ir_id"]
+        if experiment_doc and (
+            experiment_doc.get("document", {}).get("flowgraph_ir_id") != active["flowgraph_ir_id"]
+            or "execution_source" in experiment_doc.get("artifact", {})
+        )
         else None
     )
     values = {
@@ -332,11 +335,13 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
             r"dsp-experiment-[0-9a-f]{16}", experiment_id
         ):
             raise ValueError("invalid current experiment ID")
+        approved = artifact["artifact"].get("approved_method") or {}
+        if approved.get("mode") == "reuse":
+            experiment_id = approved["simulation_experiment_id"]
+            if not isinstance(experiment_id, str) or not re.fullmatch(r"dsp-experiment-[0-9a-f]{16}", experiment_id):
+                raise ValueError("invalid reused simulation experiment ID")
         base = Path("dsp-experiments") / experiment_id
-        require(
-            str((Path("dsp-experiments") / artifact["artifact"].get("execution_source", {}).get("experiment_id", experiment_id)) / "compilation/report.json"),
-            "compile the current experiment first",
-        )
+        require(str(base / "compilation/report.json"), "compile the current experiment first")
         if action in {"run_get", "finalize"}:
             require(
                 str(base / "simulation/report.json"), "run the current experiment first"

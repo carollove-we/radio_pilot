@@ -75,9 +75,9 @@ def measure(captures):
             feedback=fault_feedback(workflow.state_dir,failure)
             self.assertIn('revise_analyst',feedback['allowed_routes'])
             self.assertEqual('MEASUREMENT_FAILED',feedback['failure_code'])
-            attempt=Path(report['outputs'][0]['artifact']).parent.parent
-            self.assertTrue((attempt/'runtime.log').is_file())
-            self.assertTrue((attempt/'report.json').is_file())
+            case_dir = Path(report["outputs"][0]["artifact"]).parent.parent
+            self.assertTrue((case_dir / "runtime.log").is_file())
+            self.assertTrue((case_dir.parents[1] / "report.json").is_file())
             response = io.StringIO()
             # This is the same reader used by gnu-radio-context_read, with no
             # context_id: the error's artifact can be fetched directly.
@@ -142,7 +142,7 @@ def measure(captures):
                 "encoding": "PCM16",
                 "unknown_tag": None,
             }
-            plan["predictions"] = [
+            plan["cases"][0]["predictions"] = [
                 {
                     "asset_id": "test_output",
                     "metric": name,
@@ -198,7 +198,9 @@ def measure(captures):
                 / "simulation"
             )
             from gnu_radio_artifacts.attempts import attempt_directory
-            measured = attempt_directory(state, result) / result["measurement"]["outputs_path"]
+            case = result["cases"][0]
+            directory = attempt_directory(state, result) / "cases" / case["id"]
+            measured = directory / case["report"]["measurement"]["outputs_path"]
             content = json.loads(measured.read_text())
             content["test_output"]["envelope_dc"] = 0.6
             measured.write_text(json.dumps(content))
@@ -225,7 +227,7 @@ def measure(captures):
                     }
                 ],
             }
-            plan["predictions"] = [
+            plan["cases"][0]["predictions"] = [
                 {
                     "asset_id": "test_output",
                     "metric": "custom",

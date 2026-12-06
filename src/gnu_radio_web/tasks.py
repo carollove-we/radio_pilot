@@ -494,7 +494,6 @@ class Tasks:
                         }
                     exp_artifact = (context.get("experiment") or {}).get("artifact", {}) if context else {}
                     approved_method = exp_artifact.get("approved_method")
-                    execution_source = exp_artifact.get("execution_source")
                     if isinstance(approved_method, dict) and approved_method.get("mode") == "reuse":
                         for name in ("experiment", "experiment_review", "simulation"):
                             stages[name]["status"] = "reused"
@@ -505,8 +504,6 @@ class Tasks:
                         for name in ("experiment", "experiment_review", "simulation"):
                             if stages[name]["status"] != "pending":
                                 stages[name]["status"] = "retained"
-                    elif execution_source and simulation:
-                        stages["simulation"]["status"] = "reused" if simulation["outcome"] == "passed" else "failed"
                     if delivery:
                         stages["delivery"] = {
                             "status": "passed"

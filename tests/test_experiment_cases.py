@@ -16,7 +16,8 @@ from .test_simulation import _installed_grc
 def _case_fixture(root, *, wrong_prediction=False):
     workflow, document = complete_fixture(root)
     plan = document["simulation_plan"]
-    ideal = {"id": "ideal", "fixtures": plan.pop("fixtures"), "predictions": plan.pop("predictions")}
+    ideal = plan["cases"][0]
+    ideal["id"] = "ideal"
     noise = copy.deepcopy(ideal)
     noise["id"] = "noise-only"
     fixture = noise["fixtures"][0]

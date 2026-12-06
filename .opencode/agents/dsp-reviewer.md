@@ -76,16 +76,17 @@ hardware-free simulation_flowgraph). An excluded native hardware control is not
 permission to adjust it without review. Verify that the offline test does not
 establish it and all DSP dependencies are included.
 Sample rate, channel/type contracts and all EPB code/parameters stay fingerprinted.
-Do not infer continuous parameter coverage from a few tested points. Require
-simulation_plan.fresh_execution_required=true for prospective/fresh-capture
-acceptance. Retrospective rejudgement does not establish new hardware results.
+Do not infer continuous parameter coverage from a few tested points.
+Offline results describe the evaluated conditions and do not establish new
+hardware results.
 
 experiment_review: Review the ONE complete simulation graph and method against
 the current requirements and approved original. Check functional coverage and
 simulation substitutions, all blocks and edges, representative generated fixtures,
 measurement source and output types, and precommitted predictions/tolerances.
-For `simulation_plan.cases`, check each fixture and its own predictions against
-the requirement that the scenario covers. Approval applies to the entire suite.
+Check each case's fixtures and predictions against the requirements it covers.
+Check that the cases together exercise every required offline behavior. Approval
+applies to the entire experiment.
 Verify measured values come from captures and are not theoretical constants.
 Check that inherited EPB file references resolve to the same asset IDs, each
 capture has a bound writer and measurements read the task-local capture paths.

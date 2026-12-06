@@ -64,7 +64,7 @@ def main():
     )
     write_pointer(workflow.state_dir / "dsp-review.json", original_review)
     document = _document(workflow)
-    predictions = document["simulation_plan"]["predictions"]
+    predictions = document["simulation_plan"]["cases"][0]["predictions"]
     for metric, expected, tolerance in (
         ("frames", 4800, 0),
         ("peak_amplitude", 0.8, 2 / 32768),

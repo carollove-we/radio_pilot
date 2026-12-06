@@ -51,7 +51,7 @@ it("distinguishes reused validation from current design review", () => {
   expect(screen.getByText("approved")).toBeTruthy();
 });
 
-it("labels remeasured results with their source execution", () => {
+it("links whole-experiment reuse to its source design", () => {
   render(
     <ExperimentResults
       state={
@@ -66,13 +66,11 @@ it("labels remeasured results with their source execution", () => {
             outcome: "passed",
             report_id: "derived-report",
             prediction_checks: [],
-            execution_reuse: { mode: "remeasured", report_id: "source-execution" },
           },
         } as unknown as State
       }
     />,
   );
-  expect(screen.getByText("source-execution")).toBeTruthy();
+  expect(screen.getByText("derived-report")).toBeTruthy();
   expect(screen.getByText("source-ir")).toBeTruthy();
-  expect(screen.getByText(/Remeasured saved captures/)).toBeTruthy();
 });

@@ -280,7 +280,7 @@ class ActivityEvidence:
         elif kind == "experiment":
             from gnu_radio_dsp_experiment.complete import experiment_content_id
 
-            validate_dsp_experiment(document)
+            validate_dsp_experiment(document, allow_legacy=True)
             identity = metadata["experiment_id"]
             expected = experiment_content_id(
                 document,
@@ -289,8 +289,7 @@ class ActivityEvidence:
                 DspExperimentWorkflow.CAPTURE_LAYOUT,
                 metadata["task_binding"],
                 metadata["experiment_epoch"],
-                metadata.get("verification"),
-                metadata.get("execution_source"),
+                verification=metadata.get("verification"),
                 approved_method=metadata.get("approved_method"),
             )
             source_time, history = metadata.get("recorded_at"), "dsp-experiment.json"

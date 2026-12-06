@@ -15,6 +15,7 @@ export function Experiment({
 }) {
   const graph = state.context?.experiment?.simulation_flowgraph;
   const retained = state.stages?.experiment?.status === "retained";
+  const retainedReason = state.context?.retained_reason;
   if (!graph)
     return (
       <div className="empty">
@@ -23,7 +24,9 @@ export function Experiment({
         </h2>
         <p>
           {retained
-            ? "Previous evidence is retained. Original review must confirm its applicability before it can be used for the current design."
+            ? typeof retainedReason === "string"
+              ? retainedReason
+              : "Previous evidence is retained. Original review must confirm its applicability before it can be used for the current design."
             : "No experiment has been submitted for this design. Its complete simulation graph will appear here after Analyst submits it."}
         </p>
         {state.agent_status === "stopped" && (
@@ -50,7 +53,6 @@ export function ExperimentResults({ state }: { state: State }) {
   const report = state.simulation as {
     outcome: string;
     report_id: string;
-    execution_reuse?: { mode: "remeasured"; report_id: string };
     prediction_checks: {
       case_id?: string;
       observed: unknown;
@@ -99,12 +101,6 @@ export function ExperimentResults({ state }: { state: State }) {
                 }
               </code>
               .
-            </p>
-          )}
-          {report.execution_reuse && (
-            <p className="notice">
-              Remeasured saved captures. Source execution:{" "}
-              <code>{report.execution_reuse.report_id}</code>.
             </p>
           )}
           {report.prediction_checks.map((check, index) => (

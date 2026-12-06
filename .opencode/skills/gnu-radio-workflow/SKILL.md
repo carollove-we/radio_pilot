@@ -101,9 +101,8 @@ stage generates data; formal inputs remain unavailable. Reference nodes are
 measurement-only. For spec syntax, framing and E06 composition, read
 [fixture declarations](references/fixtures.md). Representative duration is normally
 sufficient; reject it only when a necessary behavior cannot be exercised.
-For multiple signal conditions on the same graph, declare
-`simulation_plan.cases` with a fixture and predictions per scenario. All case
-predictions must pass for delivery.
+Declare `simulation_plan.cases` with one entry per scenario, including a
+single entry for a single scenario. All case predictions must pass for delivery.
 Analyst owns inputs, measurements and analytic predictions. Reviewer
 checks the complete method against the requirements and approved original,
 including functional coverage and simulation substitutions. Keep review records
@@ -126,10 +125,10 @@ Review returns the host re-executes the offline synthetic-fixture experiment wit
 the updated EPB and delivers on pass, or rolls back cleanly to `experiment_design`
 with failure diagnostics on mismatch), or `revalidate` (normal Analyst path,
 passing only the concise gap reason). Never rewrite source report IDs or epochs.
-Test-only revisions of the same IR retain original review. After new experiment review
-the host may remeasure saved captures without rerunning GNU Radio. Set
-simulation_plan.fresh_execution_required for prospective acceptance. Pass current
-expected_epoch for every experiment write.
+Test-only revisions of the same IR retain original review. After the new
+experiment review, run all cases again. For acceptance requiring new captures,
+Original review selects revalidate. Pass current expected_epoch for every
+experiment write.
 Actual hardware retains explicit operator approval,
 preflight and a separate runner. Offline success proves no hardware behavior.
 

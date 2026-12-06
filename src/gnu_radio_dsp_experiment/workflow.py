@@ -133,7 +133,6 @@ def _finalize_simulation_attempt(
     staging: Path,
     destination: Path,
     attempt_id: str,
-    execution_reuse: dict[str, Any] | None = None,
     case_id: str | None = None,
 ) -> dict[str, Any]:
     plan = dict(case_plans(experiment["document"]["simulation_plan"]))[case_id]
@@ -175,8 +174,6 @@ def _finalize_simulation_attempt(
     }
     if measurement is not None:
         report["measurement"] = measurement
-    if execution_reuse is not None:
-        report["execution_reuse"] = execution_reuse
     report["report_id"] = _id("dsp-simulation-report", report)
     validate_dsp_simulation_report(report)
     if case_id is None:
@@ -311,7 +308,7 @@ class DspExperimentWorkflow:
             },
             "measurement_contract": {
                 "owner": "Analyst defines metric names, JSON value types, frozen expected values or ranges, units and measurement source; there is no predefined metric-name list.",
-                "cases": "Use simulation_plan.cases for scenarios with the same graph and measurement program. Each case declares a unique id, one fixture per graph input, and predictions for each output. Every case must pass.",
+                "cases": "Declare simulation_plan.cases for every experiment, with one case for a single scenario. Cases share the graph and measurement program. Each case has a unique id, one fixture per graph input, and predictions for each output. Every case must pass.",
                 "program": "simulation_plan.measurement_program: language=python, source defines measure(captures) returning {asset_id: {metric_name: JSON_value}}, outputs declares each metric name and value_type. captures maps asset_id to path/format/metadata; predictions are never passed to the measurement worker.",
                 "types": ["number", "integer", "boolean", "string", "array", "object", "null"],
                 "prediction": "asset_id, metric, value_type, derivation, optional units; either minimum/maximum or expected plus abs_tolerance/rel_tolerance. Derive before execution; independently review code and output contract.",
@@ -663,11 +660,6 @@ class DspExperimentWorkflow:
         if not self._reuses_simulation(experiment):
             self._attach_fixtures(experiment["document"], experiment["simulation_flowgraph"],
                                   experiment["artifact"]["experiment_id"], create=True)
-        if experiment["artifact"].get("execution_source"):
-            from .verification import source_workflow
-            source = source_workflow(self, experiment["artifact"]["execution_source"])
-            source.compile_get()
-            return _json(source.experiment_directory(source.experiment()) / "generation" / "report.json")
         if self._reuses_simulation(experiment):
             self.compile_get()
             return _json(self._simulation_directory(experiment) / "generation" / "report.json")
@@ -709,7 +701,7 @@ class DspExperimentWorkflow:
     @execution_step("compile", "dsp_compile")
     def compile(self, *, retry: bool = False) -> dict[str, Any]:
         experiment, review = self.approved(for_execution=True)
-        if experiment["artifact"].get("execution_source") or self._reuses_simulation(experiment):
+        if self._reuses_simulation(experiment):
             return self.compile_get()
         grc = self._grc(experiment)
         stage = self.experiment_directory(experiment) / "compilation"
@@ -753,9 +745,6 @@ class DspExperimentWorkflow:
     @verified
     def compile_get(self) -> dict[str, Any]:
         experiment, review = self.approved()
-        if experiment["artifact"].get("execution_source"):
-            from .verification import source_workflow
-            return source_workflow(self, experiment["artifact"]["execution_source"]).compile_get()
         if self._reuses_simulation(experiment):
             from .verification import reused_simulation_workflow
             return reused_simulation_workflow(self, experiment).compile_get()
@@ -834,10 +823,6 @@ class DspExperimentWorkflow:
             previous = self.run_get()
             if not retry or previous["outcome"] == "passed":
                 return previous
-        if experiment["artifact"].get("execution_source"):
-            from .verification import reassess
-            self._invalidate_execution("run", experiment)
-            return reassess(self, experiment, review, compilation, *self._assets(experiment), stage)
         attempt_id, destination = new_attempt(stage)
         self._invalidate_execution("run", experiment)
         with attempt_workspace(destination, prefix=".dsp-simulation-", state=self.state_dir) as directory:
@@ -967,19 +952,6 @@ class DspExperimentWorkflow:
             report["compile_report_id"] != compilation["report_id"] or report["inputs"] != inputs or
             report["runtime"]["log_sha256"] != _sha256(destination / "runtime.log")):
             raise ValueError("DSP simulation report was modified")
-        if experiment["artifact"].get("execution_source"):
-            from .verification import source_workflow
-            source_ref = experiment["artifact"]["execution_source"]
-            if report.get("execution_reuse") != {**source_ref, "mode": "remeasured"}:
-                raise ValueError("reassessment source identity changed")
-            source_report = source_workflow(self, source_ref).run_get()
-            if source_report["report_id"] != source_ref["report_id"] or report["runtime"] != source_report["runtime"]:
-                raise ValueError("reassessment runtime evidence changed")
-            source_outputs = {o["asset_id"]: o for o in source_report["outputs"]}
-            if any((o.get("sha256"), o.get("bytes")) != (source_outputs[o["asset_id"]].get("sha256"), source_outputs[o["asset_id"]].get("bytes")) for o in report["outputs"]):
-                raise ValueError("reassessment captures differ from their execution source")
-        elif report.get("execution_reuse"):
-            raise ValueError("unapproved execution reuse")
         if len(report["outputs"]) != len(outputs):
             raise ValueError("DSP simulation output list differs from plan")
         for item, output in zip(report["outputs"], outputs):
@@ -1151,18 +1123,12 @@ class DspExperimentWorkflow:
         document.setdefault("experiment_id", experiment["artifact"]["experiment_id"])
         document.setdefault("experiment_review_id", review["review_id"] if review else None)
         sim_base = self._simulation_directory(experiment)
-        sim_artifact = experiment["artifact"]
-        if self._reuses_simulation(experiment):
-            from .verification import reused_simulation_workflow
-            sim_artifact = reused_simulation_workflow(self, experiment).experiment()["artifact"]
         for field, stage, reader in (
             ("dsp_compile_report_id", "compilation", self.compile_get),
             ("simulation_report_id", "simulation", self.run_get),
         ):
             if field not in document:
-                has_report = (sim_base / stage / "report.json").exists() or (
-                    stage == "compilation" and bool(sim_artifact.get("execution_source"))
-                )
+                has_report = (sim_base / stage / "report.json").exists()
                 document[field] = reader()["report_id"] if has_report else None
         if "original_compile_report_id" not in document:
             from .verification import current_delivery

@@ -3,6 +3,7 @@
 
 def case_plans(plan):
     if "cases" not in plan:
+        # Historical single-scenario artifacts retain their recorded layout.
         return [(None, plan)]
     shared = {key: value for key, value in plan.items() if key != "cases"}
     return [

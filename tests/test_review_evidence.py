@@ -538,7 +538,7 @@ class ReviewEvidenceIntegrationTests(unittest.TestCase):
                 observed["measurement_program"],
             )
             self.assertEqual(
-                document["simulation_plan"]["predictions"], observed["predictions"]
+                document["simulation_plan"]["cases"], observed["cases"]
             )
             approved = workflow.review(review, **args)
             self.assertTrue(reader.covered(approved["review_id"]))

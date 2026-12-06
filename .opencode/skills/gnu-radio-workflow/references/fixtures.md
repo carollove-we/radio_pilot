@@ -92,14 +92,13 @@ positive decode coverage.
 
 ## Cases in one experiment
 
-When scenarios share the graph and measurement program, put them in
-`simulation_plan.cases`. Each entry has `id`, `fixtures`, and `predictions`.
+Declare one to eight scenarios in `simulation_plan.cases`, with one entry
+for a single-scenario experiment. Each entry has `id`, `fixtures`, and
+`predictions`. Cases share the simulation graph and measurement program.
 Use a distinct lowercase case ID, such as `signal-present` or `noise-only`.
 In each case supply one fixture per graph input, keep its sample format
 consistent across cases, and freeze predictions for each output. Keep
-`input_basis` and `measurement_program` at plan level. The plan accepts one
-to eight cases. Use either `cases` or the plan-level `fixtures` and
-`predictions` fields.
+`input_basis` and `measurement_program` at plan level.
 
 The Reviewer approves the complete plan. The engine constructs every case's
 fixtures after approval. The Runner starts the shared compiled graph once per

@@ -27,8 +27,9 @@ def current_failure(state):
     experiment_path = state / "dsp-experiment.json"
     if not experiment_path.is_file():
         return None
-    experiment_id = read_object(experiment_path).get("artifact", {}).get("experiment_id")
-    if not experiment_id:
+    artifact = read_object(experiment_path).get("artifact", {})
+    experiment_id = artifact.get("experiment_id")
+    if not experiment_id or "execution_source" in artifact:
         return None
     path = state / "dsp-experiments" / experiment_id / "execution-failure.json"
     if not path.is_file():
@@ -98,11 +99,7 @@ def execution_step(operation, stage):
             binding = execution_binding(workflow.state_dir)
             base = workflow.state_dir / "dsp-experiments" / binding["experiment_id"]
             if operation == "compile":
-                exp_artifact = approved[0]["artifact"]
-                reuses_sim = bool(
-                    exp_artifact.get("execution_source")
-                    or (exp_artifact.get("approved_method") or {}).get("mode") == "reuse"
-                )
+                reuses_sim = workflow._reuses_simulation(approved[0])
                 if not reuses_sim and not (base / "generated" / f"{workflow.task_id}.grc").is_file():
                     raise ValueError("approved DSP simulation GRC has not been generated")
             if operation == "run":
