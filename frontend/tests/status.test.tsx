@@ -17,7 +17,7 @@ const state = {
 
 describe("trust status presentation", () => {
   it.each(["pending", "running", "stopped", "blocked"])(
-    "shows the selected design before IR emission with Design %s",
+    "shows the conversation's design before IR emission with Design %s",
     (phase) => {
       const stages = Object.fromEntries(
         [
@@ -42,11 +42,7 @@ describe("trust status presentation", () => {
             ir: null,
             active_ir: null,
             stages,
-            designs: {
-              conversation_id: "task-owner",
-              active_design_id: "task-design",
-              designs: [{ design_id: "task-design", title: "New design" }],
-            },
+            task_spec: { task_spec_id: "task-spec-current" },
           }}
         />,
       );
@@ -65,29 +61,10 @@ describe("trust status presentation", () => {
     },
   );
 
-  it.each([false, true])(
-    "hides stages without a selected design even if the Agent is answering: %s",
-    (hasHistory) => {
-      render(
-        <Workflow
-          state={{
-            ...state,
-            ir: null,
-            active_ir: null,
-            agent_running: true,
-            designs: {
-              conversation_id: "task-owner",
-              active_design_id: null,
-              designs: hasHistory
-                ? [{ design_id: "task-old", title: "Unselected" }]
-                : [],
-            },
-          }}
-        />,
-      );
-      expect(screen.queryByLabelText("Workflow stages")).toBeNull();
-    },
-  );
+  it("hides stages while the Agent answers before any design exists", () => {
+    render(<Workflow state={{ ...state, ir: null, active_ir: null, task_spec: null, agent_running: true }} />);
+    expect(screen.queryByLabelText("Workflow stages")).toBeNull();
+  });
 
   it("keeps Agent messaging busy even when a task already has a terminal verdict", () => {
     expect(

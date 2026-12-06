@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from gnu_radio_flowgraph_ir.current import task_state_lock
 from gnu_radio_execution.lifecycle import waiting_policy
-from gnu_radio_review.designs import DesignStore, conversation_state
 from gnu_radio_review.planner_stage import stage_context
 
 from .errors import WebError
@@ -81,14 +80,11 @@ class PlannerRun:
                 403,
             )
         state = tasks.artifacts.state(task_id)
-        catalog = DesignStore(conversation_state(state)).catalog()
-        if request.action in {"preflight", "run"} and task_id != (
-            catalog["active_design_id"] or catalog["conversation_id"]
-        ):
-            raise ValueError("Select the design before asking to run it")
+        if request.action in {"preflight", "run"} and task_id != tasks.design_task_id(task_id):
+            raise ValueError("Run requests must target the conversation's design")
         if request.action in {"preflight", "run"}:
             await self.runtime.hardware_idle(task_id, from_planner=True)
-        if not await tasks.bridge.busy(catalog["conversation_id"], session):
+        if not await tasks.bridge.busy(project.get("conversation_id", task_id), session):
             raise WebError(
                 "PLANNER_IDLE", "Run requests require an active Planner turn", 409
             )

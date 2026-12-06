@@ -79,12 +79,7 @@ class CompleteExperimentTests(unittest.TestCase):
                 "evidence": [workflow.run_get()["report_id"]],
                 "self_check": ["Observed values came from captured WAV samples"],
                 "remaining_uncertainty": ["Synthetic fixture does not establish arbitrary real-input behavior"]})
-            # Select a different design, then explicitly execute this design's delivery.
             from gnu_radio_execution import FinalFlowgraphExecutor
-            from gnu_radio_review.designs import conversation_state
-            owner = conversation_state(workflow.state_dir)
-            store = DesignStore(owner)
-            store.create("Another design", TaskSpecStore().load(workflow.state_dir)["requirements"], workflow.task_id, summary="Independent second design")
             review = workflow.experiment_review_artifact()
             executor = FinalFlowgraphExecutor(workflow.state_dir, workflow.task_id, workflow.block_index,
                 workflow.environment, expected_epoch=2, expected_ir_id=document["flowgraph_ir_id"],

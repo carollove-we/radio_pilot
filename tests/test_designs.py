@@ -4,11 +4,29 @@ from pathlib import Path
 
 from gnu_radio_review.designs import DesignStore
 from gnu_radio_review.task_spec import TaskSpecStore
+from gnu_radio_artifacts import read_object
 from gnu_radio_artifacts.attempts import execution_lease
+from gnu_radio_flowgraph_ir.current import write_pointer
 
 
 def requirement(key, reference, text):
     return {"id": key, "text": text, "sources": [{"source_kind": "user_message", "source_ref": reference}]}
+
+
+def historical_designs(store):
+    current_id = store.design_id()
+    current = read_object(store.state(current_id) / "design.json")
+    past = {**current, "design_id": "task-ffffffffffffffff", "title": "Previous design"}
+    previous = store.runs / past["design_id"]
+    previous.mkdir()
+    write_pointer(previous / "design.json", past)
+    write_pointer(store.conversation / "designs.json", {
+        "conversation_id": store.conversation.name,
+        "active_design_id": current_id,
+        "designs": [past, current],
+    })
+    (store.conversation / "design-binding.json").unlink()
+    return previous
 
 
 class DesignTests(unittest.TestCase):
@@ -33,7 +51,7 @@ class DesignTests(unittest.TestCase):
 
     def test_chat_capture_creates_no_requirements(self):
         self.assertFalse((self.root / "task-spec.json").exists())
-        self.assertEqual([], self.designs.catalog()["designs"])
+        self.assertIsNone(self.designs.design_id())
         self.assertEqual(4, len(self.store.conversation(self.root)["messages"]))
 
     def test_latest_effective_snapshot_excludes_questions_and_retired_values(self):
@@ -53,22 +71,31 @@ class DesignTests(unittest.TestCase):
             self.designs.requirements(first["design_id"], previous, updated["requirements"], summary=updated["summary"], expected_epoch=1)
         self.assertEqual(self.messages[0]["text"], self.store.conversation(state)["messages"][0]["text"])
 
-    def test_new_design_is_independent_and_select_does_not_change_its_requirements(self):
+    def test_second_design_is_rejected_without_changing_the_first(self):
         first = self.create()
-        second = self.designs.create("FM", [requirement("goal", "fm", "design an FM receiver")], first["design_id"], summary="Independent FM receiver.")
-        self.assertNotEqual(first["design_id"], second["design_id"])
-        self.assertNotIn("AM", self.store.request_text(second["task_spec"]))
-        before = self.store.load(self.designs.state(second["design_id"]))
-        self.designs.select(first["design_id"], second["design_id"])
-        self.assertEqual(before, self.store.load(self.designs.state(second["design_id"])))
-        with self.assertRaises(ValueError):
-            self.designs.select("task-0000000000000000", first["design_id"])
+        state = self.designs.state(first["design_id"])
+        before = set(self.root.parent.iterdir())
+        with self.assertRaisesRegex(ValueError, "already has a design"):
+            self.designs.create(
+                "FM", [requirement("goal", "fm", "design an FM receiver")],
+                summary="Independent FM receiver",
+            )
+        self.assertEqual(first["task_spec"], self.store.load(state))
+        self.assertEqual(before, set(self.root.parent.iterdir()))
+
+    def test_historical_catalog_resolves_only_its_last_selected_design(self):
+        first = self.create()
+        previous = historical_designs(self.designs)
+        self.assertEqual(first["design_id"], self.designs.design_id())
+        with self.assertRaisesRegex(ValueError, "current conversation workflow"):
+            self.designs.state(previous.name)
+        self.assertTrue((previous / "design.json").is_file())
 
     def test_sources_are_checked_and_failed_create_leaves_no_design(self):
         for claim in (requirement("goal", "missing", "Design FM"), {"id": "goal", "text": "missing sources", "sources": []}):
             with self.assertRaises(ValueError):
                 self.designs.create("forged", [claim], summary="Untrusted sources")
-        self.assertEqual([], self.designs.catalog()["designs"])
+        self.assertIsNone(self.designs.design_id())
         self.assertEqual([self.root], list(self.root.parent.iterdir()))
 
     def test_running_design_cannot_be_replaced(self):
@@ -135,7 +162,11 @@ class DesignTests(unittest.TestCase):
             summary=restored["summary"], expected_epoch=3)
         self.assertEqual(restored, unchanged)
         self.assertEqual(3, task_binding(state)["epoch"])
-        other = self.designs.create("FM", [requirement("goal", "fm", "FM receiver")], state.name, summary="FM")
-        self.assertEqual(1, task_binding(self.designs.state(other["design_id"]))["epoch"])
+        session = "another-conversation"
+        root = self.root.parent / self.store.task_id_for_session(session)
+        self.store.record(root, session, self.messages, capture_only=True)
+        another = DesignStore(root)
+        other = another.create("FM", [requirement("goal", "fm", "FM receiver")], summary="FM")
+        self.assertEqual(1, task_binding(another.state(other["design_id"]))["epoch"])
         self.assertEqual(3, task_binding(state)["epoch"])
         self.assertFalse((state / "task-specs").exists())

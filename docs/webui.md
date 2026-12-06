@@ -276,7 +276,7 @@ dtype，连接使用 IR 的实际 source / target handle ID；后端负责语义
 
 工作区已移除整个执行顶栏及其说明 / 操作反馈。流程由既定 Planner → Reviewer →
 Analyst 链路推进，用户通过 Agent 对话提出修改、继续任务或回答追问。校验结果随
-任务状态显示在 Properties；Experiment 显示只读完整模拟图，右栏合并仿真结果、预测、实测值和推导。独立 Simulation 和 DSP Core 导航已移除。设计选择器在同一会话的独立任务之间切换，最终执行始终携带所选 task_id 与 epoch。
+任务状态显示在 Properties；Experiment 显示只读完整模拟图，右栏合并仿真结果、预测、实测值和推导。独立 Simulation 和 DSP Core 导航已移除。每个会话维护一份设计，独立设计使用新对话。最终执行绑定该设计的 task_id 和 epoch。
 内容导航中的 Projects 返回项目列表，底栏显示任务名称、当前 IR ID / epoch 和运行
 状态。Agent / Web runtime 忙碌状态仍独立于 completed / blocked 结论，运行中
 Agent 消息发送继续禁用。后端既有诊断 / 控制接口保留，但内容导航不触发这些操作。

@@ -91,8 +91,10 @@ class Tasks:
         )
 
     def reconcile_artifacts(self, task_id):
+        owner = conversation_state(self.artifacts.state(task_id))
+        design_id = DesignStore(owner).design_id() or owner.name
         self.repository.reconcile_activity(
-            task_id, self.activity_evidence.collect(task_id)
+            owner.name, self.activity_evidence.collect(design_id)
         )
 
     def project(self, task_id):
@@ -103,9 +105,8 @@ class Tasks:
             design = json.loads(metadata.read_text())
             owner = self.repository.get(design["conversation_id"])
             if owner:
-                DesignStore(self.settings.runs / design["conversation_id"]).state(
-                    task_id
-                )
+                if DesignStore(self.settings.runs / design["conversation_id"]).design_id() != task_id:
+                    raise WebError("PROJECT_MISSING", "This design is outside the current conversation workflow", 404)
                 project = {
                     **owner,
                     "task_id": task_id,
@@ -157,24 +158,24 @@ class Tasks:
             await self.message(task_id, request.prompt)
         return {"task_id": task_id}
 
+    def design_task_id(self, task_id):
+        state = self.artifacts.state(task_id)
+        return DesignStore(conversation_state(state)).design_id() or task_id
+
     async def message(self, task_id, text):
         if not text.strip():
             raise WebError("EMPTY_MESSAGE", "Enter a message")
         project = self.project(task_id)
-        async with self.locks.setdefault(
-            project.get("conversation_id", task_id), asyncio.Lock()
-        ):
+        owner = project.get("conversation_id", task_id)
+        async with self.locks.setdefault(owner, asyncio.Lock()):
+            task_id = self.design_task_id(task_id)
+            self.project(task_id)
             if await self.bridge.busy(task_id, project["session_id"]) or (
                 task_id in self.runtime_running and task_id not in self.final_running
             ):
                 raise WebError(
                     "TASK_BUSY", "Wait for this task's current execution to finish", 409
                 )
-            if project.get("conversation_id"):
-                store = DesignStore(self.settings.runs / project["conversation_id"])
-                active = store.catalog()["active_design_id"]
-                if active != task_id:
-                    store.select(task_id, active)
             captured = await self.bridge.capture(project["session_id"], text)
             TaskSpecStore().conversation(self.artifacts.state(task_id))
             records = message_activity((captured or {}).get("info", {}))
@@ -192,8 +193,10 @@ class Tasks:
             )
 
     async def continue_task(self, task_id, *, review_only=False):
-        async with self.locks.setdefault(task_id, asyncio.Lock()):
-            project = self.project(task_id)
+        project = self.project(task_id)
+        async with self.locks.setdefault(project.get("conversation_id", task_id), asyncio.Lock()):
+            task_id = self.design_task_id(task_id)
+            self.project(task_id)
             if task_id in self.runtime_running:
                 raise WebError("TASK_BUSY", "Task execution is running", 409)
             await self.bridge.continue_task(
@@ -202,8 +205,10 @@ class Tasks:
             self.repository.activity(task_id, "agent-continued")
 
     async def stop_agent(self, task_id):
-        async with self.locks.setdefault(task_id, asyncio.Lock()):
-            project = self.project(task_id)
+        project = self.project(task_id)
+        async with self.locks.setdefault(project.get("conversation_id", task_id), asyncio.Lock()):
+            task_id = self.design_task_id(task_id)
+            self.project(task_id)
             result = await self.bridge.stop(task_id, project["session_id"])
             self.repository.activity(task_id, "agent-stopped")
             return result
@@ -217,17 +222,10 @@ class Tasks:
             **kwargs,
         )
 
-    def conversation_snapshot(self, conversation_id):
-        """Use the selected design for the conversation's dashboard status."""
-        catalog = DesignStore(self.artifacts.state(conversation_id)).catalog()
-        design_id = catalog.get("active_design_id")
-        if design_id is None:
-            return self.snapshot(conversation_id)
-        if not isinstance(design_id, str):
-            raise ValueError("Invalid active design ID")
-        if self.project(design_id).get("conversation_id") != conversation_id:
-            raise ValueError("Active design does not belong to this conversation")
-        return self.snapshot(design_id)
+    def conversation_snapshot(self, task_id):
+        """Resolve the conversation's sole design before presenting its state."""
+        self.project(task_id)
+        return self.snapshot(self.design_task_id(task_id))
 
     def snapshot(self, task_id):
         """Presentation never waits for a compiler or simulation to release its lock.
@@ -271,9 +269,6 @@ class Tasks:
                 if result["agent_available"] is False:
                     result.update(agent_running=False, agent_status="offline")
                 result["snapshot_loading"] = False
-                result["designs"] = DesignStore(
-                    conversation_state(self.artifacts.state(task_id))
-                ).catalog()
                 result["snapshot_stale"] = False
                 self.snapshots[task_id] = copy.deepcopy(result)
                 return result
@@ -308,9 +303,6 @@ class Tasks:
                     "layout": None,
                     "runtime_mode": "host_direct",
                 }
-            result["designs"] = DesignStore(
-                conversation_state(self.artifacts.state(task_id))
-            ).catalog()
             agent = self.bridge.statuses.get(
                 project.get("conversation_id", task_id),
                 self.bridge.statuses.get(task_id, "idle"),
@@ -351,12 +343,7 @@ class Tasks:
             "artifact_id": active["flowgraph_ir_id"] if active else None,
         }
         owner = project.get("conversation_id")
-        if (
-            not ir
-            and owner
-            and DesignStore(self.artifacts.state(owner)).catalog()["active_design_id"]
-            == task_id
-        ):
+        if not ir and owner:
             phase = self.bridge.statuses.get(
                 owner, self.bridge.statuses.get(task_id, "idle")
             )

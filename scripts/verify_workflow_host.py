@@ -29,7 +29,7 @@ def main():
     args = parser.parse_args()
     if args.contract_ref and (not args.audit_tool_errors or not re.fullmatch(r"[0-9a-f]{7,40}", args.contract_ref)):
         parser.error("--contract-ref requires --audit-tool-errors and a commit SHA")
-    seen = {"listed": False, "loaded": False, "status": False, "updated": False, "created": False, "selected": False}
+    seen = {"listed": False, "loaded": False, "status": False, "updated": False, "created": False, "second_rejected": False}
     contracts = {}
     injected = []
     call_number = 0
@@ -111,15 +111,15 @@ def main():
                 conversation_state = next((p for p in states.glob("task-*") if (p / "conversation.json").exists()), None)
                 conversation = json.loads((conversation_state / "conversation.json").read_text())
                 latest = conversation["messages"][-1]
-                catalog = json.loads((conversation_state / "designs.json").read_text()) if (conversation_state / "designs.json").exists() else {"active_design_id": None, "designs": []}
-                active = catalog["active_design_id"] or conversation_state.name
+                binding_path = conversation_state / "design-binding.json"
+                active = json.loads(binding_path.read_text())["design_id"] if binding_path.exists() else conversation_state.name
                 request = latest["text"]
                 if "Design a finite file converter" in request and not seen["created"]:
                     if not any(m.get("role") == "tool" and '"conversation"' in str(m.get("content")) and request.strip('"') in str(m.get("content")) for m in body["messages"]):
                         name, arguments = "gnu-radio-context_read", {"task_id": active, "scope": "task"}
                     else:
                         name, arguments = "gnu-radio-workflow_design_create", {
-                            "task_id": active, "title": "File converter", "summary": "Finite offline file conversion at the selected rate.", "expected_active_design_id": None,
+                            "task_id": active, "title": "File converter", "summary": "Finite offline file conversion at the selected rate.",
                             "requirements": [
                                 {"id": "goal", "text": "Convert a finite input file offline.", "sources": [{"source_kind": "user_message", "source_ref": latest["message_id"]}]},
                                 {"id": "sample_rate", "text": "48 kHz", "sources": [{"source_kind": "user_message", "source_ref": latest["message_id"]}]},
@@ -137,16 +137,12 @@ def main():
                         }],
                     }
                     seen["updated"] = True
-                elif "Separately design an FM receiver" in request and len(catalog["designs"]) == 1:
+                elif "Separately design an FM receiver" in request and not seen["second_rejected"]:
+                    seen["second_rejected"] = True
                     name, arguments = "gnu-radio-workflow_design_create", {
-                        "task_id": active, "title": "FM receiver", "summary": "Independent FM receiver.", "expected_active_design_id": active,
+                        "task_id": active, "title": "FM receiver", "summary": "Independent FM receiver.",
                         "requirements": [{"id": "goal", "text": "Receive frequency-modulated signals.", "sources": [{"source_kind": "user_message", "source_ref": latest["message_id"]}]}],
                     }
-                elif "Continue the first design" in request and not seen["selected"]:
-                    name, arguments = "gnu-radio-workflow_design_select", {
-                        "task_id": active, "design_id": catalog["designs"][0]["design_id"], "expected_active_design_id": active,
-                    }
-                    seen["selected"] = True
             if name:
                 call_number += 1
                 delta = {
@@ -327,7 +323,6 @@ def main():
                 "Why this rate? Explain only.",
                 "Continue, but change sample rate to 96 kHz.",
                 "Separately design an FM receiver.",
-                "Continue the first design.",
             ):
                 continued = subprocess.run(
                     [str(BINARY), "run", "--dir", str(root), "--model", "workflow-probe/fixture",
@@ -336,12 +331,13 @@ def main():
                 )
                 if continued.returncode:
                     raise RuntimeError(continued.stderr[-2000:] + continued.stdout[-2000:])
-                catalog = json.loads((state / "designs.json").read_text()) if (state / "designs.json").exists() else None
-                if not catalog:
+                binding_path = state / "design-binding.json"
+                if not binding_path.exists():
                     assert "Explain only" in message and not (state / "task-spec.json").exists()
                     continue
-                selected = state.parent / catalog["active_design_id"]
-                current = json.loads((selected / "task-spec.json").read_text())
+                design_id = json.loads(binding_path.read_text())["design_id"]
+                design_state = state.parent / design_id
+                current = json.loads((design_state / "task-spec.json").read_text())
                 if message.startswith("Design a finite"):
                     first_spec = current
                     assert "hello" not in json.dumps(current)
@@ -350,15 +346,13 @@ def main():
                 elif "96 kHz" in message:
                     assert current["task_spec_id"] != first_spec["task_spec_id"]
                     assert "48 kHz" not in json.dumps(current)
-                    assert not (selected / "task-specs").exists(), "Design history was retained"
+                    assert not (design_state / "task-specs").exists(), "Design history was retained"
                     first_spec = current
                 elif message.startswith("Separately"):
-                    assert len(catalog["designs"]) == 2
-                    assert "96 kHz" not in json.dumps(current)
-                    original = state.parent / catalog["designs"][0]["design_id"]
-                    assert json.loads((original / "task-spec.json").read_text()) == first_spec
-                else:
-                    assert current == first_spec, "Selecting a design changed requirements"
+                    assert "already has a design" in continued.stdout, continued.stdout[-3000:]
+                    assert current == first_spec
+                    assert not (state / "designs.json").exists()
+                    assert [design_state] == [item for item in state.parent.iterdir() if (item / "design.json").exists()]
             assert all(seen.values()), seen
             print(
                 json.dumps(
@@ -372,9 +366,9 @@ def main():
                         "native_automatic_title": native_title,
                         "chat_preserved_task_spec": True,
                         "greeting_created_no_task_spec": True,
-                        "independent_designs": 2,
+                        "designs_per_conversation": 1,
                         "only_latest_requirements": True,
-                        "design_switch_preserved_requirements": True,
+                        "second_design_rejected": True,
                         "explicit_requirement_tool_updated": seen["updated"],
                         "provider": "deterministic local fixture",
                         "real_model": False,

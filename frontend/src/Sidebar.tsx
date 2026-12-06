@@ -53,7 +53,7 @@ export function Sidebar({
     queryFn: () => api<State>(taskPath(active)),
     enabled: false,
   });
-  const conversation = current.data?.designs?.conversation_id ?? active;
+  const conversation = current.data?.project.conversation_id ?? active;
   const recent = useInfiniteQuery({
     queryKey: ["projects", section ?? "recent"],
     initialPageParam: undefined as string | undefined,
@@ -101,7 +101,7 @@ export function Sidebar({
               ...state,
               project: { ...state.project, title: action.title!.trim() },
             };
-          if (state.designs?.conversation_id === action.project.task_id)
+          if (state.project.conversation_id === action.project.task_id)
             return {
               ...state,
               project: {
@@ -117,8 +117,8 @@ export function Sidebar({
           queryKey: ["task"],
           predicate: (query) =>
             query.queryKey[1] === action.project.task_id ||
-            (query.state.data as State | undefined)?.designs
-              ?.conversation_id === action.project.task_id,
+            (query.state.data as State | undefined)?.project
+              .conversation_id === action.project.task_id,
         });
       } else void client.invalidateQueries({ queryKey: ["task"] });
     },

@@ -14,7 +14,7 @@ from .test_web import FakeOpenCode
 
 
 class UsageApiTests(unittest.TestCase):
-    def test_designs_share_root_totals_and_deduplicate_records_without_inventing_usage(
+    def test_conversation_and_design_share_root_totals_and_deduplicate_records(
         self,
     ):
         with tempfile.TemporaryDirectory() as directory:
@@ -44,12 +44,6 @@ class UsageApiTests(unittest.TestCase):
                 ],
                 summary="Offline DSP",
             )
-            second = store.create(
-                "Second design",
-                first["task_spec"]["requirements"],
-                first["design_id"],
-                summary="Second offline design",
-            )
             repo = app.state.tasks.repository
             repo.register(root_id, session, "Usage")
             base = {
@@ -72,7 +66,7 @@ class UsageApiTests(unittest.TestCase):
                 **base,
                 "call_id": "2",
                 "role": "gnu-radio-block-planner",
-                "task_id": second["design_id"],
+                "task_id": "task-ffffffffffffffff",
                 "input_tokens": 13,
                 "output_tokens": 2,
                 "total_tokens": 15,
@@ -90,7 +84,7 @@ class UsageApiTests(unittest.TestCase):
             )
             before = repo.get(root_id)["updated_at"]
             with TestClient(app) as client:
-                for design in [root_id, first["design_id"], second["design_id"]]:
+                for design in [root_id, first["design_id"]]:
                     response = client.get(f"/api/tasks/{design}/llm-usage")
                     self.assertEqual(200, response.status_code, response.text)
                     value = response.json()

@@ -273,29 +273,20 @@ it("shows recent conversations in the design page and retains only four workspac
   expect(api).not.toHaveBeenCalledWith("/tasks/task-design/agents");
 });
 
-it("opens a conversation's active design and exposes its original graph", async () => {
+it("opens the sole design graph in its conversation without a selector", async () => {
   location.hash = "task-conversation";
-  const designs = {
-    conversation_id: "task-conversation",
-    active_design_id: "task-design",
-    designs: [{ design_id: "task-design", title: "FM receiver" }],
-  };
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === "/registry") return { blocks: [] };
-    if (path === "/tasks/task-conversation" || path === "/tasks/task-design") {
-      const active = path.endsWith("task-design");
+    if (path === "/tasks/task-conversation") {
       return {
-        project: { title: active ? "FM receiver" : "Conversation" },
-        designs,
-        ir: active
-          ? {
-              artifact: { ir_id: "ir-current" },
-              nodes: [{ id: "receiver-source" }],
-              variables: [],
-              connections: [],
-            }
-          : null,
-        active_ir: active ? { flowgraph_ir_id: "ir-current", epoch: 2 } : null,
+        project: { task_id: "task-design", conversation_id: "task-conversation", title: "FM receiver" },
+        ir: {
+          artifact: { ir_id: "ir-current" },
+          nodes: [{ id: "receiver-source" }],
+          variables: [],
+          connections: [],
+        },
+        active_ir: { flowgraph_ir_id: "ir-current", epoch: 2 },
         stages: {},
         validation: { errors: [] },
         hardware: { status: "pending", issues: [] },
@@ -315,13 +306,12 @@ it("opens a conversation's active design and exposes its original graph", async 
       <App />
     </QueryClientProvider>,
   );
-  await waitFor(() => expect(location.hash).toBe("#task-design"));
   await screen.findByLabelText("Agent message");
   fireEvent.click(screen.getByRole("button", { name: "Graph" }));
   expect(await screen.findByText("receiver-source")).toBeTruthy();
-  expect(
-    (screen.getByLabelText("Current design") as HTMLSelectElement).value,
-  ).toBe("task-design");
+  expect(location.hash).toBe("#task-conversation");
+  expect(screen.queryByLabelText("Current design")).toBeNull();
+  expect(api).not.toHaveBeenCalledWith("/tasks/task-design");
   fireEvent.click(screen.getByRole("button", { name: "Experiment" }));
   expect(
     screen.getByRole("heading", { name: "No experiment yet" }),

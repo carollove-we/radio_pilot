@@ -18,10 +18,10 @@ Planner 完整原图 → Reviewer 原图审核
 
 所有聊天与问答保存在会话的 `conversation.json`，普通聊天不会创建或修改 TaskSpec。
 Planner 根据上下文总结当前设计，通过工具提交结构化交接：摘要、有效需求和来源引用。
-同一会话可有多个独立 task_id，每个设计只保留最新需求与图；全新设计不继承旧需求。
+每个会话绑定一份设计及其 task_id，只保留最新需求与图。独立设计使用新会话。
 修改已有设计时完整替换交接，移除被替代参数和无关问题；后端校验来源归属，Reviewer
 独立核对总结与引用原文。任务的持久 epoch 随有效需求或原 IR 修改递增，恢复旧内容也
-不回退。旧请求及绑定旧 session/task/epoch 的审批被拒绝。切换设计不改变任务 epoch。
+不回退。旧请求及绑定旧 session/task/epoch 的审批被拒绝。
 “为什么失败”读取解释；“继续”检查恢复；“继续但改为 96 kHz”先更新需求。
 恢复核验当前阻塞、审批和真实执行依赖，不改变预测、不代替放行。
 
@@ -52,7 +52,7 @@ Recent 每页加载 25 项，对话先加载最近
 发送保持禁用并明确显示离线状态。设计展示缓存按证据文件变化失效，不用于批准编辑或执行。
 
 WebUI 支持直接新建空对话和普通问答，使用 OpenCode 自动标题；设计进度显示原图与
-完整实验两次审核；设计选择器切换独立任务，Experiment 用只读完整图和右侧仿真结果呈现。见 [对话 UI 更新与检查](docs/2026-10-24-conversation-ui.md)。
+每个对话维护一份设计。Experiment 展示只读完整图和仿真结果。见 [对话 UI 更新与检查](docs/2026-10-24-conversation-ui.md)。
 
 严格硬件门禁保持：原图使用硬件须绑定本机扫描确认的兼容设备；离线 DSP 实验只
 验证所选计算和测试条件，不能证明 SDR、射频、GUI 或音频输出已工作。
@@ -272,7 +272,7 @@ IR 参数和变量支持一维整数、实数及复数数组，例如 FIR taps�
 enum 使用目录符号。业务资产相对项目根目录解析；部署与 GNU Radio 位置见
 [最小部署方案](docs/quick-deploy.md)。
 
-测试包括任务 epoch 与 ABA 拒绝、多设计隔离、原 IR 与 Review 身份、完整实验审批门禁、
+测试包括任务 epoch 与 ABA 拒绝、会话设计隔离、原 IR 与 Review 身份、完整实验审批门禁、
 运行前预测匹配、原流图后置编译、产物防篡改、后代进程清理及异常诊断持久化。
 普通实验在主机运行，含 EPB 的实验在 Bubblewrap 中运行。两者均使用项目
 `.venv/bin/python` 和同一份完整实验交接。
@@ -280,8 +280,8 @@ enum 使用目录符号。业务资产相对项目根目录解析；部署与 GN
 ## 任务产物
 
 OpenCode 主会话映射到 `.cache/gnu-radio-agent/runs/task-<session-hash>/`，
-其中 `conversation.json` 保存原始交互，`designs.json` 保存设计目录与当前选择。
-每个设计使用独立 `task-<random-id>/` 目录，主要文件如下：
+其中 `conversation.json` 保存原始交互，`design-binding.json` 绑定该会话唯一的设计任务。旧会话沿用其最后选中的设计，其他记录保留为历史文件。独立设计请新开对话。
+设计产物位于 `task-<random-id>/`，主要文件如下：
 
 ```text
 design.json                          会话归属和设计名称
@@ -306,7 +306,7 @@ execution.json / executions/         最终原图运行记录
 CLI 明确选择设计运行，不以页面当前选择代替执行目标：
 
 ```bash
-.venv/bin/gra-execute --conversation-dir <conversation-dir> --design-id <task-id> \
+.venv/bin/gra-execute --conversation-dir <conversation-dir> \
   --expected-epoch <epoch> --expected-ir-id <ir-id> \
   --expected-experiment-id <experiment-id> --expected-review-id <review-id>
 ```

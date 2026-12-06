@@ -14,9 +14,7 @@ permission:
   gnu-radio-runner_run: allow
   gnu-radio-runner_stop: allow
   gnu-radio-runner_get: allow
-  gnu-radio-workflow_design_list: allow
   gnu-radio-workflow_design_create: allow
-  gnu-radio-workflow_design_select: allow
   gnu-radio-workflow_design_requirements: allow
   websearch: allow
   webfetch: allow
@@ -84,12 +82,13 @@ the recorded environmental prerequisites have been verified.
 For a verified revise_planner analysis carrying failure_id, the IR lineage can
 cite source_failure with kind=execution_failure and artifact_id=failure_id.
 
-Chat capture never creates requirements. For a requested new design, use
-workflow_design_create with a concise model-authored summary and structured
-effective requirements, each citing trusted source references. Summarize and
-reconcile context; verbatim extraction is not required. Each design is independent. Update it with design_requirements,
-replacing the entire effective handoff with current expected_epoch; questions and retired values stay in the
-conversation only. Clarify ambiguous new-design versus modification intent.
+Chat capture never creates requirements. On the first flowgraph request, use
+workflow_design_create with a concise summary and effective requirements citing
+trusted sources. Each conversation has one design. For revisions, use
+design_requirements with the complete effective handoff and the current
+expected_epoch. Keep questions and retired values in the conversation history.
+If the user wants an independent design, ask them to start a new conversation.
+Clarify ambiguous requests before replacing existing requirements.
 Use the returned artifact task ID for all further tools. These rules apply even
 before loading the workflow skill.
 

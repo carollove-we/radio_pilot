@@ -74,7 +74,6 @@ class RequirementSourceTests(unittest.TestCase):
                 source = {"source_kind": kind, "source_ref": ref}
                 code, error = self.cli("create", self.root, {
                     "title": "Converter", "summary": "Offline converter.",
-                    "expected_active_design_id": None,
                     "requirements": [self.goal, {"id": "metadata", "text": "Write metadata.", "sources": [source]}],
                 })
                 self.assertEqual(2, code)
@@ -84,7 +83,7 @@ class RequirementSourceTests(unittest.TestCase):
                 self.assertEqual({"tool": "gnu-radio-context_read", "args": {
                     "task_id": self.root.name, "scope": "task",
                 }}, error["recover_with"])
-                self.assertEqual([], self.designs.catalog()["designs"])
+                self.assertIsNone(self.designs.design_id())
                 self.assertEqual([self.root], list(self.root.parent.iterdir()))
 
     def test_failed_replacement_preserves_epoch_requirements_and_approvals(self):
@@ -104,18 +103,13 @@ class RequirementSourceTests(unittest.TestCase):
         self.assertEqual(state.name, error["recover_with"]["args"]["task_id"])
         self.assertEqual(1, task_binding(state)["epoch"])
         self.assertEqual(before, {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()})
-        # Create while another design is selected must recover through that
-        # selected design, never through an unpublished, temporary task ID.
         code, error = self.cli("create", state, {
             "title": "Second", "summary": "Second converter.",
-            "expected_active_design_id": state.name,
-            "requirements": [{**self.goal, "sources": [
-                {"source_kind": "user_message", "source_ref": "foreign-message"},
-            ]}],
+            "requirements": [self.goal],
         })
         self.assertEqual(2, code)
-        self.assertEqual(state.name, error["recover_with"]["args"]["task_id"])
-        self.assertEqual(state.name, self.designs.catalog()["active_design_id"])
+        self.assertIn("already has a design", error["error"])
+        self.assertEqual(state.name, self.designs.design_id())
 
     def test_copying_the_indexed_reference_uses_the_correct_answer_and_keeps_epoch_checks(self):
         state, spec = self.create()
@@ -134,9 +128,9 @@ class RequirementSourceTests(unittest.TestCase):
             self.designs.requirements(state.name, updated["task_spec_id"], requirements,
                                       summary=updated["summary"], expected_epoch=1)
         with self.assertRaises(RequirementSourceError):
-            self.designs.create("Foreign", [{**self.goal, "sources": [
+            self.designs.requirements(state.name, updated["task_spec_id"], [{**self.goal, "sources": [
                 {"source_kind": "user_message", "source_ref": "foreign-message"},
-            ]}], state.name, summary="A different conversation's source.")
+            ]}], summary="A different conversation's source.", expected_epoch=2)
 
     def test_full_conversation_retains_older_canonical_sources_without_expanding_the_recent_window(self):
         conversation = self.store.conversation(self.root)

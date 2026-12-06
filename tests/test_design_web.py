@@ -15,13 +15,14 @@ from gnu_radio_web.app import create_app
 from gnu_radio_web.settings import Settings
 
 from .test_complete_experiment import complete_fixture
+from .test_designs import historical_designs
 from .test_simulation import _installed_grc
 from .test_web import FakeOpenCode
 
 
 @unittest.skipUnless(_installed_grc(), "requires installed GNU Radio")
 class DesignWebTests(unittest.TestCase):
-    def test_design_selection_and_runner_reject_another_designs_delivery(self):
+    def test_conversation_uses_one_design_and_rejects_legacy_switching(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings = Settings(Path(tmp))
             settings.runs.mkdir(parents=True)
@@ -34,28 +35,27 @@ class DesignWebTests(unittest.TestCase):
             owner = settings.runs / metadata["conversation_id"]
             spec = TaskSpecStore().load(workflow.state_dir)
             store = DesignStore(owner)
-            second = store.create("Second design", spec["requirements"], workflow.task_id, summary="A second independent design")
+            previous = historical_designs(store)
             app = create_app(settings, FakeOpenCode)
             app.state.tasks.repository.register(owner.name, spec["source_session_id"], "Conversation")
             with TestClient(app) as client:
-                response = client.get(f"/api/tasks/{workflow.task_id}")
+                response = client.get(f"/api/tasks/{owner.name}")
                 self.assertEqual(200, response.status_code, response.text)
                 self.assertEqual(workflow.task_id, response.json()["project"]["task_id"])
                 self.assertEqual([], response.json()["artifact_diagnostics"])
                 self.assertNotIn("invalidated", {s["status"] for s in response.json()["stages"].values()})
                 self.assertEqual(3, len(response.json()["context"]["experiment"]["simulation_flowgraph"]["nodes"]))
-                self.assertEqual(2, len(response.json()["designs"]["designs"]))
-                selected = client.post(f"/api/tasks/{second['design_id']}/designs/select", json={
-                    "design_id": workflow.task_id, "expected_active_design_id": second["design_id"],
-                })
-                self.assertEqual(200, selected.status_code, selected.text)
-                self.assertEqual(workflow.task_id, selected.json()["active_design_id"])
-                rejected = client.post(f"/api/tasks/{second['design_id']}/execution", json={
+                self.assertNotIn("designs", response.json())
+                self.assertEqual(owner.name, response.json()["project"]["conversation_id"])
+                self.assertEqual(404, client.get(f"/api/tasks/{owner.name}/designs").status_code)
+                self.assertEqual(404, client.post(f"/api/tasks/{owner.name}/designs/select", json={}).status_code)
+                self.assertEqual(404, client.get(f"/api/tasks/{previous.name}").status_code)
+                rejected = client.post(f"/api/tasks/{previous.name}/execution", json={
                     "base_ir_id": workflow.original()[0]["artifact"]["ir_id"],
                     "experiment_id": "dsp-experiment-" + "a" * 16,
                     "review_id": "dsp-experiment-review-" + "b" * 16,
                 })
-                self.assertEqual(409, rejected.status_code, rejected.text)
+                self.assertEqual(404, rejected.status_code, rejected.text)
                 self.assertFalse((workflow.state_dir / "execution.json").exists())
 
     def test_recent_status_follows_the_current_design(self):
@@ -105,33 +105,28 @@ class DesignWebTests(unittest.TestCase):
 
                 self.assertEqual(("completed", "passed", "passed"), recent())
 
-                second = DesignStore(settings.runs / owner).create(
-                    "Second design", spec["requirements"], workflow.task_id,
-                    summary="Independent unfinished design",
-                )
-                self.assertEqual(("pending", "pending", "pending"), recent())
-                selected = client.post(f"/api/tasks/{owner}/designs/select", json={
-                    "design_id": workflow.task_id,
-                    "expected_active_design_id": second["design_id"],
-                })
-                self.assertEqual(200, selected.status_code, selected.text)
+                with self.assertRaisesRegex(ValueError, "already has a design"):
+                    DesignStore(settings.runs / owner).create(
+                        "Second design", spec["requirements"], summary="Independent unfinished design",
+                    )
                 self.assertEqual(("completed", "passed", "passed"), recent())
 
-    def test_cli_resolves_only_the_explicit_design_in_its_conversation(self):
+    def test_cli_resolves_the_conversation_design_and_rejects_a_retired_design(self):
         with tempfile.TemporaryDirectory() as tmp:
             session = "runner-selector"
             owner = Path(tmp) / TaskSpecStore.task_id_for_session(session)
             TaskSpecStore().record(owner, session, [{"message_id": "goal", "text": "Design a file converter"}], capture_only=True)
             store = DesignStore(owner)
             design = store.create("Converter", [{"id": "goal", "text": "A finite file converter.", "sources": [{"source_kind": "user_message", "source_ref": "goal"}]}], summary="Convert files offline")
-            args = ["gra-execute", "--conversation-dir", str(owner), "--design-id", design["design_id"],
+            previous = historical_designs(store)
+            args = ["gra-execute", "--conversation-dir", str(owner),
                     "--expected-ir-id", "ir", "--expected-experiment-id", "experiment", "--expected-review-id", "review"]
             with patch("sys.argv", args), patch("gnu_radio_execution.cli.FinalFlowgraphExecutor") as runner, contextlib.redirect_stdout(io.StringIO()):
                 runner.return_value.run.return_value = {"outcome": "executed"}
                 self.assertEqual(0, execute_cli())
                 self.assertEqual(owner.parent / design["design_id"], runner.call_args.kwargs["state_dir"])
                 self.assertEqual(design["design_id"], runner.call_args.kwargs["task_id"])
-            args[args.index("--design-id") + 1] = "task-0000000000000000"
+            args[1:3] = ["--state-dir", str(previous), "--task-id", previous.name]
             with patch("sys.argv", args), patch("gnu_radio_execution.cli.FinalFlowgraphExecutor") as runner, contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(2, execute_cli())
                 runner.assert_not_called()

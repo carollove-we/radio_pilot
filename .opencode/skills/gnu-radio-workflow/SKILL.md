@@ -1,14 +1,14 @@
 ---
 name: gnu-radio-workflow
-description: Organize independent GNU Radio designs, current requirements, complete simulation experiments, review, execution and recovery in this OpenCode project.
+description: Organize a conversation's GNU Radio design, current requirements, complete simulation experiments, review, execution and recovery in this OpenCode project.
 ---
 
 Conversation history is separate from effective requirements. Ordinary questions,
 explanations and control messages never create or expand TaskSpec.
 
-Planner synthesizes a concise structured handoff from the conversation for the
-requested design. Call workflow_design_create with title, summary and the complete
-current requirements: each item has a stable id, summarized text and sources
+Planner synthesizes a concise structured handoff from the conversation. On the
+first flowgraph request, initialize its sole design with workflow_design_create.
+Supply a title, a summary and the complete current requirements: each item has a stable id, summarized text and sources
 (source_kind/source_ref). Summaries need not quote user wording. Reconcile later
 corrections, distinguish confirmed requirements from unresolved matters, and leave
 unrelated chat/questions and retired values out. Cite the trusted messages or
@@ -25,7 +25,7 @@ Keep the handoff focused on engineering goals, signal/file specifications and
 effective constraints. Do not repeat this skill's tool-routing instructions or
 execution control commands ("run locally after delivery") as design requirements.
 
-To revise the selected design, call workflow_design_requirements with the current
+To revise the conversation's design, call workflow_design_requirements with the current
 expected_task_spec_id, expected_epoch and the ENTIRE current handoff. Only the
 latest snapshot is kept. Each task owns a persistent epoch, advanced by effective
 requirement or original-IR edits, including a restore to earlier content. Read
@@ -35,12 +35,8 @@ routed to Planner, copy revision_basis.lineage and put the applicable codes from
 revision_basis.available_finding_codes in addressed_findings. IR implementation
 edits use the current parent automatically; citing a review is optional and verified when
 present. A requirements reset starts a new IR without the old lineage.
-A stale request must reload context, never substitute a fresh epoch blindly.
-Clearance binds the root session, design task and epoch. Approvals themselves do
-not advance it. Switching designs does not advance either task's epoch.
-Use workflow_design_list/select for explicit design switching. Requirements and
-approvals stay with their design. Clarify ambiguous new-design versus patch
-intent. Use the returned design task_id for subsequent tools and assignments.
+A stale request must reload the current epoch before retrying. Each conversation
+keeps one design. Start a new conversation for an independent design.
 
 Planner authors the complete original IR → independent original Reviewer → Analyst
 authors ONE dsp-experiment/v3 → independent experiment Reviewer → Analyst executes

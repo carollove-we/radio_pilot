@@ -8,10 +8,14 @@ class Events:
     def __init__(self):
         self.listeners = defaultdict(set)
         self.loop = None
-        self.designs = defaultdict(set)
+        self.aliases = {}
 
     def link_design(self, conversation_id, design_id):
-        self.designs[conversation_id].add(design_id)
+        previous = self.aliases.get(conversation_id)
+        if previous and previous != design_id:
+            self.aliases.pop(previous, None)
+        self.aliases[conversation_id] = design_id
+        self.aliases[design_id] = conversation_id
 
     def publish(self, task_id, kind, **data):
         try:
@@ -27,15 +31,12 @@ class Events:
             "time": datetime.now(timezone.utc).isoformat(),
             **data,
         }
-        for queue in tuple(self.listeners[task_id]):
-            if queue.full():
-                queue.get_nowait()
-            queue.put_nowait(event)
-        for design_id in tuple(self.designs[task_id]):
-            if kind in {"agent_message", "agent_progress"}:
-                self.publish(design_id, kind, **data)
-            else:
-                self.publish(design_id, "design_activity", source_type=kind)
+        peer = self.aliases.get(task_id)
+        for identity in (task_id, peer) if peer else (task_id,):
+            for queue in tuple(self.listeners[identity]):
+                if queue.full():
+                    queue.get_nowait()
+                queue.put_nowait({**event, "task_id": identity})
 
     @asynccontextmanager
     async def subscribe(self, task_id):

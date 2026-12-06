@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import {
@@ -8,6 +9,7 @@ import {
   publishContract,
 } from "../../.opencode/lib/json-schema";
 import { describe as describeBlock, search } from "../../.opencode/tools/gnu-radio-blocks";
+import { activeState, stateForTaskID, taskIDForSession } from "../../.opencode/lib/task-state";
 
 const root = path.resolve("..");
 const python = path.join(root, ".venv/bin/python");
@@ -118,6 +120,39 @@ it("does not suggest a document wrapper for tools without that argument", async 
   expect(execute).not.toHaveBeenCalled();
 });
 
+it("resolves the sole design and preserves the last binding of a historical conversation", () => {
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), "gra-design-state-"));
+  try {
+    const session = "conversation-session";
+    const conversation = stateForTaskID(worktree, taskIDForSession(session));
+    const design = stateForTaskID(worktree, "task-0000000000000001");
+    fs.mkdirSync(conversation.stateDir, { recursive: true });
+    fs.mkdirSync(design.stateDir, { recursive: true });
+    expect(activeState(worktree, session)).toEqual(conversation);
+
+    const metadata = { design_id: design.taskID, conversation_id: conversation.taskID };
+    fs.writeFileSync(path.join(design.stateDir, "design.json"), JSON.stringify(metadata));
+    const binding = path.join(conversation.stateDir, "design-binding.json");
+    fs.writeFileSync(binding, JSON.stringify({ design_id: design.taskID }));
+    expect(activeState(worktree, session)).toEqual(design);
+
+    fs.unlinkSync(binding);
+    fs.writeFileSync(path.join(conversation.stateDir, "designs.json"), JSON.stringify({
+      conversation_id: conversation.taskID,
+      active_design_id: design.taskID,
+      designs: [{ design_id: "task-0000000000000002" }, metadata],
+    }));
+    expect(activeState(worktree, session)).toEqual(design);
+  } finally {
+    fs.rmSync(worktree, { recursive: true });
+  }
+});
+
+it("keeps only initialization and revision tools for the conversation design", () => {
+  expect(() => contractFor("gnu-radio-workflow_design_list")).toThrow("Unknown tool");
+  expect(() => contractFor("gnu-radio-workflow_design_select")).toThrow("Unknown tool");
+});
+
 it("requires an explicit question index on clarification references for both design write tools", async () => {
   for (const name of ["gnu-radio-workflow_design_create", "gnu-radio-workflow_design_requirements"]) {
     const execute = vi.fn(async () => "recorded");
@@ -125,7 +160,7 @@ it("requires an explicit question index on clarification references for both des
     const args = {
       task_id, summary: "An offline converter.",
       ...(name.endsWith("_create")
-        ? { title: "Converter", expected_active_design_id: null }
+        ? { title: "Converter" }
         : { expected_epoch: 1, expected_task_spec_id: "task-spec-" + "a".repeat(16) }),
     };
     for (const ref of ["msg_question", "call_q", "msg_question:call_q", "msg_question:call_q:-1", "msg_question:call_q:01"])

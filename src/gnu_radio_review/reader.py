@@ -421,12 +421,11 @@ def main(argv=None):
                 return 0
             stage = None
             if args.scope == "task" and not (args.state_dir / "task-spec.json").exists():
-                from .designs import DesignStore
                 result = {
                     "task_id": args.state_dir.name, "scope": "task", "stage": "chat",
-                    "task_spec": None, "designs": DesignStore(args.state_dir).catalog(),
+                    "task_spec": None,
                     **conversation_evidence(args.state_dir),
-                    "instruction": "No design requirements exist. Answer ordinary questions directly. For a requested new design, summarize its current requirements using workflow_design_create. Copy exact source objects from available_requirement_sources; clarification references include the zero-based question index. Read full_conversation_ref for older sources.",
+                    "instruction": "No design requirements exist. Answer ordinary questions directly. For the first flowgraph request, initialize the conversation's design using workflow_design_create. Copy exact source objects from available_requirement_sources; clarification references include the zero-based question index. Read full_conversation_ref for older sources.",
                 }
                 print(encoded(result).decode())
                 return 0

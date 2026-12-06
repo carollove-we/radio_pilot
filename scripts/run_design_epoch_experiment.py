@@ -36,7 +36,6 @@ def main():
     settings.runs.mkdir(parents=True)
     workflow, document = complete_fixture(settings.runs)
     spec = TaskSpecStore().load(workflow.state_dir)
-    store = DesignStore(settings.runs / spec["conversation_id"])
     submitted = workflow.submit(document, expected_epoch=2)
     review = workflow.review({
         "schema_version": "dsp-experiment-review/v1", "flowgraph_ir_id": document["flowgraph_ir_id"],
@@ -50,8 +49,14 @@ def main():
         "summary": "Software experiment and original compilation passed.", "evidence": [simulation["report_id"]],
         "self_check": ["Measured samples, magnitude and output length."],
         "remaining_uncertainty": ["Review opinions are fixtures; no hardware behavior established."]})
-    second = store.create("Independent design B", spec["requirements"], workflow.task_id,
-                          summary="Second design, independent of the completed magnitude design.")
+    conversation = settings.runs / spec["conversation_id"]
+    transcript = TaskSpecStore().conversation(conversation)
+    session = spec["source_session_id"] + "-independent"
+    other = settings.runs / TaskSpecStore.task_id_for_session(session)
+    TaskSpecStore().record(other, session, transcript["messages"], capture_only=True)
+    store = DesignStore(other)
+    second = store.create("Independent design B", spec["requirements"],
+                          summary="Second design in a separate conversation.")
     second_state = store.state(second["design_id"])
     a = second["task_spec"]
     requirements = copy.deepcopy(a["requirements"])
@@ -81,7 +86,6 @@ def main():
     expected = 0.5 + 0.3 * np.cos(2 * np.pi * 1000 * np.arange(len(actual)) / 48000)
     error = float(np.max(np.abs(actual - expected)))
     assert count == 9600 and error < 2 / 32768, (count, error)
-    store.select(workflow.task_id, second_state.name)
     for target, source in ((settings.index, workflow.block_index), (settings.environment, workflow.environment)):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
@@ -91,7 +95,7 @@ def main():
     report = {"software_execution_real": True, "model_judgment": False,
         "task_id": workflow.task_id, "other_task_id": second_state.name,
         "task_binding": task_binding(workflow.state_dir), "other_task_binding": task_binding(second_state),
-        "stale_write_rejected": stale, "selected_design_execution": final["outcome"],
+        "stale_write_rejected": stale, "original_design_execution": final["outcome"],
         "prediction_checks": simulation["prediction_checks"], "original_output_samples": count,
         "max_sample_error": error, "no_core_file": True, "only_latest_handoff": True,
         "site_root": str(settings.root), "hardware_used": False}
