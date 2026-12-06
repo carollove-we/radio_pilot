@@ -182,8 +182,16 @@ class VerificationReuseTests(unittest.TestCase):
         self.assertEqual("release", handoff["next_stage"]["stage"])
         self.assertEqual(reused_exp_id, handoff["artifact_refs"]["experiment_id"])
         self.assertEqual("compiled", handoff["delivery"]["compile"])
+        from types import SimpleNamespace
+
+        from gnu_radio_web.activity import ActivityEvidence
+        from gnu_radio_web.artifacts import Artifacts
         from gnu_radio_web.recorded import results
 
+        evidence = ActivityEvidence(Artifacts(SimpleNamespace(runs=state.parent)))
+        records = dict(evidence.collect(state.name))
+        self.assertIn(f"artifact:{reused_exp_id}", records)
+        self.assertNotIn("dsp-experiment.json", {item["path"] for item in evidence.diagnostics[state.name]})
         self.assertIsNotNone(results(self.workflow)["delivery"])
         executor = FinalFlowgraphExecutor(
             state,

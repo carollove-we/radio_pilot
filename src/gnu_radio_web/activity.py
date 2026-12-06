@@ -291,6 +291,7 @@ class ActivityEvidence:
                 metadata["experiment_epoch"],
                 metadata.get("verification"),
                 metadata.get("execution_source"),
+                approved_method=metadata.get("approved_method"),
             )
             source_time, history = metadata.get("recorded_at"), "dsp-experiment.json"
         elif kind in _DOCUMENTS:
