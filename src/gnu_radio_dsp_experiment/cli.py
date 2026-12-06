@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from gnu_radio_artifacts import read_document
-from gnu_radio_artifacts.attempts import execution_lease
+from gnu_radio_artifacts.attempts import ExecutionCancelled, execution_lease
 from gnu_radio_flowgraph_ir.current import require_task_epoch, task_state_lock
 from gnu_radio_review.reader import require_approval
 
@@ -79,6 +79,12 @@ def main(argv: list[str] | None = None) -> int:
         json.dump(result, sys.stdout, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
         sys.stdout.write("\n")
         return 0
+    except ExecutionCancelled as error:
+        json.dump({"error": type(error).__name__, "message": str(error),
+                   **getattr(error, "details", {})}, sys.stderr,
+                  ensure_ascii=False)
+        sys.stderr.write("\n")
+        return 130
     except (OSError, ValueError, RuntimeError, KeyError, ImportError,
             TypeError, json.JSONDecodeError) as error:
         json.dump({"error": type(error).__name__, "message": str(error),

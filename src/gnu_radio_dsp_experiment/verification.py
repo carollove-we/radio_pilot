@@ -141,8 +141,7 @@ def _prediction_summary(document: dict[str, Any]) -> list[dict[str, Any]]:
         ):
             if key in item:
                 entry[key] = item[key]
-        if case_id is not None:
-            entry["case_id"] = case_id
+        entry["case_id"] = case_id
         summary.append(entry)
     return summary
 
@@ -546,10 +545,9 @@ def execution_basis(graph, document, dependencies, index):
                 file_digest(path) if path.is_file() else content_id("block", block)
             )
     plan = document["simulation_plan"]
-    fixtures = (
-        {"cases": [{"id": case_id, "fixtures": case["fixtures"]} for case_id, case in case_plans(plan)]}
-        if "cases" in plan else {"fixtures": plan["fixtures"]}
-    )
+    fixtures = {
+        "cases": [{"id": case_id, "fixtures": case["fixtures"]} for case_id, case in case_plans(plan)]
+    }
     return content_id(
         "experiment-execution",
         {
@@ -797,8 +795,6 @@ def verify_approved_method(workflow, artifact, original, clearance):
         sim_artifact = _load_experiment_artifact(
             workflow.state_dir, sim_exp_id, frozen_content
         )
-        if "execution_source" in sim_artifact["artifact"]:
-            raise RevalidationRequired("submit a new experiment to replace a retired capture reassessment")
         expected = subject(original, scope, index, environment, dependencies)
         if (
             sim_artifact["artifact"].get("verification", {}).get("subject_id")
@@ -847,7 +843,7 @@ def _rerun_graph_valid(state, original, artifact, review_id, index, environment,
             original=(original, {"artifact": {"clearance_id": "probe"}}, index, environment),
         ),
     )
-    validate_complete(probe, derived_doc, check_writers=True, reused=True, allow_legacy=True)
+    validate_complete(probe, derived_doc, check_writers=True, reused=True)
 
 
 def candidate(state, original, index, environment, dependencies, workflow=None):
@@ -887,8 +883,6 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
         "rerun_eligible": False,
     }
     try:
-        if "execution_source" in artifact["artifact"]:
-            raise ValueError("retired capture reassessment requires a new experiment")
         if origin != current and (
             not origin
             or not current
@@ -1190,7 +1184,7 @@ def _derive_experiment(
         **copy.deepcopy(source_exp["document"]),
         "flowgraph_ir_id": ir_id,
     }
-    graph, _ = validate_complete(workflow, derived_doc, check_writers=True, reused=True, allow_legacy=True)
+    graph, _ = validate_complete(workflow, derived_doc, check_writers=True, reused=True)
     binding = task_binding(state)
     generation = state / "experiment-epoch.json"
     epoch = (read_object(generation)["epoch"] if generation.exists() else 0) + 1
@@ -1390,9 +1384,10 @@ def current_rerun_fallback(
 
 def rerun_delivery(state, index, environment):
     """Host-executed rerun_method: run updated EPB and release on pass, or roll back cleanly."""
+    from gnu_radio_artifacts.attempts import ExecutionCancelled
     from gnu_radio_artifacts.storage import write_pointer
 
-    from .failures import current_failure
+    from .failures import _failed_cases, current_failure
     from .workflow import DspExperimentWorkflow
 
     workflow = DspExperimentWorkflow(state, state.name, index, environment)
@@ -1456,6 +1451,7 @@ def rerun_delivery(state, index, environment):
         outcome: str,
         reason: str,
         failed_checks: list[dict[str, Any]] | None = None,
+        failed_cases: list[dict[str, Any]] | None = None,
         diagnostic_excerpt: str | None = None,
     ) -> dict[str, Any]:
         record: dict[str, Any] = {
@@ -1472,6 +1468,9 @@ def rerun_delivery(state, index, environment):
         }
         if failed_checks:
             record["failed_checks"] = failed_checks
+        if failed_cases:
+            record["failed_cases"] = failed_cases
+            record["failed_case_ids"] = [case["case_id"] for case in failed_cases]
         if diagnostic_excerpt:
             record["diagnostic_excerpt"] = diagnostic_excerpt[:1024]
         return record
@@ -1490,14 +1489,17 @@ def rerun_delivery(state, index, environment):
             )
         simulation = workflow.run()
         if simulation["outcome"] != "passed":
+            failed_cases = _failed_cases(simulation)
+            failed_case_ids = [case["case_id"] for case in failed_cases]
             failed_checks = [
                 {
                     "asset_id": c["prediction"]["asset_id"],
                     "metric": c["prediction"]["metric"],
                     "observed": c.get("observed"),
+                    **({"case_id": c["case_id"]} if "case_id" in c else {}),
                     **{
                         k: c["prediction"][k]
-                        for k in ("expected", "minimum", "maximum")
+                        for k in ("expected", "minimum", "maximum", "abs_tolerance", "rel_tolerance")
                         if k in c["prediction"]
                     },
                 }
@@ -1509,10 +1511,11 @@ def rerun_delivery(state, index, environment):
                 if simulation["outcome"] == "prediction_mismatch"
                 else "dsp_runtime"
             )
+            case_suffix = f" in case(s) {', '.join(failed_case_ids)}" if failed_case_ids else ""
             reason = (
-                f"Derived rerun failed {len(failed_checks)}/{len(simulation.get('prediction_checks', []))} frozen predictions; update the experiment method/predictions."
+                f"Derived rerun failed {len(failed_checks)}/{len(simulation.get('prediction_checks', []))} frozen predictions{case_suffix}; update the experiment method/predictions."
                 if failed_stage == "prediction"
-                else f"Derived rerun simulation failed ({simulation['outcome']})."
+                else f"Derived rerun simulation failed ({simulation['outcome']}){case_suffix}."
             )
             return _rollback(
                 _fallback_record(
@@ -1520,6 +1523,7 @@ def rerun_delivery(state, index, environment):
                     outcome=simulation["outcome"],
                     reason=reason,
                     failed_checks=failed_checks or None,
+                    failed_cases=failed_cases or None,
                     diagnostic_excerpt=(simulation.get("measurement") or {}).get(
                         "error"
                     ),
@@ -1578,6 +1582,12 @@ def rerun_delivery(state, index, environment):
             "analysis_id": report_result["analysis_id"],
             "delivery": delivery,
         }
+    except (ExecutionCancelled, InterruptedError, KeyboardInterrupt):
+        _restore_pointers(derived["snapshots"])
+        derived_dir = state / "dsp-experiments" / identity
+        if derived_dir.is_dir() and identity not in keep_on_rollback:
+            shutil.rmtree(derived_dir, ignore_errors=True)
+        raise
     except (OSError, ValueError) as error:
         failure = current_failure(state)
         return _rollback(

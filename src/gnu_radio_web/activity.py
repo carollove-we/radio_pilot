@@ -280,7 +280,7 @@ class ActivityEvidence:
         elif kind == "experiment":
             from gnu_radio_dsp_experiment.complete import experiment_content_id
 
-            validate_dsp_experiment(document, allow_legacy=True)
+            validate_dsp_experiment(document)
             identity = metadata["experiment_id"]
             expected = experiment_content_id(
                 document,

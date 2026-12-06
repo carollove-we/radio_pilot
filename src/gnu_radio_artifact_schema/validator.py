@@ -82,23 +82,9 @@ def validate_compile_report(document: Any) -> None:
     validate_document(document, "compile-run-v1.schema.json", "compile report")
 
 
-def validate_dsp_experiment(document: Any, *, allow_legacy: bool = False) -> None:
-    if isinstance(document, dict):
-        if "simulation_flowgraph" in document:
-            document = {**document, "simulation_flowgraph": _node_description_view(document["simulation_flowgraph"])}
-        plan = document.get("simulation_plan")
-        if allow_legacy and isinstance(plan, dict):
-            # Keep stored declarations and their content IDs intact.
-            plan = dict(plan)
-            if type(plan.get("fresh_execution_required")) is bool:
-                del plan["fresh_execution_required"]
-            if "cases" not in plan:
-                case = {"id": "default"}
-                for field in ("fixtures", "predictions"):
-                    if field in plan:
-                        case[field] = plan.pop(field)
-                plan["cases"] = [case]
-            document = {**document, "simulation_plan": plan}
+def validate_dsp_experiment(document: Any) -> None:
+    if isinstance(document, dict) and "simulation_flowgraph" in document:
+        document = {**document, "simulation_flowgraph": _node_description_view(document["simulation_flowgraph"])}
     validate_document(document, "dsp-experiment-v3.schema.json", "DSP experiment")
 
 

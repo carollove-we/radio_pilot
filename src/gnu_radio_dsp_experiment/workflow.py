@@ -19,6 +19,7 @@ from gnu_radio_artifacts import content_id as _id
 from gnu_radio_artifacts import read_object as _json
 from gnu_radio_artifacts import utc_now as _now
 from gnu_radio_artifacts.attempts import (
+    ExecutionCancelled,
     attempt_directory,
     attempt_workspace,
     clear_report,
@@ -133,7 +134,7 @@ def _finalize_simulation_attempt(
     staging: Path,
     destination: Path,
     attempt_id: str,
-    case_id: str | None = None,
+    case_id: str,
 ) -> dict[str, Any]:
     plan = dict(case_plans(experiment["document"]["simulation_plan"]))[case_id]
     by_asset = {output["id"]: output for output in outputs}
@@ -176,9 +177,6 @@ def _finalize_simulation_attempt(
         report["measurement"] = measurement
     report["report_id"] = _id("dsp-simulation-report", report)
     validate_dsp_simulation_report(report)
-    if case_id is None:
-        _write_new(staging / "report.json", report)
-        os.replace(staging, destination)
     return report
 
 
@@ -330,12 +328,10 @@ class DspExperimentWorkflow:
                                       "fixture_generator": self.fixture_generator(document),
                                       "capture_layout": self.CAPTURE_LAYOUT})
 
-    def fixture_path(self, experiment_id, asset_id, sample_format, case_id=None):
+    def fixture_path(self, experiment_id, asset_id, sample_format, case_id):
         suffix = {"cf32_le": ".cf32", "f32_le": ".f32", "wav_pcm16": ".wav"}[sample_format]
         folder = hashlib.sha256(asset_id.encode()).hexdigest()[:16]
-        directory = self.state_dir / "dsp-experiments" / experiment_id / "fixtures"
-        if case_id is not None:
-            directory = directory / "cases" / case_id
+        directory = self.state_dir / "dsp-experiments" / experiment_id / "fixtures" / "cases" / case_id
         return directory / folder / ("signal" + suffix)
 
     def _attach_fixtures(self, document, graph, experiment_id, create=False):
@@ -351,15 +347,11 @@ class DspExperimentWorkflow:
                     elif (path.parent / "manifest.json").is_file():
                         verify_fixture(path.parent, fixture)
                 except (OSError, ValueError) as error:
-                    if case_id is not None:
-                        error.add_note(f"experiment case {case_id}, fixture {asset_id}")
+                    error.add_note(f"experiment case {case_id}, fixture {asset_id}")
                     raise
-                if case_id is None:
-                    assets[asset_id]["path"] = relative_path(path)
-                else:
-                    assets[asset_id]["fixture_suffix"] = path.suffix
+                assets[asset_id]["fixture_suffix"] = path.suffix
 
-    def measurement_captures(self, experiment, outputs, case_id=None):
+    def measurement_captures(self, experiment, outputs, case_id):
         result = _capture_contract(outputs)
         exp_id = self._simulation_directory(experiment).name
         plan = dict(case_plans(experiment["document"]["simulation_plan"]))[case_id]
@@ -616,13 +608,22 @@ class DspExperimentWorkflow:
             checks = report.get("prediction_checks")
             if checks is not None:
                 value["predictions"] = {"passed": sum(c["passed"] for c in checks), "total": len(checks)}
-                value["missing_outputs"] = _missing_outputs(report["outputs"])
+                value["missing_outputs"] = list(dict.fromkeys(_missing_outputs(report["outputs"])))
                 value["exit_code"] = report["runtime"]["exit_code"]
                 if "cases" in report:
                     value["cases"] = [
-                        {"id": case["id"], "outcome": case["report"]["outcome"],
-                         "passed": sum(check["passed"] for check in case["report"]["prediction_checks"]),
-                         "total": len(case["report"]["prediction_checks"])}
+                        {
+                            "id": case["id"],
+                            "outcome": case["report"]["outcome"],
+                            "passed": sum(check["passed"] for check in case["report"]["prediction_checks"]),
+                            "total": len(case["report"]["prediction_checks"]),
+                            **({"exit_code": case["report"]["runtime"].get("exit_code")}
+                               if case["report"]["outcome"] != "passed" else {}),
+                            **({"missing_outputs": _missing_outputs(case["report"]["outputs"])}
+                               if _missing_outputs(case["report"]["outputs"]) else {}),
+                            **({"measurement_error": case["report"]["measurement"]["error"][-500:]}
+                               if (case["report"].get("measurement") or {}).get("error") else {}),
+                        }
                         for case in report["cases"]
                     ]
             failure = current_failure(self.state_dir)
@@ -771,7 +772,7 @@ class DspExperimentWorkflow:
             raise ValueError("failed DSP compilation claims Python")
         return report
 
-    def _assets(self, experiment: dict[str, Any], case_id=None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    def _assets(self, experiment: dict[str, Any], case_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         inputs, outputs = [], []
         plan = dict(case_plans(experiment["document"]["simulation_plan"]))[case_id]
         fixtures = {fixture["asset_id"]: fixture for fixture in plan["fixtures"]}
@@ -782,8 +783,7 @@ class DspExperimentWorkflow:
         for asset in experiment["simulation_flowgraph"]["assets"]:
             if asset["direction"] == "input":
                 fixture = fixtures[asset["id"]]
-                path = (absolute_path(asset["path"]) if case_id is None else
-                        self.fixture_path(simulation.name, asset["id"], fixture["sample_format"], case_id))
+                path = self.fixture_path(simulation.name, asset["id"], fixture["sample_format"], case_id)
                 if not path.is_absolute() or path.is_symlink() or path.resolve() != path:
                     raise ValueError(f"simulation input path must be absolute and non-symlinked: {path}")
                 if not path.is_relative_to(fixture_directory):
@@ -828,61 +828,82 @@ class DspExperimentWorkflow:
         with attempt_workspace(destination, prefix=".dsp-simulation-", state=self.state_dir) as directory:
             staging = Path(directory)
             plans = case_plans(experiment["document"]["simulation_plan"])
-            if plans[0][0] is None:
-                report = self._run_case(experiment, review, compilation, staging, destination, attempt_id)
-            else:
-                cases = []
-                with (staging / "runtime.log").open("wb") as log:
-                    for case_id, _ in plans:
-                        location = Path("cases") / case_id
-                        case_staging = staging / location
-                        case_staging.mkdir(parents=True)
-                        case_report = self._run_case(
-                            experiment, review, compilation, case_staging,
-                            destination / location, attempt_id, case_id,
+            all_case_ids = [cid for cid, _ in plans]
+            cases = []
+            completed_case_ids = []
+            with (staging / "runtime.log").open("wb") as log:
+                for index, (case_id, _) in enumerate(plans):
+                    location = Path("cases") / case_id
+                    case_staging = staging / location
+                    case_staging.mkdir(parents=True)
+                    case_report = self._run_case(
+                        experiment, review, compilation, case_staging,
+                        destination / location, attempt_id, case_id,
+                    )
+                    log.write(f"=== {case_id} ===\n".encode())
+                    log.write((case_staging / "runtime.log").read_bytes())
+                    log.write(b"\n")
+                    log.flush()
+                    kind = case_report["runtime"].get("failure_kind")
+                    if kind in {"cancelled", "interrupted"}:
+                        raise ExecutionCancelled(
+                            f"simulation {kind} during case {case_id}",
+                            failure_kind=kind,
+                            details={
+                                "failure_kind": kind,
+                                "case_id": case_id,
+                                "completed_case_ids": list(completed_case_ids),
+                                "remaining_case_ids": all_case_ids[index + 1:],
+                            },
                         )
-                        cases.append({"id": case_id, "report": case_report})
-                        log.write(f"=== {case_id} ===\n".encode())
-                        log.write((case_staging / "runtime.log").read_bytes())
-                        log.write(b"\n")
-                        if case_report["runtime"].get("failure_kind") in {"cancelled", "interrupted"}:
-                            raise InterruptedError(f"simulation stopped during case {case_id}")
-                report = _suite_result(cases, _sha256(staging / "runtime.log"))
-                validate_dsp_simulation_report(report)
-                _write_new(staging / "report.json", report)
-                os.replace(staging, destination)
+                    cases.append({"id": case_id, "report": case_report})
+                    completed_case_ids.append(case_id)
+            report = _suite_result(cases, _sha256(staging / "runtime.log"))
+            validate_dsp_simulation_report(report)
+            _write_new(staging / "report.json", report)
+            os.replace(staging, destination)
         publish_attempt(stage, report)
         return report
 
-    def _run_case(self, experiment, review, compilation, staging, destination, attempt_id, case_id=None):
+    def _run_case(self, experiment, review, compilation, staging, destination, attempt_id, case_id: str):
         inputs, outputs = self._assets(experiment, case_id)
         for output in outputs:
             (staging / output["path"]).parent.mkdir(parents=True, exist_ok=True)
-        fixture_mount = ()
-        if case_id is not None:
-            input_directory = staging / "inputs"
-            input_directory.mkdir()
-            fixture_mount = (input_directory,)
+        input_directory = staging / "inputs"
+        input_directory.mkdir()
+        try:
             for item in inputs:
                 fixture = absolute_path(item["path"])
                 (staging / simulation_input_path(item["id"], fixture.suffix)).symlink_to(fixture)
-        entry = absolute_path(compilation["python_path"])
-        command = ExperimentRunner.host_command(entry)
-        python = command[0]
-        execution_mode = "host_direct"
-        if compilation.get("python_modules"):
-            execution_mode = "bubblewrap"
-            command = isolated_command(command, staging, readonly=(
-                entry, *(module_path(entry, name) for name in compilation["python_modules"]),
-                *(absolute_path(item["path"]) for item in inputs), *fixture_mount,
-            ))
-        result = process_result(ExperimentRunner.command, command, staging, self.timeout_seconds,
-                                **({"output_callback": self.output_callback} if self.output_callback else {}))
-        log = staging / "runtime.log"
-        with log.open("x", encoding="utf-8") as stream:
-            stream.write(result["stdout"] + result["stderr"])
-        if fixture_mount:
-            shutil.rmtree(input_directory)
+            entry = absolute_path(compilation["python_path"])
+            command = ExperimentRunner.host_command(entry)
+            python = command[0]
+            execution_mode = "host_direct"
+            if compilation.get("python_modules"):
+                execution_mode = "bubblewrap"
+                command = isolated_command(command, staging, readonly=(
+                    entry, *(module_path(entry, name) for name in compilation["python_modules"]),
+                    *(absolute_path(item["path"]) for item in inputs), input_directory,
+                ))
+            result = process_result(ExperimentRunner.command, command, staging, self.timeout_seconds,
+                                    **({"output_callback": self.output_callback} if self.output_callback else {}))
+            log = staging / "runtime.log"
+            with log.open("x", encoding="utf-8") as stream:
+                stream.write(result["stdout"] + result["stderr"])
+        finally:
+            shutil.rmtree(input_directory, ignore_errors=True)
+        kind = result.get("failure_kind")
+        if kind in {"cancelled", "interrupted"}:
+            return {
+                "runtime": {
+                    "exit_code": result["exit_code"],
+                    "timed_out": result["timed_out"],
+                    "log_sha256": _sha256(log),
+                    "execution_mode": execution_mode,
+                    "python_executable": python,
+                    "failure_kind": kind,
+                }
+            }
         observed = []
         for output in outputs:
             file = staging / output["path"]
@@ -921,27 +942,22 @@ class DspExperimentWorkflow:
         report = _json(destination / "report.json")
         destination = attempt_directory(destination, report)
         validate_dsp_simulation_report(report)
-        if plans[0][0] is not None:
-            cases = report.get("cases", [])
-            if [case["id"] for case in cases] != [case_id for case_id, _ in plans]:
-                raise ValueError("DSP simulation results must cover exactly the approved cases")
-            if (destination / "cases").is_symlink():
-                raise ValueError("DSP simulation cases cannot be redirected")
-            for case in cases:
-                case_id, result = case["id"], case["report"]
-                location = destination / "cases" / case_id
-                if location.is_symlink() or result["attempt_id"] != report["attempt_id"] or "cases" in result:
-                    raise ValueError("DSP simulation case identity changed")
-                self._verify_case(experiment, review, compilation, result, location, case_id)
-            if report != _suite_result(cases, _sha256(destination / "runtime.log")):
-                raise ValueError("DSP simulation case summary was modified")
-        else:
-            if "cases" in report:
-                raise ValueError("unapproved DSP simulation cases")
-            self._verify_case(experiment, review, compilation, report, destination)
+        cases = report.get("cases", [])
+        if [case["id"] for case in cases] != [case_id for case_id, _ in plans]:
+            raise ValueError("DSP simulation results must cover exactly the approved cases")
+        if (destination / "cases").is_symlink():
+            raise ValueError("DSP simulation cases cannot be redirected")
+        for case in cases:
+            case_id, result = case["id"], case["report"]
+            location = destination / "cases" / case_id
+            if location.is_symlink() or result["attempt_id"] != report["attempt_id"] or "cases" in result:
+                raise ValueError("DSP simulation case identity changed")
+            self._verify_case(experiment, review, compilation, result, location, case_id)
+        if report != _suite_result(cases, _sha256(destination / "runtime.log")):
+            raise ValueError("DSP simulation case summary was modified")
         return report
 
-    def _verify_case(self, experiment, review, compilation, report, destination, case_id=None):
+    def _verify_case(self, experiment, review, compilation, report, destination, case_id: str):
         inputs, outputs = self._assets(experiment, case_id)
         plan = dict(case_plans(experiment["document"]["simulation_plan"]))[case_id]
         content = {key: value for key, value in report.items() if key != "report_id"}

@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from gnu_radio_artifacts import content_id
+from gnu_radio_artifacts.attempts import ExecutionCancelled
 from gnu_radio_flowgraph_ir.current import (
     POINTERS,
     read_active_ir,
@@ -74,10 +75,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
     current_experiment_id = (experiment_doc or {}).get("artifact", {}).get("experiment_id")
     retained = (
         current_experiment_id
-        if experiment_doc and (
-            experiment_doc.get("document", {}).get("flowgraph_ir_id") != active["flowgraph_ir_id"]
-            or "execution_source" in experiment_doc.get("artifact", {})
-        )
+        if experiment_doc and experiment_doc.get("document", {}).get("flowgraph_ir_id") != active["flowgraph_ir_id"]
         else None
     )
     values = {
@@ -543,6 +541,8 @@ def persisted_result(
                     "grc_sha256": compilation["grc_sha256"],
                     "remaining_uncertainty": (analysis["document"] if (result.get("verification_reuse") or result.get("method_rerun")) else document)["remaining_uncertainty"],
                 }
+    except ExecutionCancelled:
+        raise
     except (OSError, ValueError, KeyError) as error:
         result["error"] = str(error)[:240]
     return result
@@ -605,6 +605,16 @@ def main(argv=None):
                 })
         print(json.dumps(context))
         return 0
+    except ExecutionCancelled as error:
+        details = getattr(error, "details", None)
+        print(
+            json.dumps(
+                {"error": type(error).__name__, "message": str(error), **(details or {})},
+                separators=(",", ":"),
+            ),
+            file=sys.stderr,
+        )
+        return 130
     except (OSError, ValueError, KeyError) as error:
         details = getattr(error, "details", None)
         print(

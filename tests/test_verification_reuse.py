@@ -774,9 +774,9 @@ class ScopeDependencyTests(unittest.TestCase):
             source.write_text("source v1")
             index = {"blocks": [{"id": "test", "source": str(source)}]}
             graph = {"nodes": [{"id": "n", "block_id": "test", "parameters": {}}]}
-            document = {"simulation_plan": {"fixtures": [], "predictions": ["first"]}}
+            document = {"simulation_plan": {"cases": [{"id": "tone", "fixtures": [], "predictions": ["first"]}]}}
             before = execution_basis(graph, document, {"runtime": "v1"}, index)
-            document["simulation_plan"]["predictions"] = ["changed"]
+            document["simulation_plan"]["cases"][0]["predictions"] = ["changed"]
             document["simulation_plan"]["measurement_program"] = {"source": "new"}
             self.assertEqual(
                 before, execution_basis(graph, document, {"runtime": "v1"}, index)

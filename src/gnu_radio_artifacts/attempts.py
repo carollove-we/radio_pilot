@@ -12,6 +12,24 @@ from . import read_object
 from .storage import write_pointer
 
 
+class ExecutionCancelled(Exception):
+    """Raised when an execution attempt is cancelled or interrupted before completion."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        failure_kind: str = "cancelled",
+        details: dict | None = None,
+    ):
+        super().__init__(message)
+        self.failure_kind = (
+            failure_kind if failure_kind in {"cancelled", "interrupted"} else "cancelled"
+        )
+        if details:
+            self.details = dict(details)
+
+
 def new_attempt(stage: Path) -> tuple[str, Path]:
     identity = "attempt-" + uuid.uuid4().hex
     directory = stage / "attempts" / identity
@@ -171,10 +189,17 @@ def attempt_workspace(destination, *, prefix, state=None):
         }
         if persistence_error:
             detail["workspace_promotion_error"] = persistence_error
+        existing_details = getattr(error, "details", {})
+        status = (
+            error.failure_kind
+            if isinstance(error, ExecutionCancelled)
+            else ("failed" if isinstance(error, Exception) else "cancelled")
+        )
         diagnostic = {
-            "status": "failed" if isinstance(error, Exception) else "cancelled",
+            "status": status,
             "error": type(error).__name__,
             "message": str(error),
+            **existing_details,
             **detail,
             "traceback": trace.read_text()[-16000:],
             "log_excerpts": {},
@@ -204,13 +229,14 @@ def attempt_workspace(destination, *, prefix, state=None):
             marker,
             {
                 **value,
-                "status": "failed" if isinstance(error, Exception) else "cancelled",
+                "status": status,
                 "reason": f"{type(error).__name__}: {error}",
                 "finished_at": datetime.now(timezone.utc).isoformat(),
+                **existing_details,
                 **detail,
             },
         )
-        error.details = {**getattr(error, "details", {}), **detail}
+        error.details = {**existing_details, **detail}
         raise
     finally:
         if not failed and directory.exists():

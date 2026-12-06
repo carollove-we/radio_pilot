@@ -67,8 +67,6 @@ def validate_predictions(document: dict[str, Any]) -> None:
         try:
             _validate_case_predictions({**plan, "assets": document["simulation_flowgraph"]["assets"]})
         except ValueError as error:
-            if case_id is None:
-                raise
             raise ValueError(f"case {case_id}: {error}") from error
 
 

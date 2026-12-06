@@ -75,7 +75,7 @@ def current_artifacts(values, ir_id):
         stale_decision = (
             isinstance(approved, dict) and action.get("decision") != approved.get("mode")
         )
-        if stale_clearance or stale_decision or "execution_source" in exp_artifact:
+        if stale_clearance or stale_decision:
             values.pop("experiment", None)
             values.pop("experiment_review", None)
             values.pop("analysis", None)

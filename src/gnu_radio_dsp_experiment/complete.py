@@ -14,7 +14,6 @@ from gnu_radio_flowgraph_ir.current import (
 )
 from gnu_radio_flowgraph_ir.embedded import EPB_ID, resolve_embedded_parameters
 from gnu_radio_flowgraph_ir.file_formats import encodings, timing
-from gnu_radio_flowgraph_ir.paths import relative_path
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_review.task_spec import TaskSpecStore
 
@@ -45,9 +44,9 @@ def _normalize_simulation_graph(document):
     return document
 
 
-def validate(workflow, document, *, check_writers=False, reused=False, allow_legacy=False):
+def validate(workflow, document, *, check_writers=False, reused=False):
     _normalize_simulation_graph(document)
-    validate_dsp_experiment(document, allow_legacy=allow_legacy)
+    validate_dsp_experiment(document)
     original, clearance, index, environment = workflow.original()
     if not reused and document["flowgraph_ir_id"] != original["artifact"]["ir_id"]:
         raise ValueError("experiment belongs to another original design")
@@ -119,15 +118,21 @@ def validate(workflow, document, *, check_writers=False, reused=False, allow_leg
     cases = case_plans(plan)
     if len({case_id for case_id, _ in cases}) != len(cases):
         raise ValueError("experiment case IDs must be unique")
-    formats = {}
+    contracts_by_input = {}
     for case_id, case in cases:
         try:
-            fixtures = {item["asset_id"]: item["sample_format"] for item in case["fixtures"]}
+            fixtures = {
+                item["asset_id"]: (item["sample_format"], float(item["sample_rate_hz"]))
+                for item in case["fixtures"]
+            }
             if not inputs or not outputs or fixtures.keys() != inputs or len(fixtures) != len(case["fixtures"]):
                 raise ValueError("every experiment input needs one generated fixture and an output capture")
-            if formats and fixtures != formats:
-                raise ValueError("fixture sample format for each input must be the same in all cases")
-            formats = fixtures
+            if contracts_by_input:
+                if {k: v[0] for k, v in fixtures.items()} != {k: v[0] for k, v in contracts_by_input.items()}:
+                    raise ValueError("fixture sample format for each input must be the same in all cases")
+                if {k: v[1] for k, v in fixtures.items()} != {k: v[1] for k, v in contracts_by_input.items()}:
+                    raise ValueError("fixture sample rate for each input must be the same in all cases")
+            contracts_by_input = fixtures
             if check_writers:
                 validate_fixtures(case["fixtures"], graph, ports)
             if any(p["asset_id"] not in outputs for p in case["predictions"]):
@@ -135,12 +140,9 @@ def validate(workflow, document, *, check_writers=False, reused=False, allow_leg
             if outputs != {p["asset_id"] for p in case["predictions"]}:
                 raise ValueError("every experiment output requires frozen predictions")
         except FixtureError as error:
-            if case_id is not None:
-                error.details["case_id"] = case_id
+            error.details["case_id"] = case_id
             raise
         except ValueError as error:
-            if case_id is None:
-                raise
             raise ValueError(f"case {case_id}: {error}") from error
     validate_predictions({**document, "simulation_flowgraph": graph})
     return graph, clearance
@@ -223,7 +225,6 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
         == clearance["artifact"]["clearance_id"]
         and current["artifact"].get("verification") == verification
         and not current["artifact"].get("approved_method")
-        and "execution_source" not in current["artifact"]
     ):
         experiment(workflow, current)
         return {
@@ -284,8 +285,6 @@ def experiment(workflow, artifact, *, verify_assets=True):
     original, clearance, _, _ = workflow.original()
     historical = workflow.frozen_source is not None
     origin = artifact["artifact"]
-    if "execution_source" in origin:
-        raise RevalidationRequired("submit a new experiment to replace a retired capture reassessment")
     binding = task_binding(workflow.state_dir)
     if not historical and (
         artifact["document"]["flowgraph_ir_id"] != original["artifact"]["ir_id"]
@@ -302,7 +301,7 @@ def experiment(workflow, artifact, *, verify_assets=True):
     if origin.get("fixture_generator") != workflow.fixture_generator(artifact["document"]):
         raise RevalidationRequired("fixture engine changed or legacy fixture spec is unsupported; submit a new declaration for independent experiment review")
     graph, _ = validate(
-        workflow, artifact["document"], reused=(historical or is_derived), allow_legacy=True
+        workflow, artifact["document"], reused=(historical or is_derived)
     )
     epoch = read_object(workflow.state_dir / "experiment-epoch.json")["epoch"]
     if not historical and origin.get("experiment_epoch") != epoch:
@@ -335,22 +334,6 @@ def experiment(workflow, artifact, *, verify_assets=True):
         workflow._attach_fixtures(
             artifact["document"], graph, fixture_exp_id, create=False
         )
-    elif "cases" not in artifact["document"]["simulation_plan"]:
-        # Display identities without synthesis or capture byte validation.
-        # All execution and review paths still verify the actual assets.
-        fixtures = {
-            f["asset_id"]: f
-            for f in artifact["document"]["simulation_plan"]["fixtures"]
-        }
-        for asset in graph["assets"]:
-            if asset["id"] in fixtures:
-                asset["path"] = relative_path(
-                    workflow.fixture_path(
-                        fixture_exp_id,
-                        asset["id"],
-                        fixtures[asset["id"]]["sample_format"],
-                    )
-                )
     workflow._attach_output_paths(artifact["document"], graph)
     graph["artifact"] = {"ir_id": identity}
     reuse_view = (
@@ -419,6 +402,6 @@ def context(workflow, *, verify_assets=True):
         "fixture_contract": {
             **base["fixture_contract"],
             "inputs": contracts(graph, FlowgraphReferenceValidator().resolve_ports(graph, index)),
-            "analysis": analysis[None] if None in analysis else analysis,
+            "analysis": analysis,
         },
     }
