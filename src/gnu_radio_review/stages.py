@@ -45,6 +45,8 @@ def current_artifacts(values, ir_id):
     This is scheduling metadata, not execution authorization. Full validators
     still verify hashes, immutable history and independent review evidence.
     """
+    from gnu_radio_dsp_experiment.cases import uses_retired_method
+
     values = dict(values)
     exp_doc = values.get("experiment", {}).get("document", {})
     exp_artifact = values.get("experiment", {}).get("artifact", {})
@@ -75,7 +77,7 @@ def current_artifacts(values, ir_id):
         stale_decision = (
             isinstance(approved, dict) and action.get("decision") != approved.get("mode")
         )
-        if stale_clearance or stale_decision:
+        if stale_clearance or stale_decision or uses_retired_method(values["experiment"]):
             values.pop("experiment", None)
             values.pop("experiment_review", None)
             values.pop("analysis", None)

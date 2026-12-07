@@ -1,6 +1,8 @@
 """Project-relative business paths; absolute paths exist at I/O boundaries."""
 
+import hashlib
 import os
+import re
 from pathlib import Path
 
 
@@ -32,6 +34,12 @@ def relative_path(value: str | Path) -> str:
     """External/legacy files keep their explicit location; never rewrite history."""
     path = absolute_path(value)
     return str(path.relative_to(project_root())) if path.is_relative_to(project_root()) else str(path)
+
+
+def simulation_input_path(asset_id: str, suffix: str = "") -> Path:
+    if suffix and not re.fullmatch(r"\.[a-z0-9]+", suffix):
+        raise ValueError(f"invalid simulation input suffix: {suffix}")
+    return Path("inputs") / (hashlib.sha256(asset_id.encode()).hexdigest()[:16] + suffix)
 
 
 def capture_path(value: str) -> Path:

@@ -101,7 +101,7 @@ it("refreshes chat questions forwarded from the design's conversation", () => {
   const { client, socket } = subscribe();
   const key = ["questions", "task-test"];
   client.setQueryData(key, []);
-  socket.receive({ type: "design_activity", source_type: "agent_question" });
+  socket.receive({ type: "agent_question" });
   expect(client.getQueryState(key)?.isInvalidated).toBe(true);
 });
 

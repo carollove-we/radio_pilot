@@ -195,9 +195,14 @@ class SessionStateTests(unittest.TestCase):
         self.assertEqual(404, self.client.get(self.url).status_code)
         self.assertIsNone(tasks.repository.view(self.task))
 
-    def test_selected_design_has_progress_before_its_first_ir(self):
+    def test_conversation_design_has_progress_before_its_first_ir(self):
         tasks = self.app.state.tasks
-        design = DesignStore(self.settings.runs / self.task).create(
+        # This fixture records a legacy root graph for the cached-read tests.
+        # Remove that temporary graph to exercise a conversation's first design.
+        state = self.settings.runs / self.task
+        for pointer in ("flowgraph-ir.json", "active-ir.json"):
+            (state / pointer).unlink(missing_ok=True)
+        design = DesignStore(state).create(
             "New design",
             [
                 {
@@ -222,9 +227,8 @@ class SessionStateTests(unittest.TestCase):
                 self.assertEqual(200, response.status_code, response.text)
                 state = response.json()
                 self.assertEqual(design["design_id"], state["project"]["task_id"])
-                self.assertEqual(
-                    design["design_id"], state["designs"]["active_design_id"]
-                )
+                self.assertEqual(self.task, state["project"]["conversation_id"])
+                self.assertNotIn("designs", state)
                 self.assertIsNone(state["ir"])
                 self.assertIsNone(state["active_ir"])
                 self.assertEqual(expected, state["stages"]["original_ir"]["status"])

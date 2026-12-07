@@ -9,7 +9,6 @@ import { Palette } from "./Palette";
 import { Properties } from "./Properties";
 import { Chat } from "./Chat";
 import { Experiment, ExperimentResults } from "./Experiment";
-import { DesignSelector } from "./DesignSelector";
 import { Variables } from "./Variables";
 import { ApiSettings } from "./ApiSettings";
 import { LlmUsage } from "./LlmUsage";
@@ -27,10 +26,7 @@ export function App() {
     queryFn: () => api<State>(taskPath(task)),
     enabled: false,
   });
-  const owner =
-    current.data?.designs?.conversation_id ??
-    current.data?.project.task_id ??
-    task;
+  const owner = current.data?.project.conversation_id ?? task;
   const title = task
     ? current.data?.project.conversation_title?.trim() ||
       (owner === task ? current.data?.project.title?.trim() : undefined) ||
@@ -66,8 +62,7 @@ export function App() {
         onNew={newConversation}
         onOpen={(project) => setPreviewTitle(project.title)}
         onRemoved={(id) => {
-          if (id === task || id === current.data?.designs?.conversation_id)
-            newConversation();
+          if (id === owner) newConversation();
         }}
         pending={create.isPending}
       />
@@ -185,6 +180,7 @@ function Workspace({ id }: { id: string }) {
     queryKey: ["task", id],
     queryFn: () => api<State>(taskPath(id)),
   });
+  const designTaskId = state.data?.project.task_id ?? id;
   useEffect(() => {
     if (state.data?.project.title)
       document.title =
@@ -207,7 +203,7 @@ function Workspace({ id }: { id: string }) {
   };
   const mutation = useMutation({
     mutationFn: (operations: Operation[]) =>
-      api(taskPath(id) + "/operations", "POST", {
+      api(taskPath(designTaskId) + "/operations", "POST", {
         base_ir_id: state.data?.active_ir?.flowgraph_ir_id,
         expected_epoch: state.data?.active_ir?.epoch,
         operations,
@@ -222,7 +218,7 @@ function Workspace({ id }: { id: string }) {
     },
   });
   const layout = useMutation({
-    mutationFn: (value: Layout) => api(taskPath(id) + "/layout", "PUT", value),
+    mutationFn: (value: Layout) => api(taskPath(designTaskId) + "/layout", "PUT", value),
     onSuccess: (_, value) =>
       client.setQueryData<State>(["task", id], (current) =>
         current
@@ -249,20 +245,6 @@ function Workspace({ id }: { id: string }) {
     setSide(workspace.side === "agent" ? "agent" : "properties");
     setRestored(true);
   }, [state.data, restored, setTab]);
-  useEffect(() => {
-    const catalog = state.data?.designs;
-    if (catalog?.conversation_id === id && catalog.active_design_id) {
-      const active = catalog.active_design_id;
-      if (state.data?.project.task_id === active) {
-        client.setQueryData(["task", active], state.data);
-        for (const key of ["messages", "message-history", "questions"]) {
-          const cached = client.getQueryData([key, id]);
-          if (cached) client.setQueryData([key, active], cached);
-        }
-      }
-      location.hash = active;
-    }
-  }, [id, state.data?.designs?.active_design_id]);
   useEffect(() => {
     if (!restored || !state.data?.active_ir) return;
     const workspace = state.data.layout?.workspace ?? {};
@@ -356,9 +338,6 @@ function Workspace({ id }: { id: string }) {
       )}
       <ErrorBox error={error ?? state.error} onClose={() => setError(null)} />
       <nav className="tabs" aria-label="Workspace views">
-        <div className="workspace-actions">
-          <DesignSelector id={id} state={data} onError={setError} />
-        </div>
         <div className="workspace-views">
           {tabs.map((name) => (
             <button

@@ -109,7 +109,18 @@ class StreamingTests(unittest.TestCase):
 
 
 class StreamingBridgeTests(unittest.IsolatedAsyncioTestCase):
-    async def test_monitor_forwards_bounded_progress_to_the_selected_design(self):
+    async def test_design_runtime_event_reaches_the_conversation_once(self):
+        events = Events()
+        events.link_design("conversation", "design")
+        async with events.subscribe("conversation") as queue:
+            events.publish("design", "runtime_status", running=True)
+            event = queue.get_nowait()
+            self.assertEqual("runtime_status", event["type"])
+            self.assertEqual("conversation", event["task_id"])
+            self.assertTrue(event["running"])
+            self.assertTrue(queue.empty())
+
+    async def test_monitor_forwards_bounded_progress_to_the_conversation_design(self):
         from gnu_radio_review.task_spec import TaskSpecStore
 
         with tempfile.TemporaryDirectory() as directory:

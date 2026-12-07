@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from gnu_radio_artifacts import content_id
+from gnu_radio_artifacts.attempts import ExecutionCancelled
 from gnu_radio_flowgraph_ir.current import (
     POINTERS,
     read_active_ir,
@@ -35,6 +36,8 @@ PLANNING_INSTRUCTION = (
 
 def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
     from gnu_radio_artifacts.attempts import attempt_status, execution_lease
+    from gnu_radio_dsp_experiment.cases import uses_retired_method
+
     try:
         with execution_lease(state_dir):
             execution_status = "idle"
@@ -74,7 +77,10 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
     current_experiment_id = (experiment_doc or {}).get("artifact", {}).get("experiment_id")
     retained = (
         current_experiment_id
-        if experiment_doc and experiment_doc.get("document", {}).get("flowgraph_ir_id") != active["flowgraph_ir_id"]
+        if experiment_doc and (
+            experiment_doc.get("document", {}).get("flowgraph_ir_id") != active["flowgraph_ir_id"]
+            or uses_retired_method(experiment_doc)
+        )
         else None
     )
     values = {
@@ -332,11 +338,13 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
             r"dsp-experiment-[0-9a-f]{16}", experiment_id
         ):
             raise ValueError("invalid current experiment ID")
+        approved = artifact["artifact"].get("approved_method") or {}
+        if approved.get("mode") == "reuse":
+            experiment_id = approved["simulation_experiment_id"]
+            if not isinstance(experiment_id, str) or not re.fullmatch(r"dsp-experiment-[0-9a-f]{16}", experiment_id):
+                raise ValueError("invalid reused simulation experiment ID")
         base = Path("dsp-experiments") / experiment_id
-        require(
-            str((Path("dsp-experiments") / artifact["artifact"].get("execution_source", {}).get("experiment_id", experiment_id)) / "compilation/report.json"),
-            "compile the current experiment first",
-        )
+        require(str(base / "compilation/report.json"), "compile the current experiment first")
         if action in {"run_get", "finalize"}:
             require(
                 str(base / "simulation/report.json"), "run the current experiment first"
@@ -528,6 +536,7 @@ def persisted_result(
                     "predictions_passed": sum(c["passed"] for c in checks),
                     "predictions_total": len(checks),
                     "outputs": [{"asset_id": o["asset_id"], "bytes": o["bytes"],
+                                 **({"case_id": o["case_id"]} if "case_id" in o else {}),
                                  "sample_count": o.get("metrics", {}).get("sample_count"),
                                  "sha256": o["sha256"]} for o in simulation["outputs"]],
                     "compile": compilation["outcome"],
@@ -537,6 +546,8 @@ def persisted_result(
                     "grc_sha256": compilation["grc_sha256"],
                     "remaining_uncertainty": (analysis["document"] if (result.get("verification_reuse") or result.get("method_rerun")) else document)["remaining_uncertainty"],
                 }
+    except ExecutionCancelled:
+        raise
     except (OSError, ValueError, KeyError) as error:
         result["error"] = str(error)[:240]
     return result
@@ -599,6 +610,16 @@ def main(argv=None):
                 })
         print(json.dumps(context))
         return 0
+    except ExecutionCancelled as error:
+        details = getattr(error, "details", None)
+        print(
+            json.dumps(
+                {"error": type(error).__name__, "message": str(error), **(details or {})},
+                separators=(",", ":"),
+            ),
+            file=sys.stderr,
+        )
+        return 130
     except (OSError, ValueError, KeyError) as error:
         details = getattr(error, "details", None)
         print(

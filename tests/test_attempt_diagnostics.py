@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from gnu_radio_artifacts import read_object
-from gnu_radio_artifacts.attempts import attempt_workspace, new_attempt
+from gnu_radio_artifacts.attempts import ExecutionCancelled, attempt_workspace, new_attempt
 from gnu_radio_review.reads import load_item
 
 
@@ -72,3 +72,45 @@ class AttemptDiagnosticsTests(unittest.TestCase):
             self.assertEqual(
                 "partial output", (destination / "runtime.log").read_text()
             )
+
+    def test_execution_cancelled_records_exact_status_and_case_details(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "task-1234567890abcdef"
+            stage = state / "simulation"
+            for kind in ("cancelled", "interrupted"):
+                identity, destination = new_attempt(stage)
+                with self.assertRaises(ExecutionCancelled) as raised:
+                    with attempt_workspace(
+                        destination, prefix=".run-", state=state
+                    ) as workspace:
+                        case_dir = workspace / "cases" / "noise-only"
+                        case_dir.mkdir(parents=True)
+                        (case_dir / "runtime.log").write_text(f"{kind} case log\n")
+                        raise ExecutionCancelled(
+                            f"simulation {kind} during case noise-only",
+                            failure_kind=kind,
+                            details={
+                                "failure_kind": kind,
+                                "case_id": "noise-only",
+                                "completed_case_ids": ["ideal"],
+                                "remaining_case_ids": ["third"],
+                            },
+                        )
+                self.assertNotIsInstance(raised.exception, OSError)
+                detail = raised.exception.details
+                self.assertEqual(kind, detail["failure_kind"])
+                self.assertEqual("noise-only", detail["case_id"])
+                self.assertEqual(["ideal"], detail["completed_case_ids"])
+                self.assertEqual(["third"], detail["remaining_case_ids"])
+                marker = read_object(stage / "attempts" / f"{identity}.lifecycle.json")
+                self.assertEqual(kind, marker["status"])
+                self.assertEqual("noise-only", marker["case_id"])
+                self.assertEqual(["ideal"], marker["completed_case_ids"])
+                self.assertEqual(["third"], marker["remaining_case_ids"])
+                diagnostic = load_item(state, detail["failure_artifact_id"])
+                self.assertEqual(kind, diagnostic["status"])
+                self.assertEqual("noise-only", diagnostic["case_id"])
+                self.assertIn(
+                    f"{kind} case log",
+                    diagnostic["log_excerpts"]["cases/noise-only/runtime.log"],
+                )

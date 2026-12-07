@@ -260,13 +260,14 @@ export const TrustedTaskSpec: Plugin = async ({ client, worktree }) => {
     claimedTaskID?: string,
   ) {
     const root = await rootSession(sessionID);
-    let state = activeState(worktree, root.id);
+    const state = activeState(worktree, root.id);
     if (sessionID !== root.id) {
       try {
         const pinned = JSON.parse(
           await readFile(conversationBindings(root.id, sessionID), "utf8"),
         );
-        state = stateForTaskID(worktree, pinned.taskID);
+        if (pinned.taskID !== state.taskID)
+          throw new Error("This assignment belongs to a historical design outside the current workflow");
       } catch (error) {
         if ((error as any).code !== "ENOENT") throw error;
       }

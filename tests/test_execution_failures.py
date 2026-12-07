@@ -77,7 +77,7 @@ class ExecutionFailureTests(unittest.TestCase):
             plan["measurement_program"]["outputs"].append({
                 "asset_id": "metadata", "metrics": [{"name": "bytes", "value_type": "integer"}],
             })
-            plan["predictions"].append({
+            plan["cases"][0]["predictions"].append({
                 "asset_id": "metadata", "metric": "bytes", "value_type": "integer", "expected": 2,
                 "derivation": "The metadata object is an empty JSON object.",
             })

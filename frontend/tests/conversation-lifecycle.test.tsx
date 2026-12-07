@@ -236,18 +236,14 @@ it("renames, archives, restores and deletes conversations through the options me
   expect(onRemoved).toHaveBeenCalledTimes(2);
 });
 
-it("puts the conversation title in the header and seeds the selected design without a second state load", async () => {
+it("keeps the conversation title and URL after its design is loaded", async () => {
   location.hash = "task-owner";
   const state = {
     project: {
       task_id: "task-design",
+      conversation_id: "task-owner",
       title: "Design A",
       conversation_title: "My conversation",
-    },
-    designs: {
-      conversation_id: "task-owner",
-      active_design_id: "task-design",
-      designs: [{ design_id: "task-design", title: "Design A" }],
     },
     ir: null,
     active_ir: { flowgraph_ir_id: "ir", epoch: 1 },
@@ -271,7 +267,7 @@ it("puts the conversation title in the header and seeds the selected design with
   });
   show(<App />);
   await screen.findByText("Existing question");
-  await waitFor(() => expect(location.hash).toBe("#task-design"));
+  expect(location.hash).toBe("#task-owner");
   expect(
     within(screen.getByRole("banner")).getByText("My conversation"),
   ).toBeTruthy();
@@ -316,13 +312,9 @@ it("uses New conversation when a design has no conversation title", async () => 
       return {
         project: {
           task_id: "task-untitled-design",
+          conversation_id: "task-owner",
           title: "Internal design name",
           conversation_title: "  ",
-        },
-        designs: {
-          conversation_id: "task-owner",
-          active_design_id: "task-untitled-design",
-          designs: [],
         },
         ir: null,
         active_ir: null,

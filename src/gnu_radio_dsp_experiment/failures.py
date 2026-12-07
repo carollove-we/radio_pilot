@@ -5,7 +5,7 @@ from functools import wraps
 from pathlib import Path
 
 from gnu_radio_artifacts import content_id, read_object, utc_now
-from gnu_radio_artifacts.attempts import attempt_directory
+from gnu_radio_artifacts.attempts import ExecutionCancelled, attempt_directory
 from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_flowgraph_ir.current import read_active_ir, task_binding
 from gnu_radio_flowgraph_ir.paths import absolute_path
@@ -27,7 +27,8 @@ def current_failure(state):
     experiment_path = state / "dsp-experiment.json"
     if not experiment_path.is_file():
         return None
-    experiment_id = read_object(experiment_path).get("artifact", {}).get("experiment_id")
+    artifact = read_object(experiment_path).get("artifact", {})
+    experiment_id = artifact.get("experiment_id")
     if not experiment_id:
         return None
     path = state / "dsp-experiments" / experiment_id / "execution-failure.json"
@@ -58,7 +59,7 @@ def feedback(state, failure):
         },
         "instruction": "Pass read_with unchanged to gnu-radio-context_read; it is an independent artifact. Submit one attributed report, then return to Planner.",
         **{k: v for k, v in failure["diagnostic"].items()
-           if k in {"attempt_id", "stderr_excerpt", "measurement_error", "failed_checks", "failed_check_count", "capture_ids", "report_ref"}},
+           if k in {"attempt_id", "stderr_excerpt", "measurement_error", "failed_checks", "failed_check_count", "failed_cases", "failed_case_ids", "capture_ids", "report_ref"}},
     }
     analysis_path = state / "dsp-analysis.json"
     if analysis_path.is_file():
@@ -98,11 +99,7 @@ def execution_step(operation, stage):
             binding = execution_binding(workflow.state_dir)
             base = workflow.state_dir / "dsp-experiments" / binding["experiment_id"]
             if operation == "compile":
-                exp_artifact = approved[0]["artifact"]
-                reuses_sim = bool(
-                    exp_artifact.get("execution_source")
-                    or (exp_artifact.get("approved_method") or {}).get("mode") == "reuse"
-                )
+                reuses_sim = workflow._reuses_simulation(approved[0])
                 if not reuses_sim and not (base / "generated" / f"{workflow.task_id}.grc").is_file():
                     raise ValueError("approved DSP simulation GRC has not been generated")
             if operation == "run":
@@ -117,6 +114,8 @@ def execution_step(operation, stage):
              "execution-failure.json").unlink(missing_ok=True)
             try:
                 result = function(workflow, *args, **kwargs)
+            except (ExecutionCancelled, InterruptedError):
+                raise
             except (OSError, ValueError, RuntimeError, ImportError) as error:
                 details = getattr(error, "details", {})
                 if details.get("failure_id"):
@@ -136,22 +135,31 @@ def execution_step(operation, stage):
                     "revise_analyst", "revise_planner", "blocked",
                 ]
                 report = result.pop("failed_compile", result)
+                runtimes = [report.get("runtime", {})]
+                runtimes.extend(case["report"]["runtime"] for case in report.get("cases", []))
                 startup_failed = any(item.get("failure_kind") == "startup_failed"
-                                     for item in (report, report.get("stage", {}), report.get("runtime", {})))
+                                     for item in (report, report.get("stage", {}), *runtimes))
                 if startup_failed:
                     routes = ["blocked"]
                 failed_stage = "prediction" if outcome == "prediction_mismatch" else stage
                 measurement_error = (result.get("measurement") or {}).get("error")
+                failed_cases = _failed_cases(report)
+                failed_case_ids = [case["case_id"] for case in failed_cases]
                 failed = [{"asset_id": c["prediction"]["asset_id"], "metric": c["prediction"]["metric"],
                            "observed": c.get("observed"),
-                           **{k: v for k, v in c["prediction"].items() if k in {"expected", "minimum", "maximum", "tolerance"}}}
+                           **({"case_id": c["case_id"]} if "case_id" in c else {}),
+                           **{k: v for k, v in c["prediction"].items()
+                              if k in {"expected", "minimum", "maximum", "tolerance", "abs_tolerance", "rel_tolerance"}}}
                           for c in result.get("prediction_checks", []) if not c["passed"]]
                 diagnostic = {
                     "failure_code": "STARTUP_FAILED" if startup_failed else outcome.upper(),
                     "report_id": report.get("report_id"),
                     "report_ref": {"task_id": workflow.task_id, "artifact_id": save_item(workflow.state_dir, report)},
-                    "capture_ids": [item["asset_id"] for item in result.get("outputs", [])],
+                    "capture_ids": list(dict.fromkeys(item["asset_id"] for item in result.get("outputs", []))),
                 }
+                if failed_cases:
+                    diagnostic["failed_cases"] = failed_cases
+                    diagnostic["failed_case_ids"] = failed_case_ids
                 if report.get("attempt_id"):
                     diagnostic["attempt_id"] = report["attempt_id"]
                     stage_dir = base / ("compilation" if operation == "compile" else "simulation")
@@ -163,31 +171,73 @@ def execution_step(operation, stage):
                     except (OSError, ValueError):
                         pass
                     else:
-                        diagnostic.update(_log_excerpt(workflow.state_dir, directory))
+                        first_case = failed_case_ids[0] if failed_case_ids else None
+                        diagnostic.update(_log_excerpt(workflow.state_dir, directory, case_id=first_case))
                 if measurement_error:
                     diagnostic["measurement_error"] = measurement_error[-2000:]
-                elif failed:
+                if failed:
                     diagnostic.update(failed_checks=failed[:8], failed_check_count=len(failed))
+                default_message = (
+                    f"{outcome} in case(s) {', '.join(failed_case_ids)}"
+                    if failed_case_ids
+                    else outcome
+                )
                 record_failure(workflow.state_dir, binding, operation, failed_stage, routes,
                                measurement_error or diagnostic.get("stderr_excerpt")
-                               or result.get("diagnostic_excerpt") or outcome, diagnostic)
+                               or result.get("diagnostic_excerpt") or default_message, diagnostic)
             return result
         return call
     return decorate
 
 
-def _log_excerpt(state, directory):
-    path = directory / "process-stderr.log"
-    try:
-        if path.is_symlink() or not path.resolve().is_relative_to(state.resolve()):
-            return {}
-        with path.open("rb") as stream:
-            stream.seek(0, 2)
-            stream.seek(max(0, stream.tell() - 4000))
-            excerpt = stream.read(4000).decode("utf-8", "replace").strip()
-    except (OSError, RuntimeError):
-        return {}
-    return {"stderr_excerpt": excerpt} if excerpt else {}
+def _failed_cases(report):
+    items = []
+    for case in report.get("cases", []):
+        case_report = case["report"]
+        if case_report["outcome"] == "passed":
+            continue
+        runtime = case_report.get("runtime", {})
+        entry = {
+            "case_id": case["id"],
+            "outcome": case_report["outcome"],
+            "exit_code": runtime.get("exit_code"),
+            "timed_out": runtime.get("timed_out"),
+        }
+        if runtime.get("failure_kind"):
+            entry["failure_kind"] = runtime["failure_kind"]
+        missing = [
+            output["asset_id"]
+            for output in case_report.get("outputs", [])
+            if not output.get("exists")
+            or (not output.get("bytes") and not output.get("allow_empty", False))
+        ]
+        if missing:
+            entry["missing_outputs"] = missing
+        measurement_error = (case_report.get("measurement") or {}).get("error")
+        if measurement_error:
+            entry["measurement_error"] = measurement_error[-500:]
+        items.append(entry)
+    return items
+
+
+def _log_excerpt(state, directory, *, case_id=None):
+    candidates = [directory / "process-stderr.log"]
+    if case_id:
+        candidates.append(directory / "cases" / case_id / "runtime.log")
+    candidates.append(directory / "runtime.log")
+    for path in candidates:
+        try:
+            if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(state.resolve()):
+                continue
+            with path.open("rb") as stream:
+                stream.seek(0, 2)
+                stream.seek(max(0, stream.tell() - 4000))
+                excerpt = stream.read(4000).decode("utf-8", "replace").strip()
+        except (OSError, RuntimeError):
+            continue
+        if excerpt:
+            return {"stderr_excerpt": excerpt}
+    return {}
 
 
 def record_failure(state, binding, operation, stage, routes, message, diagnostic, trace=""):

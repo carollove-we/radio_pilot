@@ -11,6 +11,7 @@ from gnu_radio_artifact_schema.validator import (
 from gnu_radio_artifacts import content_id as _id
 from gnu_radio_artifacts.reports import validate_report
 from gnu_radio_compile.compiler import compile_report_id
+from gnu_radio_dsp_experiment.cases import uses_retired_method
 from gnu_radio_dsp_experiment.workflow import DspExperimentWorkflow
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_review.clearance import ReviewerClearanceRecorder
@@ -189,6 +190,8 @@ class ActivityEvidence:
                     if name == "runner/report.json" and value.get("mode") == "hardware"
                     else self._kind(name)
                 )
+                if kind == "experiment" and uses_retired_method(value):
+                    continue
                 if kind == "graph_operation":
                     if value.get("schema_version") != "graph-operations/v1":
                         continue
@@ -289,8 +292,8 @@ class ActivityEvidence:
                 DspExperimentWorkflow.CAPTURE_LAYOUT,
                 metadata["task_binding"],
                 metadata["experiment_epoch"],
-                metadata.get("verification"),
-                metadata.get("execution_source"),
+                verification=metadata.get("verification"),
+                approved_method=metadata.get("approved_method"),
             )
             source_time, history = metadata.get("recorded_at"), "dsp-experiment.json"
         elif kind in _DOCUMENTS:

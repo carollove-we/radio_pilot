@@ -47,8 +47,8 @@ def create_app(settings=None, bridge_factory=OpenCode):
                 task_id = project["task_id"]
                 try:
                     owner = artifacts.state(task_id)
-                    active = DesignStore(owner).catalog().get("active_design_id")
-                    watched = [task_id, *([active] if active else [])]
+                    design_id = DesignStore(owner).design_id()
+                    watched = [task_id, *([design_id] if design_id else [])]
                     signature = ()
                     for identity in watched:
                         signature += (
@@ -63,6 +63,7 @@ def create_app(settings=None, bridge_factory=OpenCode):
                             for name in (
                                 "active-ir.json",
                                 "task-spec.json",
+                                "design-binding.json",
                                 "designs.json",
                             )
                             if (state / name).is_file()

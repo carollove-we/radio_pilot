@@ -2,6 +2,7 @@
 
 from typing import Any
 from gnu_radio_review.evidence import EvidenceError, reference_index
+from .cases import case_plans
 from .measurements import validate_measurement_program
 
 
@@ -62,10 +63,14 @@ def check_input_basis(
 
 
 def validate_predictions(document: dict[str, Any]) -> None:
-    plan = {
-        **document["simulation_plan"],
-        "assets": document["simulation_flowgraph"]["assets"],
-    }
+    for case_id, plan in case_plans(document["simulation_plan"]):
+        try:
+            _validate_case_predictions({**plan, "assets": document["simulation_flowgraph"]["assets"]})
+        except ValueError as error:
+            raise ValueError(f"case {case_id}: {error}") from error
+
+
+def _validate_case_predictions(plan: dict[str, Any]) -> None:
     if not plan.get("measurement_program"):
         raise ValueError("experiments require an Analyst-defined measurement_program")
     validate_measurement_program(plan)

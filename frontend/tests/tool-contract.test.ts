@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import {
@@ -8,6 +9,7 @@ import {
   publishContract,
 } from "../../.opencode/lib/json-schema";
 import { describe as describeBlock, search } from "../../.opencode/tools/gnu-radio-blocks";
+import { activeState, stateForTaskID, taskIDForSession } from "../../.opencode/lib/task-state";
 
 const root = path.resolve("..");
 const python = path.join(root, ".venv/bin/python");
@@ -118,6 +120,39 @@ it("does not suggest a document wrapper for tools without that argument", async 
   expect(execute).not.toHaveBeenCalled();
 });
 
+it("resolves the sole design and preserves the last binding of a historical conversation", () => {
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), "gra-design-state-"));
+  try {
+    const session = "conversation-session";
+    const conversation = stateForTaskID(worktree, taskIDForSession(session));
+    const design = stateForTaskID(worktree, "task-0000000000000001");
+    fs.mkdirSync(conversation.stateDir, { recursive: true });
+    fs.mkdirSync(design.stateDir, { recursive: true });
+    expect(activeState(worktree, session)).toEqual(conversation);
+
+    const metadata = { design_id: design.taskID, conversation_id: conversation.taskID };
+    fs.writeFileSync(path.join(design.stateDir, "design.json"), JSON.stringify(metadata));
+    const binding = path.join(conversation.stateDir, "design-binding.json");
+    fs.writeFileSync(binding, JSON.stringify({ design_id: design.taskID }));
+    expect(activeState(worktree, session)).toEqual(design);
+
+    fs.unlinkSync(binding);
+    fs.writeFileSync(path.join(conversation.stateDir, "designs.json"), JSON.stringify({
+      conversation_id: conversation.taskID,
+      active_design_id: design.taskID,
+      designs: [{ design_id: "task-0000000000000002" }, metadata],
+    }));
+    expect(activeState(worktree, session)).toEqual(design);
+  } finally {
+    fs.rmSync(worktree, { recursive: true });
+  }
+});
+
+it("keeps only initialization and revision tools for the conversation design", () => {
+  expect(() => contractFor("gnu-radio-workflow_design_list")).toThrow("Unknown tool");
+  expect(() => contractFor("gnu-radio-workflow_design_select")).toThrow("Unknown tool");
+});
+
 it("requires an explicit question index on clarification references for both design write tools", async () => {
   for (const name of ["gnu-radio-workflow_design_create", "gnu-radio-workflow_design_requirements"]) {
     const execute = vi.fn(async () => "recorded");
@@ -125,7 +160,7 @@ it("requires an explicit question index on clarification references for both des
     const args = {
       task_id, summary: "An offline converter.",
       ...(name.endsWith("_create")
-        ? { title: "Converter", expected_active_design_id: null }
+        ? { title: "Converter" }
         : { expected_epoch: 1, expected_task_spec_id: "task-spec-" + "a".repeat(16) }),
     };
     for (const ref of ["msg_question", "call_q", "msg_question:call_q", "msg_question:call_q:-1", "msg_question:call_q:01"])
@@ -201,12 +236,12 @@ it("matches Python JSON Schema validation on full objects and rejects errors bef
   relativeCapture.simulation_flowgraph.assets[1].path = "captures/result.f32";
   add("gnu-radio-dsp-experiment_submit", relativeCapture, true);
   for (const mutate of [
-    (d: any) => (d.simulation_plan.fixtures[0].sample_count = 1200000),
+    (d: any) => (d.simulation_plan.cases[0].fixtures[0].sample_count = 1200000),
     (d: any) => (d.simulation_flowgraph.assets[0].path = "relative.cf32"),
     (d: any) => (d.simulation_flowgraph.assets[1].path = "/etc/result.f32"),
     (d: any) => (d.simulation_plan.measurement_program.timeout_seconds = 180),
     (d: any) => delete d.simulation_plan.measurement_program,
-    (d: any) => (d.simulation_plan.predictions[0].unknown_field = 1),
+    (d: any) => (d.simulation_plan.cases[0].predictions[0].unknown_field = 1),
   ]) {
     const d = structuredClone(fixtures.experiment);
     mutate(d);
@@ -387,12 +422,30 @@ it("supports batch queries in gnu-radio-blocks_search and block_ids in gnu-radio
 });
 
 
+it("requires cases even for one scenario and rejects plan-level fixture declarations", async () => {
+  const execute = vi.fn(async () => "recorded");
+  const submit = jsonTool("gnu-radio-dsp-experiment_submit", { description: "submit", execute });
+  const payload = (document: any) => ({ task_id, expected_epoch: 2, expected_experiment_id: null, document });
+  const single = structuredClone(fixtures.experiment);
+  const plan = single.simulation_plan;
+  const [firstCase] = plan.cases;
+  await expect(submit.execute(payload(single) as never, ctx)).resolves.toBe("recorded");
+  const legacy = structuredClone(single);
+  delete legacy.simulation_plan.cases;
+  legacy.simulation_plan.fixtures = firstCase.fixtures;
+  legacy.simulation_plan.predictions = firstCase.predictions;
+  await expect(submit.execute(payload(legacy) as never, ctx)).rejects.toThrow("TOOL_ARGUMENTS_INVALID");
+  plan.cases.push({ ...structuredClone(firstCase), id: "other-tone" });
+  await expect(submit.execute(payload(single) as never, ctx)).resolves.toBe("recorded");
+  expect(execute).toHaveBeenCalledTimes(2);
+});
+
 it("accepts lightweight engine declarations and rejects legacy waveform fields", async () => {
   const execute = vi.fn(async () => "recorded");
   const submit = jsonTool("gnu-radio-dsp-experiment_submit", { description: "submit", execute });
   const document = structuredClone(fixtures.experiment);
   document.simulation_flowgraph.assets[0].format = ["f32_le", "wav_pcm16"];
-  const fixture = document.simulation_plan.fixtures[0];
+  const fixture = document.simulation_plan.cases[0].fixtures[0];
   fixture.sample_format = "wav_pcm16";
   fixture.nodes[0].args.real = true;
   await submit.execute({ task_id, expected_epoch: 2, expected_experiment_id: null, document } as never, ctx);

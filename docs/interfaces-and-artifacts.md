@@ -6,9 +6,9 @@
 
 OpenCode 1.18.31 工具名由 `.opencode/tools/<文件名>.ts` 与导出名组成。工具用项目 `.venv/bin/python` 启动 CLI，接入宿主取消信号与进程监督器。工具 JSON Schema 和 Python 产物 schema 共同位于 `src/gnu_radio_artifact_schema/schemas/`；宿主发布原始合同并用 Ajv 校验，Python 再核对正式产物。
 
-主会话的 `task-<session-hash>` 目录保存 conversation.json 和 designs.json。Planner 的 design_create 为每份独立设计分配随机 task_id 和独立目录。GNU 工具 task_id 是产物任务；原生 task.task_id 是 OpenCode 子会话，二者不能混用。插件从真实父会话与持久绑定校验归属，子会话不会随页面选择串写其他设计。
+主会话的 `task-<session-hash>` 目录保存 conversation.json 和 design-binding.json。Planner 的 design_create 初始化会话唯一的设计，并分配一个独立的产物 task_id。GNU 工具 task_id 指产物任务。原生 task.task_id 指 OpenCode 子会话。插件根据真实父会话和持久绑定校验归属。
 
-每个新设计的 task-epoch.json 持久保存 `{session_id, task_id, epoch}`。有效需求或原 IR 改动推进 epoch，包括恢复先前内容；同内容重复写入幂等。切换设计、聊天、记录审批不推进设计 epoch。IR 重建、需求替换不删除该计数器。需求更新、IR emit、Web 图编辑及最终 runner 在锁内检查读取时的 expected_epoch。Clearance 显式绑定 task_binding，并核验当前 IR、需求、证据和原始审查；旧代次不可授权当前运行。
+每个新设计的 task-epoch.json 持久保存 `{session_id, task_id, epoch}`。有效需求或原 IR 改动推进 epoch，包括恢复先前内容；同内容重复写入幂等。聊天和记录审批不推进设计 epoch。IR 重建、需求替换不删除该计数器。需求更新、IR emit、Web 图编辑及最终 runner 在锁内检查读取时的 expected_epoch。Clearance 显式绑定 task_binding，并核验当前 IR、需求、证据和原始审查；旧代次不可授权当前运行。
 
 实验有独立的 experiment-epoch.json，替换实验推进实验代次。它与 task_binding、内容哈希共同生成 experiment_id；恢复相同实验不会恢复旧 ID。修改实验仅撤销二审与下游放行，仍有效的原图审批可继续使用。
 
@@ -35,9 +35,7 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 
 | 工具 | Python 入口 | 参数和用途 |
 | --- | --- | --- |
-| workflow_design_list | gnu_radio_review.designs list | 当前会话的设计目录。 |
-| workflow_design_create | ... create | title、summary、requirements、expected_active_design_id；新设计不继承旧需求。 |
-| workflow_design_select | ... select | design_id、expected_active_design_id；校验会话归属并选择任务。 |
+| workflow_design_create | gnu_radio_review.designs create | title、summary、requirements。初始化当前会话的唯一设计。 |
 | workflow_design_requirements | ... requirements | expected_task_spec_id、expected_epoch、summary、完整 requirements；全量替换当前交接。 |
 | workflow_status / resume | gnu_radio_review.workflow_control | 读取状态或按当前阻塞报告恢复流程。独立设计的 resume 携带 `expected_epoch`。 |
 | context_read | gnu_radio_review.reader | task/original/experiment 或指定不可变证据；返回 task_binding 与当前交接。 |
@@ -60,17 +58,17 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 | dsp-review_submit | 独立核对当前需求、原图和环境配置；用 experiment_action 判定已有实验证据适用性。plausible 且完整阅读有效后记录当前薄许可。 |
 | dsp-experiment_submit | dsp-experiment/v3、expected_epoch、expected_experiment_id（首次 null）；提交一份完整模拟图和实验计划。 |
 | dsp-experiment_review | expected_epoch；二审完整方法、功能覆盖、替换、输入依据、测量、预测与 verification_scope。 |
-| dsp-experiment_execute | expected_epoch 及 expected_ir_id / expected_experiment_id / expected_review_id；执行当前方法或复用已核验捕获，通过后编译当前原图。 |
+| dsp-experiment_execute | expected_epoch 及 expected_ir_id / expected_experiment_id / expected_review_id；运行已批准的实验场景，通过后编译当前原图。 |
 | dsp-experiment_report | expected_epoch；Analyst 持久化归因或放行，省略 prediction_results 时后端附加经校验实测值。 |
-| gra-execute | 明确 conversation-dir/design-id 或 state-dir/task-id，并提供 expected-epoch 与三个产物 ID；运行指定交付。 |
+| gra-execute | 提供 conversation-dir，或提供 state-dir 和 task-id。使用 expected-epoch 与三个产物 ID 核验交付。 |
 
-新实验只有一份 dsp-experiment/v3：document 内包含完整 simulation_flowgraph（节点、边、变量、资产等）及 simulation_plan（input_basis、fixtures、measurement_program、predictions）。无 dsp-core.json、core_node_ids 或独立核心核验。Reviewer 判断实验是否覆盖当前需求及获批原图功能；工具检查结构、禁止设备/GUI/网络、生成夹具、资产和预测合同。测量程序定义 measure(captures)，指标名与 JSON 类型由 Analyst 声明。
+新实验只有一份 dsp-experiment/v3：document 内包含完整 simulation_flowgraph（节点、边、变量、资产等）及 simulation_plan（input_basis、measurement_program、cases），各 case 包含夹具和预测。无 dsp-core.json、core_node_ids 或独立核心核验。Reviewer 判断实验是否覆盖当前需求及获批原图功能；工具检查结构、禁止设备/GUI/网络、生成夹具、资产和预测合同。测量程序定义 measure(captures)，指标名与 JSON 类型由 Analyst 声明。
 
 编译、仿真及最终运行继续校验来源许可、独立阅读凭据、当前身份、输入/输出、生成文件及报告哈希。任一步失败即停止，不能以子代理自然语言总结代替持久化产物。实际硬件仍需显式 preflight 与用户批准。
 
 ## 文件布局与替换策略
 
-会话目录：conversation.json、designs.json、子会话设计绑定。独立设计目录：design.json、task-epoch.json、task-spec.json、active-ir.json、flowgraph-ir.json、dsp-review.json、reviewer-clearance.json、dsp-experiment.json、experiment-epoch.json、dsp-experiment-review.json、dsp-analysis.json。最新原图和原审查在 flowgraphs/、reviews/ 中提供核验引用。新版本替换旧设计文件。恢复记录绑定当前设计代次。DSP 审查继续使用 IR 引用的不可变环境快照，实际运行使用独立的 Runner 预检和批准记录。
+会话目录保存 conversation.json、design-binding.json 和子会话绑定。独立设计目录：design.json、task-epoch.json、task-spec.json、active-ir.json、flowgraph-ir.json、dsp-review.json、reviewer-clearance.json、dsp-experiment.json、experiment-epoch.json、dsp-experiment-review.json、dsp-analysis.json。最新原图和原审查在 flowgraphs/、reviews/ 中提供核验引用。新版本替换旧设计文件。恢复记录绑定当前设计代次。DSP 审查继续使用 IR 引用的不可变环境快照，实际运行使用独立的 Runner 预检和批准记录。
 
 当前实验的 dsp-experiments/<id>/ 保存 fixtures、generated、reviews、analyses、compilation、simulation 和 delivery.json。图在交接 document 中保存一份，运行时派生绝对资产路径，不再保存另一份相同实验 JSON。执行 attempt 保存真实报告、日志、捕获和生命周期；这些是运行证据，不是多份可选设计版本。
 

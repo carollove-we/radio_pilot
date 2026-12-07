@@ -1,8 +1,9 @@
-"""Conversation-owned designs with explicitly selected, current requirements."""
+"""A conversation owns one flowgraph design and its current requirements."""
 
 from __future__ import annotations
 
 import copy
+import re
 import secrets
 import shutil
 from pathlib import Path
@@ -43,38 +44,55 @@ class DesignStore:
         self.conversation = Path(conversation)
         self.runs = self.conversation.parent
 
-    def catalog(self):
-        path = self.conversation / "designs.json"
-        if path.exists():
-            return read_object(path)
-        return {"conversation_id": self.conversation.name,
-                "active_design_id": None, "designs": []}
+    def design_id(self):
+        path = self.conversation / "design-binding.json"
+        if path.is_file():
+            design_id = read_object(path)["design_id"]
+        else:
+            path = self.conversation / "designs.json"
+            if not path.is_file():
+                return None
+            catalog = read_object(path)
+            design_id = catalog["active_design_id"]
+            if design_id is None:
+                return None
+            if (
+                catalog["conversation_id"] != self.conversation.name
+                or not any(item["design_id"] == design_id for item in catalog["designs"])
+            ):
+                raise ValueError("invalid historical design binding")
+        if not isinstance(design_id, str) or not re.fullmatch(r"task-[0-9a-f]{16}", design_id):
+            raise ValueError("invalid conversation design ID")
+        state = self.runs / design_id
+        if design_id == self.conversation.name or state.is_symlink():
+            raise ValueError("invalid conversation design directory")
+        metadata = read_object(state / "design.json")
+        if metadata["design_id"] != design_id or metadata["conversation_id"] != self.conversation.name:
+            raise ValueError("design does not belong to this conversation")
+        return design_id
 
-    def create(self, title, requirements, expected_active_design_id=None, *, summary):
+    def create(self, title, requirements, *, summary):
         if not isinstance(title, str) or not title.strip():
             raise ValueError("design title is required")
         with task_state_lock(self.conversation):
-            catalog = self.catalog()
-            if catalog["active_design_id"] != expected_active_design_id:
-                raise ValueError("active design changed; reload conversation")
+            if self.design_id() is not None or (self.conversation / "flowgraph-ir.json").exists():
+                raise ValueError("This conversation already has a design. Revise it or start a new conversation.")
             identity = "task-" + secrets.token_hex(8)
             state = self.runs / identity
             state.mkdir()
             metadata = {"design_id": identity, "conversation_id": self.conversation.name,
                         "title": title.strip()}
-            write_pointer(state / "design.json", metadata)
             try:
                 from .task_spec import TaskSpecStore
+
+                write_pointer(state / "design.json", metadata)
                 session = TaskSpecStore().conversation(self.conversation)["source_session_id"]
                 write_pointer(state / "task-epoch.json", {"session_id": session, "task_id": identity, "epoch": 0})
-                self.requirements(identity, None, requirements, summary=summary, expected_epoch=0)
+                spec = self._write_requirements(state, None, requirements, summary=summary, expected_epoch=0)
+                write_pointer(self.conversation / "design-binding.json", {"design_id": identity})
             except BaseException:
                 shutil.rmtree(state)
                 raise
-            catalog["designs"].append(metadata)
-            catalog["active_design_id"] = identity
-            write_pointer(self.conversation / "designs.json", catalog)
-            spec = read_object(state / "task-spec.json")
             return {
                 **metadata,
                 "task_id": identity,
@@ -88,30 +106,23 @@ class DesignStore:
             }
 
     def state(self, design_id):
-        if design_id not in {d["design_id"] for d in self.catalog()["designs"]}:
-            raise ValueError("design does not belong to this conversation")
+        if not isinstance(design_id, str) or design_id != self.design_id():
+            raise ValueError("design does not belong to the current conversation workflow")
         return self.runs / design_id
 
-    def select(self, design_id, expected_active_design_id):
-        with task_state_lock(self.conversation):
-            self.state(design_id)
-            catalog = self.catalog()
-            if catalog["active_design_id"] != expected_active_design_id:
-                raise ValueError("active design changed; reload conversation")
-            catalog["active_design_id"] = design_id
-            write_pointer(self.conversation / "designs.json", catalog)
-            return catalog
-
     def requirements(self, design_id, expected_task_spec_id, requirements, *, summary, expected_epoch):
-        """Publish the Planner's current structured handoff, not a transcript extract."""
+        """Publish the Planner's current structured handoff."""
+        return self._write_requirements(
+            self.state(design_id), expected_task_spec_id, requirements,
+            summary=summary, expected_epoch=expected_epoch,
+        )
+
+    def _write_requirements(self, state, expected_task_spec_id, requirements, *, summary, expected_epoch):
         from gnu_radio_artifacts.attempts import execution_lease
 
         from .task_spec import TASK_SPEC_SOURCE, TaskSpecStore
 
-        state = self.runs / design_id
-        metadata = read_object(state / "design.json")
-        if metadata["conversation_id"] != self.conversation.name:
-            raise ValueError("design belongs to another conversation")
+        design_id = state.name
         conversation = TaskSpecStore().conversation(self.conversation)
         if not isinstance(summary, str) or not summary.strip():
             raise ValueError("Planner-authored design summary is required")
@@ -147,7 +158,7 @@ class DesignStore:
                     user_goal = True
                 elif kind != "clarification_answer" or ref not in answers:
                     raise RequirementSourceError(
-                        key, source, self.catalog()["active_design_id"] or self.conversation.name,
+                        key, source, self.design_id() or self.conversation.name,
                     )
             resolved.append({"id": key, "text": text.strip(), "sources": copy.deepcopy(sources)})
         if not user_goal:
@@ -191,23 +202,19 @@ def main(argv=None):
     import sys
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("list", "create", "select", "requirements"))
+    parser.add_argument("action", choices=("create", "requirements"))
     parser.add_argument("--state-dir", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         store = DesignStore(conversation_state(args.state_dir))
-        document = json.load(sys.stdin) if args.action != "list" else {}
-        if args.action == "list":
-            result = store.catalog()
-        elif args.action == "create":
+        document = json.load(sys.stdin)
+        if args.action == "create":
             result = store.create(**document)
-        elif args.action == "select":
-            result = store.select(**document)
         else:
             result = store.requirements(args.state_dir.name, **document)
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, TypeError) as error:
         print(json.dumps({"error": str(error), **getattr(error, "details", {})}, ensure_ascii=False), file=sys.stderr)
         return 2
 

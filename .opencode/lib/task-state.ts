@@ -51,12 +51,26 @@ export function activeState(
   rootSessionID: string,
 ): TaskState {
   const root = stateForTaskID(worktree, taskIDForSession(rootSessionID));
-  const file = path.join(root.stateDir, "designs.json");
-  if (!existsSync(file)) return root;
-  const catalog = JSON.parse(readFileSync(file, "utf8"));
-  const id = catalog.active_design_id;
-  if (!id) return root;
-  if (!catalog.designs.some((d: any) => d.design_id === id))
-    throw new Error("Invalid active design");
-  return stateForTaskID(worktree, id);
+  const binding = path.join(root.stateDir, "design-binding.json");
+  const historical = path.join(root.stateDir, "designs.json");
+  let id: string;
+  if (existsSync(binding)) {
+    id = JSON.parse(readFileSync(binding, "utf8")).design_id;
+  } else if (existsSync(historical)) {
+    const catalog = JSON.parse(readFileSync(historical, "utf8"));
+    if (catalog.active_design_id === null) return root;
+    id = catalog.active_design_id;
+    if (
+      catalog.conversation_id !== root.taskID ||
+      !catalog.designs.some((design: { design_id: string }) => design.design_id === id)
+    )
+      throw new Error("Invalid historical design binding");
+  } else {
+    return root;
+  }
+  const state = stateForTaskID(worktree, id);
+  const metadata = JSON.parse(readFileSync(path.join(state.stateDir, "design.json"), "utf8"));
+  if (metadata.design_id !== id || metadata.conversation_id !== root.taskID)
+    throw new Error("Design does not belong to this conversation");
+  return state;
 }

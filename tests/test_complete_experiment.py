@@ -31,17 +31,20 @@ def complete_fixture(root, *, edit_ir=None):
         "simulation_plan": {
             "input_basis": {"task_spec_id": spec["task_spec_id"], "claims": [
                 {"statement": spec["summary"], "source_kind": "requirement", "source_ref": "goal"}], "assumptions": []},
-            "fixtures": [tone_fixture()],
             "measurement_program": {"language": "python", "timeout_seconds": 20,
                 "source": "import wave,struct\ndef measure(captures):\n with wave.open(captures['wav_output']['path'],'rb') as w:\n  n=w.getnframes(); data=w.readframes(n)\n values=struct.unpack('<'+'h'*(len(data)//2),data)\n return {'wav_output':{'frames':n,'mean':sum(values)/len(values)/32768}}\n",
                 "outputs": [{"asset_id": "wav_output", "metrics": [
                     {"name": "frames", "value_type": "integer"}, {"name": "mean", "value_type": "number"}]}]},
-            "predictions": [
-                {"asset_id": "wav_output", "metric": "frames", "value_type": "integer", "expected": 128,
-                 "derivation": "One magnitude output per complex input sample."},
-                {"asset_id": "wav_output", "metric": "mean", "value_type": "number", "expected": 0.25,
-                 "abs_tolerance": 0.0001, "derivation": "Complex exponential has constant magnitude 0.25; PCM16 quantization is under four LSBs."},
-            ],
+            "cases": [{
+                "id": "tone",
+                "fixtures": [tone_fixture()],
+                "predictions": [
+                    {"asset_id": "wav_output", "metric": "frames", "value_type": "integer", "expected": 128,
+                     "derivation": "One magnitude output per complex input sample."},
+                    {"asset_id": "wav_output", "metric": "mean", "value_type": "number", "expected": 0.25,
+                     "abs_tolerance": 0.0001, "derivation": "Complex exponential has constant magnitude 0.25; PCM16 quantization is under four LSBs."},
+                ],
+            }],
         },
     }
     return DspExperimentWorkflow(state, state.name, fixture.block_index, fixture.environment), document
@@ -76,12 +79,7 @@ class CompleteExperimentTests(unittest.TestCase):
                 "evidence": [workflow.run_get()["report_id"]],
                 "self_check": ["Observed values came from captured WAV samples"],
                 "remaining_uncertainty": ["Synthetic fixture does not establish arbitrary real-input behavior"]})
-            # Select a different design, then explicitly execute this design's delivery.
             from gnu_radio_execution import FinalFlowgraphExecutor
-            from gnu_radio_review.designs import conversation_state
-            owner = conversation_state(workflow.state_dir)
-            store = DesignStore(owner)
-            store.create("Another design", TaskSpecStore().load(workflow.state_dir)["requirements"], workflow.task_id, summary="Independent second design")
             review = workflow.experiment_review_artifact()
             executor = FinalFlowgraphExecutor(workflow.state_dir, workflow.task_id, workflow.block_index,
                 workflow.environment, expected_epoch=2, expected_ir_id=document["flowgraph_ir_id"],
@@ -90,7 +88,7 @@ class CompleteExperimentTests(unittest.TestCase):
             self.assertEqual("executed", final["outcome"])
             self.assertEqual(workflow.task_id, final["task_id"])
             changed = copy.deepcopy(stored)
-            changed["document"]["simulation_plan"]["predictions"][0]["expected"] = 1
+            changed["document"]["simulation_plan"]["cases"][0]["predictions"][0]["expected"] = 1
             write_pointer(workflow.state_dir / "dsp-experiment.json", changed)
             with self.assertRaisesRegex(ValueError, "changed after recording"):
                 workflow.experiment()
@@ -126,7 +124,7 @@ class CompleteExperimentTests(unittest.TestCase):
             workflow, a = complete_fixture(Path(tmp))
             first = workflow.submit(a, expected_epoch=2)
             b = copy.deepcopy(a)
-            b["simulation_plan"]["predictions"][0]["derivation"] += " Rechecked independently."
+            b["simulation_plan"]["cases"][0]["predictions"][0]["derivation"] += " Rechecked independently."
             second = workflow.submit(b, expected_epoch=2, expected_experiment_id=first["experiment_id"])
             restored = workflow.submit(a, expected_epoch=2, expected_experiment_id=second["experiment_id"])
             self.assertNotEqual(first["experiment_id"], restored["experiment_id"])

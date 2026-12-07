@@ -12,7 +12,6 @@ def main():
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--task-id")
     parser.add_argument("--conversation-dir", type=Path)
-    parser.add_argument("--design-id", help="Explicit design from this conversation; never defaults to another design")
     parser.add_argument(
         "--index", type=Path, default=Path(".cache/gnu-radio-blocks/index.json")
     )
@@ -30,15 +29,24 @@ def main():
     args = vars(parser.parse_args())
     args["block_index"] = args.pop("index")
     try:
-        conversation, design = args.pop("conversation_dir"), args.pop("design_id")
-        if conversation or design:
-            if not conversation or not design or args["state_dir"] or args["task_id"]:
-                raise ValueError("use --conversation-dir and --design-id together, or --state-dir and --task-id")
-            from gnu_radio_review.designs import DesignStore
-            args["state_dir"] = DesignStore(conversation).state(design)
-            args["task_id"] = design
-        if not args["state_dir"] or not args["task_id"]:
-            raise ValueError("select a design to execute")
+        from gnu_radio_review.designs import DesignStore, conversation_state
+
+        conversation = args.pop("conversation_dir")
+        if conversation:
+            if args["state_dir"] or args["task_id"]:
+                raise ValueError("use --conversation-dir or --state-dir and --task-id")
+            store = DesignStore(conversation)
+            design_id = store.design_id()
+            if design_id is None:
+                raise ValueError("the conversation has no design to execute")
+            args["state_dir"] = store.state(design_id)
+            args["task_id"] = design_id
+        state = args["state_dir"]
+        if state is None or not args["task_id"]:
+            raise ValueError("provide a conversation or design task to execute")
+        owner = conversation_state(state)
+        if owner != state:
+            DesignStore(owner).state(state.name)
         report = FinalFlowgraphExecutor(**args).run()
         print(json.dumps(report, indent=2))
         return 0 if report["outcome"] in COMPLETED_OUTCOMES else 1

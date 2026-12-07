@@ -436,7 +436,7 @@ class blk(gr.sync_block):
                     entry.pop("embedded_python")
                     entry["original_epb"] = entry["id"]
                     entry["parameters"] = {}
-            fixture = document["simulation_plan"]["fixtures"][0]
+            fixture = document["simulation_plan"]["cases"][0]["fixtures"][0]
             fixture["references"] = ["tone"]
             program = document["simulation_plan"]["measurement_program"]
             program["source"] += """
@@ -458,7 +458,7 @@ def measure(captures):
                 {"name": "reference_count", "value_type": "integer"},
                 {"name": "reference_readonly", "value_type": "boolean"},
             ]
-            document["simulation_plan"]["predictions"] += [
+            document["simulation_plan"]["cases"][0]["predictions"] += [
                 {
                     "asset_id": "wav_output",
                     "metric": "reference_count",
@@ -478,12 +478,10 @@ def measure(captures):
                 document, expected_epoch=2, expected_experiment_id=None
             )
             path = workflow.fixture_path(
-                receipt["experiment_id"], fixture["asset_id"], fixture["sample_format"]
+                receipt["experiment_id"], fixture["asset_id"], fixture["sample_format"], "tone"
             )
             self.assertFalse(path.exists())
-            analysis = workflow.context()["fixture_contract"]["analysis"][
-                fixture["asset_id"]
-            ]
+            analysis = workflow.context()["fixture_contract"]["analysis"]["tone"][fixture["asset_id"]]
             self.assertEqual(128, analysis["sample_count"])
             self.assertEqual(48000, analysis["nodes"]["tone"]["rate_hz"])
             workflow.review(
@@ -523,7 +521,7 @@ def measure(captures):
 
         with tempfile.TemporaryDirectory() as temporary:
             workflow, document = complete_fixture(Path(temporary))
-            fixture = document["simulation_plan"]["fixtures"][0]
+            fixture = document["simulation_plan"]["cases"][0]["fixtures"][0]
             fixture["nodes"] = [
                 node("zero", "constant", count=128, value=[0, 0]),
                 node("bad", "normalize_peak", input="zero", peak=1),
@@ -543,7 +541,7 @@ def measure(captures):
             )
             self.assertTrue(error.exception.details["read_with"]["artifact_id"])
             folder = workflow.fixture_path(
-                receipt["experiment_id"], fixture["asset_id"], fixture["sample_format"]
+                receipt["experiment_id"], fixture["asset_id"], fixture["sample_format"], "tone"
             ).parent
             self.assertIn("all-zero", (folder / "stderr.log").read_text())
             self.assertFalse((folder / "manifest.json").exists())
@@ -616,7 +614,7 @@ class blk(gr.sync_block):
                         entry.pop("embedded_python")
                         entry["original_epb"] = entry["id"]
                         entry["parameters"] = {}
-                fixture = document["simulation_plan"]["fixtures"][0]
+                fixture = document["simulation_plan"]["cases"][0]["fixtures"][0]
                 fixture["nodes"] = [node("noise", "noise", count=128, std=0.1)]
                 fixture["output"] = "noise"
                 plan = document["simulation_plan"]
@@ -635,7 +633,7 @@ def measure(captures):
                         "metrics": [{"name": "frame_count", "value_type": "integer"}],
                     }
                 )
-                plan["predictions"][1] = {
+                plan["cases"][0]["predictions"][1] = {
                     "asset_id": "wav_output",
                     "metric": "mean",
                     "value_type": "number",
@@ -643,7 +641,7 @@ def measure(captures):
                     "maximum": 0.3,
                     "derivation": "Nonzero complex Gaussian input has a positive magnitude mean.",
                 }
-                plan["predictions"].append(
+                plan["cases"][0]["predictions"].append(
                     {
                         "asset_id": "events",
                         "metric": "frame_count",

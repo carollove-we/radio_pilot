@@ -67,6 +67,7 @@ export type IR = {
 };
 export type Stage = { status: string; artifact_id: string | null };
 export type Project = {
+  conversation_id?: string;
   conversation_title?: string;
   task_id: string;
   session_id: string;
@@ -83,11 +84,6 @@ export type Layout = {
   workspace: Record<string, unknown>;
 };
 export type State = {
-  designs?: {
-    conversation_id: string;
-    active_design_id: string | null;
-    designs: { design_id: string; title: string }[];
-  };
   artifact_diagnostics?: Array<{ path: string; error: string }>;
   snapshot_stale?: boolean;
   snapshot_loading?: boolean;

@@ -753,19 +753,6 @@
         ]
       }
     },
-    "gnu-radio-workflow_design_list": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "task_id": {
-          "$ref": "#/$defs/task_id"
-        }
-      },
-      "required": [
-        "task_id"
-      ],
-      "x-agent": "gnu-radio-block-planner"
-    },
     "gnu-radio-workflow_design_create": {
       "type": "object",
       "additionalProperties": false,
@@ -780,13 +767,6 @@
         "requirements": {
           "$ref": "#/$defs/effective_requirements"
         },
-        "expected_active_design_id": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^task-[0-9a-f]{16}$"
-        },
         "summary": {
           "type": "string",
           "minLength": 1,
@@ -797,33 +777,7 @@
         "task_id",
         "title",
         "requirements",
-        "expected_active_design_id",
         "summary"
-      ],
-      "x-agent": "gnu-radio-block-planner"
-    },
-    "gnu-radio-workflow_design_select": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "task_id": {
-          "$ref": "#/$defs/task_id"
-        },
-        "design_id": {
-          "$ref": "#/$defs/task_id"
-        },
-        "expected_active_design_id": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^task-[0-9a-f]{16}$"
-        }
-      },
-      "required": [
-        "task_id",
-        "design_id",
-        "expected_active_design_id"
       ],
       "x-agent": "gnu-radio-block-planner"
     },

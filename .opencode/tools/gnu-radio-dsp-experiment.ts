@@ -97,7 +97,7 @@ function expectation(args: {
 
 export const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
   description:
-    "Submit one dsp-experiment/v3 with the complete hardware-free simulation_flowgraph, sourced requirements, typed fixture-engine declarations, measurement code and frozen predictions. In simulation_flowgraph, catalog block parameters with non-empty options (e.g., type, waveform) must use kind='catalog_symbol' with the exact option string rather than kind='literal'. No core submission is used. Reviewer must approve the entire method before execution. Submission performs static validation only; no fixture data or GRC is generated. Formal input files and legacy waveform fixtures are unsupported.",
+    "Submit one dsp-experiment/v3 with the complete hardware-free simulation_flowgraph, sourced requirements, typed fixture-engine declarations, measurement code and frozen predictions. In simulation_flowgraph, catalog block parameters with non-empty options (e.g., type, waveform) must use kind='catalog_symbol' with the exact option string rather than kind='literal'. Declare simulation_plan.cases=[{id,fixtures,predictions}] for every experiment, with one entry for a single scenario. Cases share a graph and measurement program. Reviewer must approve the entire method before execution. Submission performs static validation only; no fixture data or GRC is generated. Formal input files and legacy waveform fixtures are unsupported.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
@@ -117,7 +117,7 @@ export const submit = jsonTool("gnu-radio-dsp-experiment_submit", {
 
 export const review = jsonTool("gnu-radio-dsp-experiment_review", {
   description:
-    "Reviewer records the separate simulation-plan review of input provenance, fixture relevance, adapters, and pre-run predictions against the current design requirements and approved original graph. Only approved verdict opens simulation.",
+    "Reviewer records the separate simulation-plan review of input provenance, fixture relevance, adapters, and pre-run predictions for every declared case against the current design requirements and approved original graph. Only approved verdict opens simulation.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
@@ -183,7 +183,7 @@ export const compile_get = jsonTool("gnu-radio-dsp-experiment_compile_get", {
 
 export const run = jsonTool("gnu-radio-dsp-experiment_run", {
   description:
-    "Run approved compiled DSP experiment directly on the host with deterministic inputs and compare outputs to frozen Analyst predictions. No network or filesystem sandbox is provided.",
+    "Run each approved case in a fresh process using the same compiled DSP graph. Compare each capture to that case's frozen predictions. Embedded Python uses the experiment sandbox.",
 
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
@@ -261,7 +261,7 @@ export const analysis_get = jsonTool("gnu-radio-dsp-experiment_analysis_get", {
 
 export const execute = jsonTool("gnu-radio-dsp-experiment_execute", {
   description:
-    "Execute an approved experiment: generate, compile, simulate, and compile the original only after predictions pass. Stops at the first failure; Analyst must still submit independent attribution or release. retry explicitly starts a new failed-stage attempt while preserving history.",
+    "Execute an approved experiment: generate, compile, simulate, and compile the original only after predictions pass. All declared cases and predictions must pass. Analyst must still submit attribution or release. retry explicitly starts a new failed-stage attempt while preserving history.",
   async execute(args, context) {
     const state = stateForTaskID(context.worktree, args.task_id);
     return invoke(

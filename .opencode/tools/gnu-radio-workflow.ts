@@ -42,20 +42,10 @@ export const status = jsonTool("gnu-radio-workflow_status", {
     "Read current versions, artifacts, approvals, blockers and advisory next action. Does not grant execution permission.",
   execute: (args, context) => control("status", args, context),
 });
-export const design_list = jsonTool("gnu-radio-workflow_design_list", {
-  description:
-    "List independent designs in this conversation and the active design ID. Does not create requirements.",
-  execute: (args, context) => control("design-list", args, context),
-});
 export const design_create = jsonTool("gnu-radio-workflow_design_create", {
   description:
-    "Create an independent design only for a user-requested new design. Summarize context into a concise summary and complete structured requirements. Copy exact source objects from question results or context_read's available_requirement_sources; clarification refs include the zero-based question index. Unrelated questions stay in conversation. Returns the new artifact task ID. No requirements are inherited.",
+    "Initialize the conversation's sole design on its first flowgraph request. Revise the existing design through design_requirements. Use a new conversation for a separate design. Summarize context into a concise summary and complete structured requirements. Copy exact source objects from question results or context_read's available_requirement_sources; clarification refs include the zero-based question index. Unrelated questions stay in conversation. Returns the new artifact task ID. No requirements are inherited.",
   execute: (args, context) => control("design-create", args, context),
-});
-export const design_select = jsonTool("gnu-radio-workflow_design_select", {
-  description:
-    "Select an existing design for further design work. Merely explaining a past design does not require switching. Use the current active design ID for concurrency checking.",
-  execute: (args, context) => control("design-select", args, context),
 });
 export const design_requirements = jsonTool(
   "gnu-radio-workflow_design_requirements",

@@ -239,7 +239,6 @@ class ConfirmationInterfaceTests(unittest.IsolatedAsyncioTestCase):
                     "preflight_id": f"preflight-{self.runtime.preflight.await_count}"}
         self.runtime = SimpleNamespace(
             final_executor=lambda *_, **__: executor, validate=validate,
-            get_run=AsyncMock(return_value={"status": "starting"}),
             preflight=AsyncMock(side_effect=preflight),
             approve_hardware=AsyncMock(return_value={"approval_id": "approval"}),
             start_hardware=AsyncMock(return_value=SimpleNamespace(mode="hardware", run_id="hardware-run")),
@@ -270,7 +269,9 @@ class ConfirmationInterfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(87400, prepared["confirmation_expires_at"])
         self.assertIsNone(prepared["preflight_expires_at"])
         self.clock[0] += 1800
-        self.assertEqual("starting", (await self.start())["status"])
+        result = await self.start()
+        self.assertEqual("background", result.wait_policy)
+        self.assertIs(self.runtime.start_final.return_value, result.run)
         self.runtime.start_final.assert_awaited_once()
         with self.assertRaisesRegex(ValueError, "absent, expired or stale"):
             await self.start()
@@ -278,7 +279,9 @@ class ConfirmationInterfaceTests(unittest.IsolatedAsyncioTestCase):
     async def test_hardware_answer_refreshes_expired_preflight_before_approval(self):
         await self.make_pending(True)
         self.clock[0] += 1800
-        self.assertEqual("starting", (await self.start())["status"])
+        result = await self.start()
+        self.assertEqual("background", result.wait_policy)
+        self.assertIs(self.runtime.start_hardware.return_value, result.run)
         self.assertEqual(2, self.runtime.preflight.await_count)
         self.assertEqual("preflight-2", self.runtime.approve_hardware.await_args.args[1].preflight_id)
         self.assertEqual("preflight-2", self.runtime.start_hardware.await_args.args[1].preflight_id)

@@ -154,7 +154,7 @@ class EmbeddedPythonTests(unittest.TestCase):
             measurement["outputs"].append({
                 "asset_id": "trace", "metrics": [{"name": "entries", "value_type": "integer"}],
             })
-            plan["predictions"].append({
+            plan["cases"][0]["predictions"].append({
                 "asset_id": "trace", "metric": "entries", "value_type": "integer", "expected": 128,
                 "derivation": "The EPB counts the input items and exports the final count at EOF.",
             })
@@ -189,6 +189,15 @@ class EmbeddedPythonTests(unittest.TestCase):
                     "summary": "Verified EPB magnitude port contract and captures", "findings": [],
                 }, **evidence_args(workflow, "experiment"))
 
+            first = plan["cases"][0]
+            first["id"] = "short-tone"
+            second = copy.deepcopy(first)
+            second["id"] = "long-tone"
+            set_tone(second["fixtures"][0], count=256)
+            for prediction in second["predictions"]:
+                if prediction["metric"] in {"frames", "entries"}:
+                    prediction["expected"] = 256
+            plan["cases"] = [first, second]
             receipt = workflow.submit(document, expected_epoch=2)
             experiment_graph = workflow.experiment()["simulation_flowgraph"]
             self.assertEqual(experiment_graph["nodes"][1]["parameters"]["width"]["value"], 1)
@@ -209,6 +218,7 @@ class EmbeddedPythonTests(unittest.TestCase):
             simulation = workflow.run_get()
             self.assertEqual(python, simulation["runtime"]["python_executable"])
             self.assertEqual("bubblewrap", simulation["runtime"]["execution_mode"])
+            self.assertEqual(["passed", "passed"], [case["report"]["outcome"] for case in simulation["cases"]])
             self.assertEqual(python, simulation["measurement"]["python_executable"])
             workflow.report({
                 "schema_version": "dsp-analysis/v1", "route": "release", "stage": "delivery",
@@ -246,7 +256,7 @@ class EmbeddedPythonTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "RUN_EXPIRED"):
                 FinalFlowgraphExecutor.read(workflow.state_dir, report["run_id"])
 
-            set_tone(plan["fixtures"][0], count=32)
+            set_tone(first["fixtures"][0], count=32)
             failed_receipt = workflow.submit(
                 document, expected_epoch=2, expected_experiment_id=receipt["experiment_id"],
             )

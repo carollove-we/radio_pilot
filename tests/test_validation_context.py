@@ -123,8 +123,7 @@ class ValidationIntegrationTests(unittest.TestCase):
                 workflow.context()
                 workflow.approved()
                 self.assertEqual(1, check.call_count)
-                current = workflow.experiment()
-                path = Path(next(a["path"] for a in current["simulation_flowgraph"]["assets"] if a["direction"] == "input"))
+                path = workflow.fixture_path(submitted["experiment_id"], "test_input", "cf32_le", "tone")
                 values = bytearray(path.read_bytes())
                 values[-1] ^= 1
                 path.write_bytes(values)

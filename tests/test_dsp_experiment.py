@@ -85,8 +85,6 @@ def _document(workflow, frequency=1000):
                 {"id": "test_output", "kind": "file", "direction": "output",
                  "path": "captures/analyst-output.wav", "format": "wav"},
             ],
-            "fixtures": [tone_fixture("test_input", count=4800, frequency=frequency,
-                amplitude=.3, real=True, offset=.5)],
             "variables": [{"id": "test_rate", "value_type": "integer", "value": 48000}],
             "adapter_nodes": [
                 {"id": "test_source", "block_id": "blocks_file_source", "role": "deterministic IQ",
@@ -112,10 +110,15 @@ def _document(workflow, frequency=1000):
                     {"name": "rms_amplitude", "value_type": "number"},
                 ]}],
             },
-            "predictions": [{"asset_id": "test_output", "metric": "dominant_frequency_hz",
-                             "value_type": "number",
-                             "minimum": frequency - 5, "maximum": frequency + 5,
-                             "derivation": f"The {frequency} Hz deterministic input produces a dominant AC component at {frequency} Hz"}],
+            "cases": [{
+                "id": "tone",
+                "fixtures": [tone_fixture("test_input", count=4800, frequency=frequency,
+                    amplitude=.3, real=True, offset=.5)],
+                "predictions": [{"asset_id": "test_output", "metric": "dominant_frequency_hz",
+                                 "value_type": "number",
+                                 "minimum": frequency - 5, "maximum": frequency + 5,
+                                 "derivation": f"The {frequency} Hz deterministic input produces a dominant AC component at {frequency} Hz"}],
+            }],
         },
     }
     plan = document["simulation_plan"]
@@ -310,7 +313,7 @@ class DspExperimentTests(unittest.TestCase):
             first = submit_current(workflow, document)
             _review_after_read(workflow, _review(document, first["experiment_id"]))
             changed = copy.deepcopy(document)
-            changed["simulation_plan"]["predictions"][0]["maximum"] = 1006
+            changed["simulation_plan"]["cases"][0]["predictions"][0]["maximum"] = 1006
             second = submit_current(workflow, changed)
             self.assertNotEqual(first["experiment_id"], second["experiment_id"])
             self.assertTrue(workflow.context()["review_required"])
@@ -338,41 +341,44 @@ class DspExperimentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
             missing = copy.deepcopy(document)
-            del missing["simulation_plan"]["fixtures"]
+            del missing["simulation_plan"]["cases"][0]["fixtures"]
             with self.assertRaisesRegex(Exception, "fixtures"):
                 submit_current(workflow, missing)
             missing = copy.deepcopy(document)
-            missing["simulation_plan"]["fixtures"] = []
+            missing["simulation_plan"]["cases"][0]["fixtures"] = []
             with self.assertRaises(ValueError):
                 submit_current(workflow, missing)
             mismatch = copy.deepcopy(document)
-            mismatch["simulation_plan"]["fixtures"][0]["asset_id"] = "unknown_input"
+            mismatch["simulation_plan"]["cases"][0]["fixtures"][0]["asset_id"] = "unknown_input"
             with self.assertRaisesRegex(ValueError, "every experiment input"):
                 submit_current(workflow, mismatch)
             unrepresentable = copy.deepcopy(document)
-            unrepresentable["simulation_plan"]["fixtures"][0]["sample_format"] = "f32_le"
-            set_tone(unrepresentable["simulation_plan"]["fixtures"][0], offset=[.5,.25])
+            unrepresentable["simulation_plan"]["cases"][0]["fixtures"][0]["sample_format"] = "f32_le"
+            set_tone(unrepresentable["simulation_plan"]["cases"][0]["fixtures"][0], offset=[.5,.25])
             with self.assertRaises(ValueError):
                 submit_current(workflow, unrepresentable)
 
     def test_analyst_declared_fixture_is_generated_only_after_approval(self):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory), hardware=True)
-            set_tone(document["simulation_plan"]["fixtures"][0], count=9600, offset=[.5,.25])
+            set_tone(document["simulation_plan"]["cases"][0]["fixtures"][0], count=9600, offset=[.5,.25])
             receipt = submit_current(workflow, document)
             experiment = workflow.context()["experiment"]
             generated = experiment["simulation_flowgraph"]["assets"][0]
-            self.assertFalse(Path(generated["path"]).exists())
+            self.assertEqual("fixture://test_input", generated["path"])
+            fixture = workflow.fixture_path(receipt["experiment_id"], "test_input", "cf32_le", "tone")
+            self.assertFalse(fixture.exists())
             self.assertNotIn("sha256", generated)
             self.assertEqual(receipt["experiment_id"], submit_current(workflow, document)["experiment_id"])
             with self.assertRaises(ValueError): workflow.generate()
-            self.assertFalse(Path(generated["path"]).exists())
+            self.assertFalse(fixture.exists())
             _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             self.assertEqual("dsp_simulation", workflow.generate()["stage"])
-            self.assertEqual(9600*8,Path(generated["path"]).stat().st_size)
-            values=struct.unpack("<ff",Path(generated["path"]).read_bytes()[:8])
-            self.assertAlmostEqual(.8,values[0],places=6);self.assertAlmostEqual(.25,values[1],places=6)
-            Path(generated["path"]).write_bytes(b"tampered")
+            self.assertEqual(9600 * 8, fixture.stat().st_size)
+            real, imag = struct.unpack("<ff", fixture.read_bytes()[:8])
+            self.assertAlmostEqual(.8, real, places=6)
+            self.assertAlmostEqual(.25, imag, places=6)
+            fixture.write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError,"modified"): workflow.context()
 
     def test_planner_revision_lineage_verifies_second_review(self):
@@ -427,8 +433,8 @@ class DspExperimentTests(unittest.TestCase):
             host_output = Path(directory) / "existing-host-output.wav"
             host_output.write_bytes(b"must remain unchanged")
             document["simulation_flowgraph"]["assets"][1]["path"] = str(host_output)
-            set_tone(document["simulation_plan"]["fixtures"][0], offset=[.5,.25])
-            document["simulation_plan"]["predictions"].extend([
+            set_tone(document["simulation_plan"]["cases"][0]["fixtures"][0], offset=[.5,.25])
+            document["simulation_plan"]["cases"][0]["predictions"].extend([
                 {"asset_id": "test_output", "metric": "peak_amplitude", "value_type": "number",
                  "minimum": 0.837, "maximum": 0.839,
                  "derivation": "peak magnitude = sqrt((0.5+0.3)^2+0.25^2)"},
@@ -440,9 +446,10 @@ class DspExperimentTests(unittest.TestCase):
             experiment = workflow.context()["experiment"]
             input_asset = experiment["simulation_flowgraph"]["assets"][0]
             output_asset = experiment["simulation_flowgraph"]["assets"][1]
-            self.assertIn("/fixtures/", input_asset["path"])
+            self.assertEqual("fixture://test_input", input_asset["path"])
             self.assertTrue(output_asset["path"].startswith("outputs/"))
-            self.assertFalse(Path(input_asset["path"]).exists())
+            fixture = workflow.fixture_path(receipt["experiment_id"], "test_input", "cf32_le", "tone")
+            self.assertFalse(fixture.exists())
             _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
             compilation = workflow.compile()
@@ -452,8 +459,8 @@ class DspExperimentTests(unittest.TestCase):
             self.assertEqual("host_direct", result["runtime"]["execution_mode"])
             self.assertEqual(b"must remain unchanged", host_output.read_bytes())
             self.assertEqual(output_asset["path"], result["outputs"][0]["runtime_path"])
-            self.assertEqual(input_asset["path"], result["inputs"][0]["path"])
-            self.assertEqual(hashlib.sha256(Path(input_asset["path"]).read_bytes()).hexdigest(), result["inputs"][0]["sha256"])
+            self.assertEqual(fixture, Path(result["inputs"][0]["path"]))
+            self.assertEqual(hashlib.sha256(fixture.read_bytes()).hexdigest(), result["inputs"][0]["sha256"])
             self.assertEqual(4800, result["outputs"][0]["metrics"]["frames"])
             self.assertEqual(1000.0, result["outputs"][0]["metrics"]["dominant_frequency_hz"])
             self.assertGreater(result["outputs"][0]["metrics"]["peak_amplitude"], 0.83)
@@ -471,7 +478,7 @@ class DspExperimentTests(unittest.TestCase):
             chosen_name = "envelope_ac_spectral_peak_hz"
             program["source"] = program["source"].replace("dominant_frequency_hz", chosen_name)
             program["outputs"][0]["metrics"][1]["name"] = chosen_name
-            document["simulation_plan"]["predictions"][0]["metric"] = chosen_name
+            document["simulation_plan"]["cases"][0]["predictions"][0]["metric"] = chosen_name
             self.assertEqual("awaiting_independent_review", submit_current(workflow, document)["status"])
 
     def test_compile_simulate_then_original_compile_and_tamper_detection(self):
@@ -522,8 +529,8 @@ class DspExperimentTests(unittest.TestCase):
     def test_prediction_mismatch_blocks_final_original_compile(self):
         with tempfile.TemporaryDirectory() as directory:
             workflow, document = self._workflow(Path(directory))
-            document["simulation_plan"]["predictions"][0]["minimum"] = 1995
-            document["simulation_plan"]["predictions"][0]["maximum"] = 2005
+            document["simulation_plan"]["cases"][0]["predictions"][0]["minimum"] = 1995
+            document["simulation_plan"]["cases"][0]["predictions"][0]["maximum"] = 2005
             receipt = submit_current(workflow, document)
             _review_after_read(workflow, _review(document, receipt["experiment_id"]))
             workflow.generate()
