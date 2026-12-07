@@ -36,7 +36,7 @@ PLANNING_INSTRUCTION = (
 
 def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
     from gnu_radio_artifacts.attempts import attempt_status, execution_lease
-    from gnu_radio_dsp_experiment.cases import uses_retired_method
+    from gnu_radio_dsp_experiment.cases import read_current_experiment
 
     try:
         with execution_lease(state_dir):
@@ -44,16 +44,17 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
     except BlockingIOError:
         execution_status = "running"
     attempts = []
-    experiment_path = state_dir / "dsp-experiment.json"
-    if experiment_path.exists():
-        experiment_id = json.loads(experiment_path.read_text()).get("artifact", {}).get("experiment_id", "")
-        if re.fullmatch(r"dsp-experiment-[0-9a-f]{16}", experiment_id):
-            base = state_dir / "dsp-experiments" / experiment_id
-            for marker in base.glob("*/attempts/*.lifecycle.json"):
-                try:
-                    attempts.append(attempt_status(marker))
-                except (OSError, ValueError, KeyError) as error:
-                    attempts.append({"status": "unavailable", "path": str(marker), "reason": str(error)})
+    experiment_doc = read_current_experiment(state_dir)
+    current_experiment_id = (experiment_doc or {}).get("artifact", {}).get("experiment_id")
+    if isinstance(current_experiment_id, str) and re.fullmatch(
+        r"dsp-experiment-[0-9a-f]{16}", current_experiment_id
+    ):
+        base = state_dir / "dsp-experiments" / current_experiment_id
+        for marker in base.glob("*/attempts/*.lifecycle.json"):
+            try:
+                attempts.append(attempt_status(marker))
+            except (OSError, ValueError, KeyError) as error:
+                attempts.append({"status": "unavailable", "path": str(marker), "reason": str(error)})
     spec_path = state_dir / "task-spec.json"
     task_spec_id = json.loads(spec_path.read_text())["task_spec_id"] if spec_path.exists() else None
     active = read_active_ir(state_dir)
@@ -61,6 +62,7 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
         return {
             "execution_status": execution_status,
             "execution_attempts": attempts,
+            "current_experiment_id": current_experiment_id,
             "stage": "planning",
             "task_spec_id": task_spec_id,
             "task_binding": task_binding(state_dir),
@@ -73,20 +75,16 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
             "recorded": [],
             "instruction": PLANNING_INSTRUCTION,
         }
-    experiment_doc = json.loads(experiment_path.read_text()) if experiment_path.is_file() else None
-    current_experiment_id = (experiment_doc or {}).get("artifact", {}).get("experiment_id")
     retained = (
         current_experiment_id
-        if experiment_doc and (
-            experiment_doc.get("document", {}).get("flowgraph_ir_id") != active["flowgraph_ir_id"]
-            or uses_retired_method(experiment_doc)
-        )
+        if experiment_doc and experiment_doc["document"].get("flowgraph_ir_id") != active["flowgraph_ir_id"]
         else None
     )
     values = {
-        key: json.loads((state_dir / filename).read_text())
+        key: experiment_doc if key == "experiment" else json.loads((state_dir / filename).read_text())
         for key, filename in POINTERS.items()
         if (state_dir / filename).is_file()
+        and (experiment_doc or key not in {"experiment", "experiment_review", "analysis"})
     }
 
     from .stages import current_artifacts
@@ -319,7 +317,10 @@ def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None 
         "finalize",
         "report",
     }:
-        require(POINTERS["experiment"], "record a DSP experiment first")
+        from gnu_radio_dsp_experiment.cases import read_current_experiment
+
+        if read_current_experiment(state_dir) is None:
+            raise ValueError(f"{tool} is unavailable: record a DSP experiment using simulation_plan.cases")
     if action in {"generate", "execute", "compile", "compile_get", "run", "run_get", "finalize"}:
         require(
             POINTERS["experiment_review"], "obtain independent experiment review first"

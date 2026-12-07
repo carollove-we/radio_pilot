@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from gnu_radio_flowgraph_ir.current import task_state_lock
 from gnu_radio_review.designs import DesignStore
 from gnu_radio_web.app import create_app
 from gnu_radio_web.errors import WebError
@@ -202,6 +203,12 @@ class SessionStateTests(unittest.TestCase):
         state = self.settings.runs / self.task
         for pointer in ("flowgraph-ir.json", "active-ir.json"):
             (state / pointer).unlink(missing_ok=True)
+        before = self.client.get(self.url).json()
+        self.assertEqual(self.task, before["project"]["task_id"])
+        self.assertNotIn("conversation_id", before["project"])
+        self.assertIsNone(before["ir"])
+        self.assertIsNotNone(before["task_spec"])
+
         design = DesignStore(state).create(
             "New design",
             [
@@ -213,6 +220,16 @@ class SessionStateTests(unittest.TestCase):
             ],
             summary="Plan an independent DSP design",
         )
+        with task_state_lock(self.settings.runs / design["design_id"]):
+            response = self.client.get(self.url)
+        self.assertEqual(200, response.status_code, response.text)
+        loading = response.json()
+        self.assertTrue(loading["snapshot_stale"])
+        self.assertEqual(design["design_id"], loading["project"]["task_id"])
+        self.assertEqual(self.task, loading["project"]["conversation_id"])
+        self.assertIsNone(loading["active_ir"])
+        self.assertEqual("pending", loading["stages"]["original_ir"]["status"])
+
         for phase, expected in (
             ("idle", "pending"),
             ("running", "running"),

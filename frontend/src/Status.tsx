@@ -31,8 +31,7 @@ export function Badge({ status }: { status: string }) {
   );
 }
 export function Workflow({ state }: { state: State }) {
-  if (!state.task_spec && !state.ir && !state.active_ir)
-    return null;
+  if (!state.project.conversation_id) return null;
   return (
     <div className="workflow" aria-label="Workflow stages">
       {Object.entries(labels)

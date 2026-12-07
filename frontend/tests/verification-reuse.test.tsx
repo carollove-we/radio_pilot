@@ -28,6 +28,7 @@ it("distinguishes reused validation from current design review", () => {
     <Workflow
       state={
         {
+          project: { task_id: "task-design", conversation_id: "task-conversation" },
           ir: {},
           stages: {
             original_ir: { status: "passed", artifact_id: "current-ir" },

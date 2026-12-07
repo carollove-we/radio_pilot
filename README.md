@@ -47,12 +47,13 @@ Recent，可在对话和设计页面切换最近会话；通过每条会话的 �
 Archived 中可恢复已归档会话。首页和 New conversation 均打开本地草稿，首次发送才创建会话。
 Recent 每页加载 25 项，对话先加载最近
 20 条，向上翻阅时继续加载。设计页提供 Graph、Agent、Usage、Experiment 四个标签。
-选中设计任务后即显示六个进度阶段，无需等待原图 IR；未选中设计的普通问答不显示阶段栏。
+`design_create` 成功关联会话和设计后，页面收到绑定就显示六个流程阶段。尚未绑定设计
+时默认打开 Agent 对话。生成原图后可编辑 Graph。
 消息从本地 OpenCode 数据库只读分页读取；OpenCode 离线时仍可查看已保存的对话和设计，
 发送保持禁用并明确显示离线状态。设计展示缓存按证据文件变化失效，不用于批准编辑或执行。
 
-WebUI 支持直接新建空对话和普通问答，使用 OpenCode 自动标题；设计进度显示原图与
-每个对话维护一份设计。Experiment 展示只读完整图和仿真结果。见 [对话 UI 更新与检查](docs/2026-10-24-conversation-ui.md)。
+每个对话维护一份设计，标题由 OpenCode 生成。Experiment 展示只读完整模拟图和
+仿真结果。见 [WebUI 使用说明](docs/webui.md)。
 
 严格硬件门禁保持：原图使用硬件须绑定本机扫描确认的兼容设备；离线 DSP 实验只
 验证所选计算和测试条件，不能证明 SDR、射频、GUI 或音频输出已工作。
@@ -303,7 +304,7 @@ generated/ / compilations/           当前原图的 GRC、Python 及编译证�
 execution.json / executions/         最终原图运行记录
 ```
 
-CLI 明确选择设计运行，不以页面当前选择代替执行目标：
+CLI 根据会话解析所绑定的设计，并校验交付身份。
 
 ```bash
 .venv/bin/gra-execute --conversation-dir <conversation-dir> \
@@ -311,15 +312,16 @@ CLI 明确选择设计运行，不以页面当前选择代替执行目标：
   --expected-experiment-id <experiment-id> --expected-review-id <review-id>
 ```
 
-仅支持独立设计下的 `dsp-experiment/v3` 完整实验。旧 core、v1/v2 实验及独立 simulation
-路线不再提供兼容入口；已有缓存不自动迁移或删除，需要新建当前设计。
-只维护当前方案，并保留仍被复用引用的实验源证据；不额外归档未通过方案。
+工作流使用含 `simulation_plan.cases` 的 `dsp-experiment/v3` 完整实验。旧格式记录
+及其报告留在磁盘上，工作流读取状态时忽略这些记录。继续已有设计时可沿用仍有效的原图许可，由 Analyst
+提交新实验，再进行二审和仿真。方案替换按正常规则清理实验目录，保留复用所需的
+源证据。
 修改原图后必须重新首审。首审核对当前需求、设计和既有证据的适用性；依赖未变且处于
 二审批准范围内时，可复用实验并重新编译当前交付。同原图的实验方法修改需重新二审并重新执行各场景。见 [两次审查与证据复用](docs/review-and-validation.md)。
 
 夹具统一使用声明式 fixture engine：Analyst 提交有类型的数学原语组合，二审审查声明、测量与冻结预测；获批后才生成数据。正式输入不会挂载给夹具、实验或测量进程。引擎支持公开训练序列、随机载荷、帧封装/CRC、星座映射、RRC/FIR、保护段、频移、分数时延和高斯噪声。生成信号与参考数据分开授权，文件哈希记录在运行 manifest。旧单音/多音 waveform spec 不再兼容；新的 tone 也使用同一引擎。
 
-每份 Experiment 通过 `simulation_plan.cases` 声明一到八个场景，单场景也用一个 case。各场景共用模拟图和测量程序，由 Analyst 分别声明夹具和预测，二审审查整份方案。每个场景在新进程运行并单独保存结果，所有场景的预测均通过才允许交付。修订实验方法后会重新审查并运行各场景。旧无 `cases` 格式与旧重测记录不再兼容，需按当前格式重新提交实验。
+每份 Experiment 通过 `simulation_plan.cases` 声明一到八个场景，单场景也用一个 case。各场景共用模拟图和测量程序，由 Analyst 分别声明夹具和预测，二审审查整份方案。每个场景在新进程运行并单独保存结果，所有场景的预测均通过才允许交付。修订实验方法后会重新审查并运行各场景。
 
 夹具长度沿用代表性窗口原则：通常无需匹配硬件运行时长，只有不足以触发必要行为时才要求修改。大小和内存预算属于资源限制。声明、原语语义及 E06 合成示例见 [夹具引擎](.opencode/skills/gnu-radio-workflow/references/fixtures.md)。
 
@@ -335,13 +337,15 @@ CLI 明确选择设计运行，不以页面当前选择代替执行目标：
 marker，再返回错误。Agent 会收到诊断摘要、`failure_artifact_id` 和 `read_with`，可通过
 `gnu-radio-context_read` 读取详细诊断；失败 marker 不替代成功报告。
 
-结构调整、状态失效规则和兼容性说明见 [工作流结构重构](docs/2026-10-23-workflow-refactor.md)。
+当前状态失效与实验契约见 [接口与产物](docs/interfaces-and-artifacts.md)。早期结构调整见
+[工作流重构记录](docs/2026-10-23-workflow-refactor.md)。
 
 
 `.cache/` 不进入 Git。Agent 提交的文档由 `src/gnu_radio_artifact_schema/schemas/`
 约束；当前原图、任务绑定、实验身份、独立审批与产物哈希共同控制执行。
-需求或原 IR 更新撤销当前授权；旧实验仅作待首审判定的证据。实验更新撤销二审与运行
-放行，不撤销仍有效的原图审批。每次实验写入还需携带当前 expected_epoch。
+需求或原 IR 更新撤销当前授权。符合当前契约的上一份实验可由首审判定是否适用。
+实验更新撤销二审与运行放行，仍有效的原图审批可继续使用。每次实验写入携带当前
+`expected_epoch`。
 内容哈希用于核对内容，epoch 用于拒绝过期请求，两者不能互相替代。
 完整工具、调用关系和格式见
 [`docs/interfaces-and-artifacts.md`](docs/interfaces-and-artifacts.md)，组件边界和失败路由见

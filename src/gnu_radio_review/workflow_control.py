@@ -24,11 +24,16 @@ from .task_spec import TaskSpecStore
 
 
 def block(state):
+    from gnu_radio_dsp_experiment.cases import read_current_experiment
+
+    experiment = read_current_experiment(state)
     for filename, key, stage in (
         ("dsp-analysis.json", "analysis_id", "experiment_execution"),
         ("dsp-experiment-review.json", "review_id", "experiment_review"),
         ("dsp-review.json", "review_id", "original_review"),
     ):
+        if stage != "original_review" and experiment is None:
+            continue
         path = state / filename
         if path.exists():
             value = read_object(path)
@@ -126,17 +131,17 @@ def verify_block(state, block_id, document):
 
 
 def identity(state):
+    from gnu_radio_dsp_experiment.cases import read_current_experiment
+
     spec = TaskSpecStore().load(state)
     active = read_active_ir(state)
     binding = task_binding(state)
-    experiment = state / "dsp-experiment.json"
+    experiment = read_current_experiment(state)
     return {
         **({"epoch": binding["epoch"]} if binding is not None else {}),
         "task_spec_id": spec["task_spec_id"],
         "flowgraph_ir_id": active["flowgraph_ir_id"] if active else None,
-        "experiment_id": read_object(experiment)["artifact"]["experiment_id"]
-        if experiment.exists()
-        else None,
+        "experiment_id": experiment["artifact"]["experiment_id"] if experiment else None,
     }
 
 

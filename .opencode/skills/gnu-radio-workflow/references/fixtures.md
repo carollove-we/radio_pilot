@@ -96,9 +96,14 @@ Declare one to eight scenarios in `simulation_plan.cases`, with one entry
 for a single-scenario experiment. Each entry has `id`, `fixtures`, and
 `predictions`. Cases share the simulation graph and measurement program.
 Use a distinct lowercase case ID, such as `signal-present` or `noise-only`.
-In each case supply one fixture per graph input, keep its sample format
-consistent across cases, and freeze predictions for each output. Keep
-`input_basis` and `measurement_program` at plan level.
+In each case supply one fixture per graph input, keep its sample format and
+sample rate consistent across cases, and freeze predictions for each output.
+Keep `input_basis` and `measurement_program` at plan level.
+
+Copy `expected_epoch` and `expected_experiment_id` from the current
+`write_basis` when submitting the experiment. A task with only obsolete
+experiment records has `expected_experiment_id: null` and needs a new
+cases-based submission for independent review.
 
 The Reviewer approves the complete plan. The engine constructs every case's
 fixtures after approval. The Runner starts the shared compiled graph once per

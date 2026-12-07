@@ -324,7 +324,7 @@ function Workspace({ id }: { id: string }) {
             : "")
       }
     >
-      {state.data && !data.snapshot_loading && <Workflow state={data} />}
+      {state.data && <Workflow state={data} />}
       {(!state.data || data.snapshot_loading) && (
         <p className="workspace-loading" role="status">
           Loading saved design state…

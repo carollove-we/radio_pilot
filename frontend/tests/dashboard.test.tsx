@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -129,6 +130,55 @@ it("opens empty conversations in chat without claiming the Planner is designing"
   expect(screen.queryByRole("button", { name: "DSP Core" })).toBeNull();
   expect(document.title).toBe("New conversation · Radio Pilot");
   expect(screen.getByLabelText("Agent message")).toBeTruthy();
+});
+
+it("shows workflow stages as soon as a design is bound while its snapshot loads", async () => {
+  const conversation = "task-conversation";
+  location.hash = conversation;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const state = {
+    project: { task_id: conversation, title: "New conversation" },
+    ir: null,
+    active_ir: null,
+    task_spec: null,
+    stages: {
+      original_ir: { status: "pending", artifact_id: null },
+      original_review: { status: "pending", artifact_id: null },
+      experiment: { status: "pending", artifact_id: null },
+      experiment_review: { status: "pending", artifact_id: null },
+      simulation: { status: "pending", artifact_id: null },
+      delivery: { status: "pending", artifact_id: null },
+    },
+    validation: { errors: [] },
+    hardware: { status: "pending", issues: [] },
+    status: "pending",
+    layout: null,
+  };
+  vi.mocked(api).mockImplementation(async (path) =>
+    path === "/tasks/" + conversation ? state : [],
+  );
+  render(
+    <QueryClientProvider client={client}>
+      <App />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole("heading", { name: "What can I help you explore?" });
+  expect(screen.queryByLabelText("Workflow stages")).toBeNull();
+
+  act(() => {
+    client.setQueryData(["task", conversation], {
+      ...state,
+      project: {
+        ...state.project,
+        task_id: "task-design",
+        conversation_id: conversation,
+      },
+      snapshot_loading: true,
+    });
+  });
+  const workflow = await screen.findByLabelText("Workflow stages");
+  expect(within(workflow).getAllByText("pending")).toHaveLength(6);
+  expect(screen.getByText("Loading saved design state…")).toBeTruthy();
 });
 
 it("keeps a blocked experiment navigable and accepts a follow-up after the Planner report", async () => {

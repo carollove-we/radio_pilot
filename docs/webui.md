@@ -2,7 +2,10 @@
 
 Agent 页面在 Planner 每次委派的位置展示可展开的子 Agent 动态，包含公开消息、工具执行和错误；运行时顶部跟随显示当前角色和动作。工具契约与阶段交接的实现、Audio Sink 预检范围，以及动态端口和函数嵌入的后续方案见 [本轮改进说明](2026-10-15-contracts-handoffs-progress.md)。
 
-首页和工作区的 `New conversation` 直接打开空对话，不要求名称或设计说明。首页也可以直接发送普通问题；示例只预填可编辑的消息。没有流图时默认显示 Agent 聊天、Logs 和 Artifacts；产生原图后再显示设计工具和流程进度。标题由 OpenCode 根据首条真实用户消息自动总结，同步到列表、会话和浏览器标签；手动命名的旧任务不会被覆盖。详见 [对话入口与两次审核 UI](2026-10-24-conversation-ui.md)。
+首页和工作区的 `New conversation` 打开空白草稿。首次发送消息时创建会话，可以直接
+问问题。标题由 OpenCode 根据首条真实用户消息生成，并同步到列表、会话和浏览器标签。
+在 `design_create` 成功之前，页面以 Agent 对话为主。收到后端确认的设计绑定后，
+阶段栏立即显示，包括原图尚未生成或完整快照仍在加载时。提交原图后开放图编辑工具。
 
 模型回复和子 Agent 动态支持 Markdown／GFM，包括标题、强调、嵌套列表、表格、代码块和链接；宽表格和长代码在容器内滚动。用户输入和工具错误保留原文，模型文本中的原始 HTML 不作为页面执行。已有历史回复刷新后直接使用新渲染器，不需要重跑任务。详见 [task-908 日志与渲染检查](2026-10-24-task-908-markdown.md)。
 
@@ -265,12 +268,10 @@ Agent 上下文工具现在默认返回小索引：原始及最新用户消息 I
 
 ## 页面
 
-Dashboard 提供空白、实信号增益、IQ 幅度、硬件设计需求模板，以及 Recent / Completed /
-Blocked / Archived 分类。需求模板交给 Planner 生成合法 IR，走全部审批，不内置审批。
-
-Workspace 显示六个流程阶段和 Graph、Agent、Usage、Experiment 四个标签。
-端口显示 domain / dtype，连接使用 IR 的实际 source / target handle ID。
-后端负责语义验证。
+侧栏提供 Recent 和 Archived。每个会话工作区有 Graph、Agent、Usage、Experiment 四个
+标签。设计绑定后依次显示 Design、Original review、Experiment design、Experiment review、
+Simulation 和 Delivery。Graph 端口显示 domain 和 dtype，连接使用 IR 的实际 source 和
+target handle ID。后端负责语义验证。
 
 工作区已移除整个执行顶栏及其说明 / 操作反馈。流程由既定 Planner → Reviewer →
 Analyst 链路推进，用户通过 Agent 对话提出修改、继续任务或回答追问。校验结果随
@@ -292,9 +293,9 @@ API 还按精确任务状态目录及项目工作目录清理旧版编译、仿�
 `task` 使用原 child session ID 才复用子会话历史，新 child session 只接收交接内容及工具
 读取的正式证据，Planner 不会自动取得全部子会话对话。停止时尚未产出的内容不能恢复。
 
-Experiment 用不可编辑的 Canvas 显示全部模拟节点与连线，右栏展示实验审批、冻结预测 / 容差、
-实际输出 / 指标比较以及日志。页面明确：仿真仅验证获批 DSP 核心的冻结测试条件。
-GRC / Python 和所有 trust-critical JSON 默认只读。
+Experiment 用只读画布显示完整模拟图。右栏展示当前实验的审批、各场景的预测和实测
+结果，以及运行日志。只有旧格式记录时，实验及下游阶段显示为待处理。提交当前契约的
+新实验后，这些阶段随新产物更新。GRC、Python 和正式 JSON 产物默认只读。
 
 最终交付流图由 Agent 调用 Runner 工具预检、向用户确认、运行、停止和获取报告。
 软件和硬件共用 Runner 与 worker。用户可在对话中指定运行时长、要求在后台运行或在

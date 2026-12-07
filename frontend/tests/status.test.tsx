@@ -7,6 +7,7 @@ import type { State } from "../src/types";
 afterEach(cleanup);
 
 const state = {
+  project: { task_id: "task-design", conversation_id: "task-conversation" },
   ir: {} as State["ir"],
   hardware: { status: "blocked", issues: [{ code: "HARDWARE_UNBOUND" }] },
   stages: {
@@ -61,8 +62,27 @@ describe("trust status presentation", () => {
     },
   );
 
-  it("hides stages while the Agent answers before any design exists", () => {
-    render(<Workflow state={{ ...state, ir: null, active_ir: null, task_spec: null, agent_running: true }} />);
+  it.each([
+    { kind: "ordinary chat", ir: null, taskSpec: null },
+    {
+      kind: "a legacy TaskSpec",
+      ir: null,
+      taskSpec: { schema_version: "task-spec/v3", task_spec_id: "legacy" },
+    },
+    { kind: "a legacy flowgraph", ir: state.ir, taskSpec: null },
+  ])("hides workflow stages without a design binding for $kind", ({ ir, taskSpec }) => {
+    render(
+      <Workflow
+        state={{
+          ...state,
+          project: { ...state.project, task_id: "task-conversation", conversation_id: undefined },
+          ir,
+          active_ir: null,
+          task_spec: taskSpec,
+          agent_running: true,
+        }}
+      />,
+    );
     expect(screen.queryByLabelText("Workflow stages")).toBeNull();
   });
 

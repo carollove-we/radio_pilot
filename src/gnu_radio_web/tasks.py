@@ -4,6 +4,7 @@ import json
 
 from gnu_radio_artifacts.attempts import attempt_directory
 from gnu_radio_dsp_experiment import DspExperimentWorkflow
+from gnu_radio_dsp_experiment.cases import has_current_experiment_contract
 from gnu_radio_flowgraph_ir import FlowgraphIrRecorder
 from gnu_radio_flowgraph_ir.current import read_active_ir, task_state_lock
 from gnu_radio_flowgraph_ir.embedded import EPB_ID
@@ -379,9 +380,14 @@ class Tasks:
             known = {b["id"] for b in index["blocks"]} | {EPB_ID}
             if environment and all(n["block_id"] in known for n in ir["nodes"]):
                 issues = hardware_review_issues(ir, index, environment)
+            experiment_record = self.artifacts.optional(task_id, "dsp-experiment.json")
+            if not has_current_experiment_contract(experiment_record):
+                experiment_record = None
             # Current evidence below overrides this fallback. An IR edit alone
             # cannot invalidate a stage that has never produced any evidence.
             for stage, patterns in STAGE_EVIDENCE.items():
+                if experiment_record is None and stage != "original_review":
+                    continue
                 if any(
                     path.is_file()
                     for pattern in patterns
@@ -399,7 +405,12 @@ class Tasks:
                 ),
             ]
             for stage, filename, wrapper, key in pointers:
-                artifact = self.artifacts.optional(task_id, filename)
+                if experiment_record is None and stage != "original_review":
+                    continue
+                artifact = (
+                    experiment_record if stage == "experiment"
+                    else self.artifacts.optional(task_id, filename)
+                )
                 if artifact:
                     content = artifact.get("document", artifact)
                     if stage in {"experiment", "experiment_review"} and content.get("flowgraph_ir_id") != active["flowgraph_ir_id"]:
@@ -421,8 +432,11 @@ class Tasks:
                         if wrapper
                         else artifact.get(key),
                     }
-            retained = self.artifacts.optional(task_id, "dsp-experiment.json")
-            if retained and retained.get("document", {}).get("flowgraph_ir_id", active["flowgraph_ir_id"]) != active["flowgraph_ir_id"] and stages["simulation"]["status"] == "invalidated":
+            if (
+                experiment_record
+                and experiment_record["document"].get("flowgraph_ir_id") != active["flowgraph_ir_id"]
+                and stages["simulation"]["status"] == "invalidated"
+            ):
                 stages["simulation"]["status"] = "retained"
             current_review = self.artifacts.optional(task_id, "dsp-review.json")
             if current_review:

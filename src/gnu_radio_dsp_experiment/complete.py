@@ -17,7 +17,11 @@ from gnu_radio_flowgraph_ir.file_formats import encodings, timing
 from gnu_radio_flowgraph_ir.validator import FlowgraphReferenceValidator
 from gnu_radio_review.task_spec import TaskSpecStore
 
-from .cases import case_plans, uses_retired_method
+from .cases import (
+    case_plans,
+    has_current_experiment_contract,
+    read_current_experiment,
+)
 from .design import _external_device_or_network, check_input_basis, validate_predictions
 from .fixture_engine import infer as infer_fixture
 from .fixtures import FixtureError, contracts
@@ -203,7 +207,7 @@ def experiment_id(
 def submit(workflow, document, *, expected_epoch, expected_experiment_id):
     require_task_epoch(workflow.state_dir, expected_epoch)
     pointer = workflow.state_dir / "dsp-experiment.json"
-    current = read_object(pointer) if pointer.exists() else None
+    current = read_current_experiment(workflow.state_dir)
     if (current or {}).get("artifact", {}).get(
         "experiment_id"
     ) != expected_experiment_id:
@@ -225,7 +229,6 @@ def submit(workflow, document, *, expected_epoch, expected_experiment_id):
         == clearance["artifact"]["clearance_id"]
         and current["artifact"].get("verification") == verification
         and not current["artifact"].get("approved_method")
-        and not uses_retired_method(current)
     ):
         experiment(workflow, current)
         return {
@@ -283,13 +286,11 @@ def experiment(workflow, artifact, *, verify_assets=True):
         verify_approved_method,
     )
 
+    if not has_current_experiment_contract(artifact):
+        raise ValueError("No supported experiment record; submit an experiment using simulation_plan.cases")
     original, clearance, _, _ = workflow.original()
     historical = workflow.frozen_source is not None
     origin = artifact["artifact"]
-    if uses_retired_method(artifact):
-        raise RevalidationRequired(
-            "Submit a new experiment using simulation_plan.cases to replace this retired experiment method."
-        )
     binding = task_binding(workflow.state_dir)
     if not historical and (
         artifact["document"]["flowgraph_ir_id"] != original["artifact"]["ir_id"]
@@ -360,14 +361,14 @@ def context(workflow, *, verify_assets=True):
     from .verification import RevalidationRequired
 
     base = workflow.design_context()
-    path = workflow.state_dir / "dsp-experiment.json"
-    if not path.exists():
+    artifact = read_current_experiment(workflow.state_dir)
+    if artifact is None:
         return {**base, "experiment": None, "review": None, "review_required": None}
     try:
         value = (
             workflow.experiment()
             if verify_assets
-            else experiment(workflow, read_object(path), verify_assets=False)
+            else experiment(workflow, artifact, verify_assets=False)
         )
     except RevalidationRequired as error:
         from .verification import current_rerun_fallback
@@ -382,7 +383,7 @@ def context(workflow, *, verify_assets=True):
             "experiment": None,
             "review": None,
             "review_required": None,
-            "retained_experiment_id": read_object(path)["artifact"]["experiment_id"],
+            "retained_experiment_id": artifact["artifact"]["experiment_id"],
             "retained_reason": str(error),
             **({"rerun_fallback": fallback} if fallback else {}),
         }

@@ -7,11 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from gnu_radio_artifact_schema import validate_dsp_experiment
-from gnu_radio_artifacts import read_object
+from gnu_radio_artifacts import content_id, read_object
+from gnu_radio_artifacts.reports import validate_report
 from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_dsp_experiment.cli import main as experiment_cli
-from gnu_radio_review.planner_stage import stage_context
+from gnu_radio_dsp_experiment.failures import current_failure
+from gnu_radio_review.planner_stage import require_tool_prerequisites, stage_context
 from gnu_radio_review.reader import load_reader
+from gnu_radio_review.workflow_control import identity
 from gnu_radio_web.activity import ActivityEvidence
 from gnu_radio_web.artifacts import Artifacts
 
@@ -78,45 +81,83 @@ class CurrentExperimentRouteTests(unittest.TestCase):
             self.assertEqual(["tone"], [case["id"] for case in
                                        workflow.experiment()["document"]["simulation_plan"]["cases"]])
 
-    def test_retired_record_returns_to_experiment_design_and_can_be_replaced(self):
-        for retired in ("plan_fields", "reassessment"):
+    def test_unsupported_record_is_absent_from_current_workflow_and_write_basis(self):
+        for retired in ("older_schema", "plan_fields", "reassessment"):
             with self.subTest(retired=retired), tempfile.TemporaryDirectory() as folder:
                 workflow, document = complete_fixture(Path(folder))
                 original = workflow.submit(document, expected_epoch=2)
+                experiment_id = original["experiment_id"]
                 state = workflow.state_dir
                 pointer = state / "dsp-experiment.json"
                 recorded = read_object(pointer)
-                if retired == "plan_fields":
+                if retired == "older_schema":
+                    recorded["document"]["schema_version"] = "dsp-experiment/v2"
+                elif retired == "plan_fields":
                     plan = recorded["document"]["simulation_plan"]
                     case, = plan.pop("cases")
                     plan.update(fixtures=case["fixtures"], predictions=case["predictions"])
                 else:
-                    recorded["artifact"]["execution_source"] = {"experiment_id": original["experiment_id"]}
+                    recorded["artifact"]["execution_source"] = {"experiment_id": experiment_id}
                 write_pointer(pointer, recorded)
                 write_pointer(state / "dsp-experiment-review.json", {
-                    "document": {"verdict": "approved", "experiment_id": original["experiment_id"]},
+                    "document": {"verdict": "approved", "experiment_id": experiment_id},
+                })
+                write_pointer(workflow.experiment_directory(recorded) / "execution-failure.json", {
+                    "failure_id": "retired-failure",
                 })
 
-                context = stage_context(state)
-                self.assertEqual("experiment_design", context["phase"])
-                self.assertEqual(original["experiment_id"], context["retained_experiment_id"])
-                self.assertNotIn("experiment_id", context["artifact_refs"])
+                status = stage_context(state)
+                self.assertEqual("experiment_design", status["phase"])
+                self.assertIsNone(status["current_experiment_id"])
+                self.assertIsNone(status["retained_experiment_id"])
+                self.assertNotIn("experiment_id", status["artifact_refs"])
+                self.assertIsNone(identity(state)["experiment_id"])
+                self.assertIsNone(current_failure(state))
+                with self.assertRaisesRegex(ValueError, "simulation_plan.cases"):
+                    require_tool_prerequisites(state, "gnu-radio-dsp-experiment_review")
+                with self.assertRaisesRegex(ValueError, "simulation_plan.cases"):
+                    workflow.experiment()
+
                 reader = load_reader(state, "experiment", workflow.block_index, workflow.environment)
+                handoff = reader.read("test-analyst-session", "simulation-analyst")
+                self.assertIsNone(handoff["write_basis"]["expected_experiment_id"])
                 self.assertIsNone(reader.content["experiment"])
-                self.assertIn("simulation_plan.cases", reader.content["retained_reason"])
-                self.assertEqual(original["experiment_id"], reader.content["retained_experiment_id"])
+                self.assertIsNone(workflow.recorded_context()["review"])
+                self.assertNotIn("retained_experiment_id", reader.content)
+                task_reader = load_reader(state, "task", workflow.block_index, workflow.environment)
+                self.assertNotIn("dsp-experiment.json", task_reader.content["diagnostic_artifacts"])
+                self.assertNotIn("dsp-experiment-review.json", task_reader.content["diagnostic_artifacts"])
 
                 activity = ActivityEvidence(Artifacts(SimpleNamespace(runs=state.parent)))
                 records = dict(activity.collect(state.name))
-                self.assertNotIn(f"artifact:{original['experiment_id']}", records)
+                self.assertNotIn(f"artifact:{experiment_id}", records)
                 self.assertNotIn("dsp-experiment.json", {item["path"] for item in activity.diagnostics[state.name]})
                 self.assertEqual(recorded, read_object(pointer))
 
-                replacement = workflow.submit(
-                    document, expected_epoch=2, expected_experiment_id=original["experiment_id"],
-                )
-                self.assertNotEqual(original["experiment_id"], replacement["experiment_id"])
+                with self.assertRaisesRegex(ValueError, "stale expected_experiment_id"):
+                    workflow.submit(document, expected_epoch=2, expected_experiment_id=experiment_id)
+                replacement = workflow.submit(document, **handoff["write_basis"])
+                self.assertNotEqual(experiment_id, replacement["experiment_id"])
                 self.assertEqual("experiment_review", stage_context(state)["phase"])
+
+    def test_flat_simulation_report_is_not_current_evidence(self):
+        old = {
+            "schema_version": "dsp-simulation-run/v1",
+            "attempt_id": "attempt-" + "0" * 32,
+            "task_id": "task-" + "0" * 16,
+            "experiment_id": "dsp-experiment-" + "0" * 16,
+            "experiment_review_id": "dsp-experiment-review-" + "0" * 16,
+            "compile_report_id": "dsp-compile-report-" + "0" * 16,
+            "inputs": [],
+            "outputs": [{"asset_id": "out"}],
+            "prediction_checks": [{"passed": True}],
+            "runtime": {"exit_code": 0, "timed_out": False, "log_sha256": "0" * 64},
+            "outcome": "passed",
+            "recorded_at": "2026-12-06T00:00:00Z",
+        }
+        old["report_id"] = content_id("dsp-simulation-report", old)
+        with self.assertRaisesRegex(ValueError, "cases suite"):
+            validate_report(old)
 
     def test_removed_core_action_is_rejected_at_the_cli_boundary(self):
         with (

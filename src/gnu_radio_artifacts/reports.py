@@ -19,7 +19,10 @@ REPORTS = {
 
 
 def validate_report(value, *, task_id=None, expected=None):
-    schema, prefix, ascii_identity = REPORTS[value["schema_version"]]
+    version = value["schema_version"]
+    schema, prefix, ascii_identity = REPORTS[version]
+    if version == "dsp-simulation-run/v1" and "cases" not in value:
+        raise ValueError("DSP simulation report must contain the cases suite")
     validate_document(value, schema, "execution report")
     identity = (
         report_id(prefix, value, ensure_ascii=True)

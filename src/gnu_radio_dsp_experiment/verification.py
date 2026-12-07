@@ -22,7 +22,11 @@ from gnu_radio_review.evidence import EvidenceReader, digest
 from gnu_radio_review.hardware import HARDWARE_PREFIXES
 from gnu_radio_validation import file_digest
 
-from .cases import case_plans, uses_retired_method
+from .cases import (
+    case_plans,
+    has_current_experiment_contract,
+    read_current_experiment,
+)
 
 _HARDWARE_INTERFACE_KEYS = (
     "node_id",
@@ -660,14 +664,17 @@ def _load_experiment_artifact(
     path = state / "dsp-experiments" / exp_id / "experiment.json"
     if path.is_file():
         loaded = read_object(path)
-        if loaded.get("artifact", {}).get("experiment_id") != exp_id:
+        if not has_current_experiment_contract(loaded):
+            raise ValueError("The source experiment does not use the current cases contract")
+        if loaded["artifact"]["experiment_id"] != exp_id:
             raise ValueError("stored experiment artifact ID mismatch")
         return loaded
     if isinstance(frozen_content, dict):
         frozen_exp = copy.deepcopy(frozen_content.get("experiment"))
         if (
             isinstance(frozen_exp, dict)
-            and frozen_exp.get("artifact", {}).get("experiment_id") == exp_id
+            and has_current_experiment_contract(frozen_exp)
+            and frozen_exp["artifact"]["experiment_id"] == exp_id
         ):
             if "simulation_graph" in frozen_content:
                 frozen_exp["document"]["simulation_flowgraph"] = copy.deepcopy(
@@ -766,6 +773,8 @@ def verify_approved_method(workflow, artifact, original, clearance):
         raise ValueError("approved method source review context identity changed")
     frozen_content = _expand(frozen.content)
     frozen_exp = frozen_content["experiment"]
+    if not has_current_experiment_contract(frozen_exp):
+        raise ValueError("The approved source experiment does not use the current cases contract")
     if frozen_exp["artifact"]["experiment_id"] != approved.get("source_experiment_id"):
         raise ValueError("approved method source experiment identity changed")
     expected_doc = copy.deepcopy(frozen_exp["document"])
@@ -847,10 +856,9 @@ def _rerun_graph_valid(state, original, artifact, review_id, index, environment,
 
 
 def candidate(state, original, index, environment, dependencies, workflow=None):
-    path = state / "dsp-experiment.json"
-    if not path.is_file():
+    artifact = read_current_experiment(state)
+    if artifact is None:
         return None
-    artifact = read_object(path)
     origin, current = artifact["artifact"].get("task_binding"), task_binding(state)
     current_clearance_id = None
     clearance_path = state / "reviewer-clearance.json"
@@ -883,8 +891,6 @@ def candidate(state, original, index, environment, dependencies, workflow=None):
         "rerun_eligible": False,
     }
     try:
-        if uses_retired_method(artifact):
-            raise RevalidationRequired("retired experiment method requires a new experiment")
         if origin != current and (
             not origin
             or not current

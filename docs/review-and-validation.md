@@ -5,7 +5,7 @@
 
 | 阶段 | 职责 | 记录 |
 | --- | --- | --- |
-| Original review | 核对需求原文、总结、原图、EPB、端口、冻结环境中的设备绑定和配置；判定旧证据对当前需求是否充分 | 当前 IR/epoch 的许可；`experiment_action` 为 `reuse` 或 `revalidate`，附理由 |
+| Original review | 核对需求原文、总结、原图、EPB、端口、冻结环境中的设备绑定和配置；判定符合当前契约的既有证据是否覆盖当前需求 | 当前 IR/epoch 的许可，必要时记录 `reuse`、`rerun_method` 或 `revalidate` 的决定及理由 |
 | Experiment review | 审查模拟替换、夹具、覆盖、测量和预测，划定实验能证明的范围 | 当前完整实验的独立批准；`verification_scope` |
 | Simulation | 执行已批准方法、记录捕获和判定；复用时检查原证据完整性 | 原始或派生报告及明确的源执行引用 |
 
@@ -38,15 +38,15 @@ Analyst 在 `dsp-experiment/v3` 顶层声明：
 
 ## 原图或需求修改
 
-1. 修改仍推进任务 epoch，撤销原图许可与运行批准。最近的实验、二审和结果保留为
-   `retained`（Previous evidence），此时不能执行或交付。
+1. 修改推进任务 epoch，撤销原图许可与运行批准。符合当前契约的上一份实验、二审和
+   结果显示为 `retained`（Previous evidence），等待首审判断适用性。
 2. 新首审读取 `verification_candidate`。候选必须属于同一 session/task，依赖匹配，
    二审独立批准完整，仿真通过且 Analyst 已放行，源日志、捕获和报告均完整。
-3. Reviewer 检查当前需求是否被已有 claims 覆盖。满足时提交
-   `experiment_action: {"decision":"reuse","experiment_id":"…","reason":"…"}`；
-   否则提交 `revalidate`，走正常 Analyst 设计、二审和仿真。
-4. 复用成功后不再执行仿真，重新确定性编译当前原图。新 delivery 绑定当前 IR、许可
-   和源实验；实验、二审、仿真和分析保留原 ID 与原 epoch，页面显示 `Reused`。
+3. Reviewer 检查当前需求是否被已有 claims 覆盖。证据满足当前需求时，使用
+   `reuse` 并引用候选实验 ID。若只符合经审查方法的重跑条件，使用 `rerun_method`，
+   由宿主重跑各场景。其余情况使用 `revalidate`，由 Analyst 设计新实验并经二审。
+4. 复用成功后，宿主用源仿真证据重新编译当前原图。源实验、二审和仿真继续使用原有
+   身份与代次。当前派生实验、交付和结论绑定当前 IR 与原图许可，页面显示 `Reused`。
 
 未匹配的依赖不能由 Reviewer 强行放行。源实验使用独立冻结阅读凭据，复用不会伪造
 新二审、篡改源报告或倒退 epoch。所有实验写入入口须传当前 `expected_epoch`，旧请求
@@ -65,8 +65,9 @@ Analyst 在 `dsp-experiment/v3` 顶层声明：
 全部场景。每个场景的夹具和冻结预测由 `simulation_plan.cases` 声明，单场景也使用
 一个 case。只有所有场景的预测通过，才能交付。
 
-旧的无 cases 实验和旧捕获重测记录需要提交新的实验声明。继续该设计时回到实验设计
-阶段，沿用仍有效的原图许可。
+继续只有旧格式记录的设计时，先核验当前原图许可。许可有效后从实验设计开始，
+使用 `write_basis` 返回的当前 `expected_epoch` 和 `expected_experiment_id: null`
+提交新的 `cases` 实验。新交接需要独立二审和仿真，然后才能交付。
 
 目录只保留当前方案及仍引用的源执行，不建立通用设计版本库。原图新交付与源离线
 实验证据分别表达；最终 Runner 的直接输出路径、单代日志与硬件批准机制保持不变。

@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from gnu_radio_artifacts import read_object
+from gnu_radio_artifacts.storage import write_pointer
 from gnu_radio_execution.cli import main as execute_cli
 from gnu_radio_review.designs import DesignStore
 from gnu_radio_review.task_spec import TaskSpecStore
@@ -58,6 +60,47 @@ class DesignWebTests(unittest.TestCase):
                 self.assertEqual(404, rejected.status_code, rejected.text)
                 self.assertFalse((workflow.state_dir / "execution.json").exists())
 
+    def test_unsupported_experiment_and_its_review_do_not_fill_workflow_stages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(Path(tmp))
+            settings.runs.mkdir(parents=True)
+            workflow, document = complete_fixture(settings.runs)
+            receipt = workflow.submit(document, expected_epoch=2)
+            spec = TaskSpecStore().load(workflow.state_dir)
+            for target, source in ((settings.index, workflow.block_index), (settings.environment, workflow.environment)):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(source.read_bytes())
+            pointer = workflow.state_dir / "dsp-experiment.json"
+            old = read_object(pointer)
+            old["artifact"]["execution_source"] = {"experiment_id": receipt["experiment_id"]}
+            write_pointer(pointer, old)
+            archive = workflow.experiment_directory(old) / "experiment.json"
+            write_pointer(archive, old)
+            write_pointer(workflow.state_dir / "dsp-experiment-review.json", {
+                "document": {"verdict": "approved", "experiment_id": receipt["experiment_id"],
+                             "flowgraph_ir_id": document["flowgraph_ir_id"]},
+            })
+
+            app = create_app(settings, FakeOpenCode)
+            app.state.tasks.repository.register(spec["conversation_id"], spec["source_session_id"], "Conversation")
+            client = TestClient(app)
+            self.addCleanup(client.close)
+            for archived_only in (False, True):
+                with self.subTest(archived_only=archived_only):
+                    if archived_only:
+                        pointer.unlink()
+                    app.state.tasks.reconcile_artifacts(spec["conversation_id"])
+                    response = client.get(f"/api/tasks/{spec['conversation_id']}")
+                    self.assertEqual(200, response.status_code, response.text)
+                    snapshot = response.json()
+                    self.assertEqual("approved", snapshot["stages"]["original_review"]["status"])
+                    for stage in ("experiment", "experiment_review", "simulation", "delivery"):
+                        self.assertEqual({"status": "pending", "artifact_id": None}, snapshot["stages"][stage])
+                    self.assertIsNone(snapshot["context"]["experiment"])
+                    self.assertIsNone(snapshot["simulation"])
+                    self.assertEqual([], snapshot["artifact_diagnostics"])
+                    self.assertEqual(old, read_object(archive))
+
     def test_recent_status_follows_the_current_design(self):
         from .review_evidence import evidence_args
 
@@ -94,22 +137,25 @@ class DesignWebTests(unittest.TestCase):
                 target.write_bytes(source.read_bytes())
             app = create_app(settings, FakeOpenCode)
             app.state.tasks.repository.register(owner, spec["source_session_id"], "Conversation")
-            with TestClient(app) as client:
-                def recent():
-                    response = client.get("/api/projects")
-                    self.assertEqual(200, response.status_code, response.text)
-                    self.assertEqual([owner], [row["task_id"] for row in response.json()])
-                    row = response.json()[0]
-                    self.assertEqual("Conversation", row["title"])
-                    return row["status"], row["simulation"], row["delivery"]
+            # This test checks the saved design without a concurrent observer refresh.
+            client = TestClient(app)
+            self.addCleanup(client.close)
 
-                self.assertEqual(("completed", "passed", "passed"), recent())
+            def recent():
+                response = client.get("/api/projects")
+                self.assertEqual(200, response.status_code, response.text)
+                self.assertEqual([owner], [row["task_id"] for row in response.json()])
+                row = response.json()[0]
+                self.assertEqual("Conversation", row["title"])
+                return row["status"], row["simulation"], row["delivery"]
 
-                with self.assertRaisesRegex(ValueError, "already has a design"):
-                    DesignStore(settings.runs / owner).create(
-                        "Second design", spec["requirements"], summary="Independent unfinished design",
-                    )
-                self.assertEqual(("completed", "passed", "passed"), recent())
+            self.assertEqual(("completed", "passed", "passed"), recent())
+
+            with self.assertRaisesRegex(ValueError, "already has a design"):
+                DesignStore(settings.runs / owner).create(
+                    "Second design", spec["requirements"], summary="Independent unfinished design",
+                )
+            self.assertEqual(("completed", "passed", "passed"), recent())
 
     def test_cli_resolves_the_conversation_design_and_rejects_a_retired_design(self):
         with tempfile.TemporaryDirectory() as tmp:

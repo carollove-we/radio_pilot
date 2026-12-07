@@ -11,6 +11,8 @@ from gnu_radio_flowgraph_ir.current import read_active_ir, task_binding
 from gnu_radio_flowgraph_ir.paths import absolute_path
 from gnu_radio_review.reads import load_item, save_item
 
+from .cases import read_current_experiment
+
 
 def execution_binding(state):
     experiment = read_object(state / "dsp-experiment.json")
@@ -24,13 +26,10 @@ def execution_binding(state):
 
 
 def current_failure(state):
-    experiment_path = state / "dsp-experiment.json"
-    if not experiment_path.is_file():
+    experiment = read_current_experiment(state)
+    if experiment is None:
         return None
-    artifact = read_object(experiment_path).get("artifact", {})
-    experiment_id = artifact.get("experiment_id")
-    if not experiment_id:
-        return None
+    experiment_id = experiment["artifact"]["experiment_id"]
     path = state / "dsp-experiments" / experiment_id / "execution-failure.json"
     if not path.is_file():
         return None

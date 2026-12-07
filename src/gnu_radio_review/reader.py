@@ -54,7 +54,9 @@ def load_reader(
         workflow = stage_context(state_dir)
         from gnu_radio_flowgraph_ir.current import POINTERS
         diagnostic = {}
-        for filename in POINTERS.values():
+        for kind, filename in POINTERS.items():
+            if kind in {"experiment", "experiment_review", "analysis"} and not workflow.get("current_experiment_id"):
+                continue
             path = state_dir / filename
             if path.exists():
                 try:

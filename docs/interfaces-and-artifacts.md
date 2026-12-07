@@ -1,6 +1,6 @@
 # OpenCode 工具、Python 接口与产物
 
-工作流语义维护在项目 [skill](../.opencode/skills/gnu-radio-workflow/SKILL.md)。新设计使用独立任务、最新结构化交接和完整 experiment；旧 core、实验 v1/v2 和独立 simulation 路线已删除。
+工作流语义维护在项目 [skill](../.opencode/skills/gnu-radio-workflow/SKILL.md)。每个会话绑定一份设计。设计通过结构化需求交接推进原图、独立审查和完整实验。
 
 ## 会话、设计与 epoch
 
@@ -35,7 +35,7 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 
 | 工具 | Python 入口 | 参数和用途 |
 | --- | --- | --- |
-| workflow_design_create | gnu_radio_review.designs create | title、summary、requirements。初始化当前会话的唯一设计。 |
+| workflow_design_create | gnu_radio_review.designs create | title、summary、requirements。初始化当前会话的唯一设计并返回设计任务 ID、TaskSpec、任务绑定和写入基准。 |
 | workflow_design_requirements | ... requirements | expected_task_spec_id、expected_epoch、summary、完整 requirements；全量替换当前交接。 |
 | workflow_status / resume | gnu_radio_review.workflow_control | 读取状态或按当前阻塞报告恢复流程。独立设计的 resume 携带 `expected_epoch`。 |
 | context_read | gnu_radio_review.reader | task/original/experiment 或指定不可变证据；返回 task_binding 与当前交接。 |
@@ -56,13 +56,22 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 | environment_scan、blocks_search / describe | 安装事实、块定义与实际端口。 |
 | flowgraph-ir_emit | document、expected_epoch；记录完整原 IR，检查结构及引用，不代替 DSP 审查。 |
 | dsp-review_submit | 独立核对当前需求、原图和环境配置；用 experiment_action 判定已有实验证据适用性。plausible 且完整阅读有效后记录当前薄许可。 |
-| dsp-experiment_submit | dsp-experiment/v3、expected_epoch、expected_experiment_id（首次 null）；提交一份完整模拟图和实验计划。 |
+| dsp-experiment_submit | 提交 `dsp-experiment/v3` 完整模拟图和实验计划。使用上下文 `write_basis` 返回的 `expected_epoch` 和 `expected_experiment_id`。 |
 | dsp-experiment_review | expected_epoch；二审完整方法、功能覆盖、替换、输入依据、测量、预测与 verification_scope。 |
 | dsp-experiment_execute | expected_epoch 及 expected_ir_id / expected_experiment_id / expected_review_id；运行已批准的实验场景，通过后编译当前原图。 |
 | dsp-experiment_report | expected_epoch；Analyst 持久化归因或放行，省略 prediction_results 时后端附加经校验实测值。 |
 | gra-execute | 提供 conversation-dir，或提供 state-dir 和 task-id。使用 expected-epoch 与三个产物 ID 核验交付。 |
 
-新实验只有一份 dsp-experiment/v3：document 内包含完整 simulation_flowgraph（节点、边、变量、资产等）及 simulation_plan（input_basis、measurement_program、cases），各 case 包含夹具和预测。无 dsp-core.json、core_node_ids 或独立核心核验。Reviewer 判断实验是否覆盖当前需求及获批原图功能；工具检查结构、禁止设备/GUI/网络、生成夹具、资产和预测合同。测量程序定义 measure(captures)，指标名与 JSON 类型由 Analyst 声明。
+当前实验契约为 `dsp-experiment/v3`。其中 `document.simulation_flowgraph` 描述完整模拟图，
+`simulation_plan` 包含 `input_basis`、`measurement_program` 和一到八个 `cases`。各场景声明
+夹具和冻结预测，汇总仿真报告也包含 `cases`。Reviewer 核对实验是否覆盖需求和获批原图
+功能。工具检查结构、资产和预测契约，并限制实验设备、GUI 和网络。测量程序定义
+`measure(captures)`，指标名与 JSON 类型由 Analyst 声明。
+
+旧格式包括实验 v1/v2、缺少 `cases` 的 v3、旧捕获重测记录和无 `cases` 的汇总报告。
+这些记录不参与阶段状态推导、阶段证据交接、活动核对、审批或复用。只有旧格式记录时，
+`write_basis.expected_experiment_id` 为 `null`。沿用仍有效的原图许可提交新实验，
+并继续原有的实验代次计数。读取流程不迁移或删除已保存文件。
 
 编译、仿真及最终运行继续校验来源许可、独立阅读凭据、当前身份、输入/输出、生成文件及报告哈希。任一步失败即停止，不能以子代理自然语言总结代替持久化产物。实际硬件仍需显式 preflight 与用户批准。
 
@@ -70,9 +79,15 @@ conversation.json 保存宿主捕获的全部可信用户消息和 question 回�
 
 会话目录保存 conversation.json、design-binding.json 和子会话绑定。独立设计目录：design.json、task-epoch.json、task-spec.json、active-ir.json、flowgraph-ir.json、dsp-review.json、reviewer-clearance.json、dsp-experiment.json、experiment-epoch.json、dsp-experiment-review.json、dsp-analysis.json。最新原图和原审查在 flowgraphs/、reviews/ 中提供核验引用。新版本替换旧设计文件。恢复记录绑定当前设计代次。DSP 审查继续使用 IR 引用的不可变环境快照，实际运行使用独立的 Runner 预检和批准记录。
 
-当前实验的 dsp-experiments/<id>/ 保存 fixtures、generated、reviews、analyses、compilation、simulation 和 delivery.json。图在交接 document 中保存一份，运行时派生绝对资产路径，不再保存另一份相同实验 JSON。执行 attempt 保存真实报告、日志、捕获和生命周期；这些是运行证据，不是多份可选设计版本。
+当前实验通过 `dsp-experiment.json` 指向交接，`dsp-experiments/<id>/experiment.json`
+保存同一份交接的不可变证据。目录下还有夹具、生成结果、审查、分析、编译、仿真和
+交付记录。汇总报告引用各场景结果，attempt 保存日志、捕获和进程生命周期。
 
-需求或原图修改保留最近的实验、二审和仿真作为待判定证据，撤销原图许可与运行批准。新首审可以显式应用仍适用的证据，否则 Analyst 替换实验。替换实验时，仅额外保留新实验引用的原始执行目录，其余旧方案目录清理；不保存可选历史方案集。复用保留源 ID、epoch 和冻结阅读凭据，当前交付另行绑定当前许可，详见 [两次审查与证据复用](review-and-validation.md)。旧 core／实验 v1–v2／独立 simulation 没有兼容入口；现存缓存不自动迁移或清除。进程中断且无最终报告显示 interrupted，不能当作成功。证据分页见 [context-handoffs.md](context-handoffs.md)。
+需求或原图修改撤销原图许可与运行批准。符合当前契约的上一份实验、二审和仿真
+可以保留供新首审判断。新首审可应用仍适用的证据，其余情况由 Analyst 提交新实验。
+替换时按已有规则清理不再引用的实验目录。复用保留源身份、epoch 和冻结阅读凭据，
+当前交付绑定当前许可，详见 [两次审查与证据复用](review-and-validation.md)。
+进程中断且缺少最终报告时显示 `interrupted`。证据分页见 [上下文交接](context-handoffs.md)。
 
 异常在返回前持久化 attempt 工作区、日志及 traceback；CLI／工具返回 failure_artifact_id 与 read_with，Agent 可通过 context_read 直接取回诊断。失败 marker 不发布成功报告。编译、实验、测量与最终执行共用后代监督器，正常退出也会回收脱离进程组的后代。
 
