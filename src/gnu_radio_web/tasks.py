@@ -171,11 +171,9 @@ class Tasks:
         async with self.locks.setdefault(owner, asyncio.Lock()):
             task_id = self.design_task_id(task_id)
             self.project(task_id)
-            if await self.bridge.busy(task_id, project["session_id"]) or (
-                task_id in self.runtime_running and task_id not in self.final_running
-            ):
+            if await self.bridge.busy(task_id, project["session_id"]):
                 raise WebError(
-                    "TASK_BUSY", "Wait for this task's current execution to finish", 409
+                    "AGENT_BUSY", "This conversation already has an active Agent turn", 409
                 )
             captured = await self.bridge.capture(project["session_id"], text)
             TaskSpecStore().conversation(self.artifacts.state(task_id))

@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import os
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -116,21 +117,42 @@ class RunnerLifecycleApiTests(unittest.TestCase):
     setUp = test_web.WebApiTests.setUp
     tearDown = test_web.WebApiTests.tearDown
 
-    def setup_runner(self, finite, *, stall_start=False):
+    def setup_runner(self, finite, *, stall_start=False, gui=False):
         context = test_hardware_api.HardwareApiTests.context(self, finite=finite)
+        source = self.root / "surrogate.py"
+        code = source.read_text()
+        if gui:
+            self.enterContext(patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen"}))
+            code = code.replace(
+                "from gnuradio import gr, analog, blocks",
+                "from gnuradio import gr, analog, blocks, qtgui\nfrom PyQt5 import Qt, sip",
+            ).replace(
+                "(gr.top_block):", "(gr.top_block, Qt.QWidget):"
+            ).replace(
+                "super().__init__('test-only offline hardware runner surrogate')",
+                "gr.top_block.__init__(self, 'Continuous QtGUI test')\n        Qt.QWidget.__init__(self)",
+            ).replace(
+                "self.sink = blocks.null_sink(gr.sizeof_float)",
+                "self.sink = qtgui.freq_sink_f(1024, 0, 0, 48000, 'Spectrum', 1)\n"
+                "        layout = Qt.QVBoxLayout(self)\n"
+                "        layout.addWidget(sip.wrapinstance(self.sink.qwidget(), Qt.QWidget))",
+            )
         if stall_start:
-            source = self.root / "surrogate.py"
-            code = source.read_text() + (
+            code += (
                 "\n    def start(self):\n"
                 "        print('start called', flush=True)\n"
                 "        __import__('time').sleep(60)\n"
             )
-            source.write_text(code)
-            context["compiled"]["python_sha256"] = hashlib.sha256(code.encode()).hexdigest()
+        source.write_text(code)
+        context["compiled"]["python_sha256"] = hashlib.sha256(code.encode()).hexdigest()
+        ir = graph(repeat=not finite)
+        if gui:
+            ir["nodes"][-1]["block_id"] = "qtgui_freq_sink_x"
         context.update(
             hardware=False,
             devices=[],
-            ir=graph(repeat=not finite),
+            gui=gui,
+            ir=ir,
             delivery={"experiment_id": "exp-test"},
         )
         context["compiled"].update(flowgraph_ir_id=self.ir, report_id="compile-test")
@@ -266,8 +288,8 @@ class RunnerLifecycleApiTests(unittest.TestCase):
         )
         self.call("stop", run_id=second["run_id"])
 
-    def test_continuous_background_allows_chat_but_rejects_graph_edits(self):
-        self.setup_runner(finite=False)
+    def test_continuous_qtgui_allows_chat_but_rejects_graph_edits(self):
+        self.setup_runner(finite=False, gui=True)
         result = self.start()
         self.assertEqual("background", result["wait_policy"])
         self.assertEqual("running", result["status"])
@@ -275,11 +297,29 @@ class RunnerLifecycleApiTests(unittest.TestCase):
         self.assertNotIn("startup_timeout", result)
         self.assertNotIn("startup", result["lifecycle"])
         self.assertIn("stdout", result["logs"])
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            active = self.call("get", run_id=result["run_id"]).json()
+            if active["lifecycle"].get("window_opened"):
+                break
+            time.sleep(0.03)
+        self.assertTrue(active["lifecycle"]["window_opened"])
+        self.assertEqual("running", active["status"])
+        busy = self.client.post(self.url + "/messages", json={"text": "Can you stop?"})
+        self.assertEqual(409, busy.status_code, busy.text)
+        self.assertEqual("AGENT_BUSY", busy.json()["code"])
         self.bridge.statuses[self.task] = "idle"
+        snapshot = self.client.get(self.url).json()
+        self.assertTrue(snapshot["flowgraph_running"])
+        self.assertFalse(snapshot["agent_running"])
         message = self.client.post(
             self.url + "/messages", json={"text": "Stop the flowgraph"}
         )
         self.assertEqual(202, message.status_code, message.text)
+        self.bridge.statuses[self.task] = "running"
+        self.assertEqual(
+            "running", self.call("get", run_id=result["run_id"]).json()["status"]
+        )
         operation = self.client.post(
             self.url + "/operations",
             json={
@@ -295,7 +335,6 @@ class RunnerLifecycleApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(409, operation.status_code, operation.text)
-        self.bridge.statuses[self.task] = "running"
         stopped = self.call("stop", run_id=result["run_id"])
         self.assertEqual(200, stopped.status_code, stopped.text)
         result = stopped.json()

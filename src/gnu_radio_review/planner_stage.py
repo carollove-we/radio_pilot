@@ -267,6 +267,21 @@ def stage_context(state_dir: Path, *, verify_evidence=False) -> dict:
     }
 
 
+def advisory_stage_context(state_dir: Path) -> dict:
+    """Return prompt context without waiting for a workflow writer."""
+    try:
+        with task_state_lock(state_dir, blocking=False):
+            return stage_context(state_dir)
+    except BlockingIOError:
+        return {
+            "instruction": (
+                "The design state is temporarily locked by another operation. "
+                "You can respond to the conversation and query or stop a delivered run. "
+                "Formal changes still require current workflow evidence."
+            )
+        }
+
+
 def require_tool_prerequisites(state_dir: Path, tool: str, subagent: str | None = None):
     review = tool.startswith("gnu-radio-dsp-review_")
     experiment = tool.startswith("gnu-radio-dsp-experiment_")
@@ -565,6 +580,10 @@ def main(argv=None):
     parser.add_argument("--reviewer-session")
     args = parser.parse_args(argv)
     try:
+        if not args.tool and not args.result_stage:
+            print(json.dumps(advisory_stage_context(args.state_dir)))
+            return 0
+
         from contextlib import nullcontext
 
         from gnu_radio_artifacts.attempts import execution_lease

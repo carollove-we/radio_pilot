@@ -237,6 +237,7 @@ it("allows messages during background flowgraph execution while the Agent is idl
     agent_status: "idle",
     runtime_running: true,
     flowgraph_running: true,
+    snapshot_stale: true,
   });
   expect(screen.getByRole("status").textContent).toContain("流图运行中");
   expect(screen.queryByText("正在规划下一步")).toBeNull();
@@ -252,6 +253,28 @@ it("allows messages during background flowgraph execution while the Agent is idl
   await waitFor(() =>
     expect(api).toHaveBeenCalledWith("/tasks/task-test/messages", "POST", {
       text: "Explain the result",
+    }),
+  );
+});
+
+it("re-enables messages on Agent idle even while experiment work holds the design snapshot", async () => {
+  vi.mocked(api).mockResolvedValue([]);
+  const runtime = { runtime_running: true, snapshot_stale: true };
+  const update = show({ ...runtime, agent_running: true });
+  const input = screen.getByLabelText("Agent message");
+  fireEvent.change(input, { target: { value: "What is the expected output?" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByRole("button", { name: "Stop Agent" })).toBeTruthy();
+  expect(api).not.toHaveBeenCalledWith(
+    "/tasks/task-test/messages", "POST", expect.anything(),
+  );
+
+  update({ ...runtime, agent_status: "idle" });
+  expect(screen.queryByRole("button", { name: "Stop Agent" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Send to Planner" }));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith("/tasks/task-test/messages", "POST", {
+      text: "What is the expected output?",
     }),
   );
 });

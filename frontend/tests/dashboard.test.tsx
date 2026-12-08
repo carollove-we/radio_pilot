@@ -179,6 +179,12 @@ it("shows workflow stages as soon as a design is bound while its snapshot loads"
   const workflow = await screen.findByLabelText("Workflow stages");
   expect(within(workflow).getAllByText("pending")).toHaveLength(6);
   expect(screen.getByText("Loading saved design state…")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Agent message"), {
+    target: { value: "Is the flowgraph still running?" },
+  });
+  expect(
+    (screen.getByRole("button", { name: "Send to Planner" }) as HTMLButtonElement).disabled,
+  ).toBe(false);
 });
 
 it("keeps a blocked experiment navigable and accepts a follow-up after the Planner report", async () => {

@@ -394,7 +394,7 @@ function Workspace({ id }: { id: string }) {
             <Chat
               id={id}
               title={data.project.conversation_title ?? data.project.title}
-              loading={!state.data || Boolean(data.snapshot_loading)}
+              loading={!state.data}
               hasDesign={Boolean(data.ir || data.active_ir)}
               state={data}
               onError={setError}

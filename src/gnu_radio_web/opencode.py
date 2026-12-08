@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from gnu_radio_flowgraph_ir.current import task_state_lock
-from gnu_radio_review.planner_stage import stage_context
+from gnu_radio_review.planner_stage import advisory_stage_context, stage_context
 
 from .activity import message_activity
 from .agent_process import stop_tools, task_tools
@@ -114,7 +114,20 @@ class OpenCode:
             )
         return {"providerID": provider, "modelID": model}
 
+    def _agent_task_id(self, task_id, session_id):
+        if self.repository is None:
+            return task_id
+        return next(
+            (
+                project["task_id"]
+                for project in self.repository.list()
+                if project["session_id"] == session_id
+            ),
+            task_id,
+        )
+
     async def busy(self, task_id, session_id):
+        task_id = self._agent_task_id(task_id, session_id)
         # Query the sole runtime even after a Web service restart or missed SSE event.
         statuses = await self.request("GET", "/session/status")
         running = bool(await self.running_sessions(task_id, session_id, statuses))
@@ -140,11 +153,12 @@ class OpenCode:
 
     async def stop(self, task_id, session_id):
         """Abort this project's root and active descendants without deleting history."""
+        state = self.settings.runs / task_id
+        task_id = self._agent_task_id(task_id, session_id)
         self.stopping.add(task_id)
         self.statuses[task_id] = "stopping"
         self.events.publish(task_id, "agent_stopping")
         try:
-            state = self.settings.runs / task_id
             captured = await asyncio.to_thread(task_tools, self.settings.root, state)
             # Stop the Planner first so it cannot launch another delegation.
             await self.request("POST", f"/session/{session_id}/abort")
@@ -221,6 +235,8 @@ class OpenCode:
         state = self.settings.runs / task_id
 
         def context():
+            if message_turn and not review_only:
+                return advisory_stage_context(state)
             with task_state_lock(state):
                 return stage_context(state)
 
@@ -260,6 +276,7 @@ class OpenCode:
             "Formal design and execution actions require persisted artifacts and backend gates. "
             "A missing flowgraph alone does not block an ordinary conversation."
         )
+        task_id = self._agent_task_id(task_id, session_id)
         self.statuses[task_id] = "running"
         self.stopped.discard(task_id)
         self.errors.pop(task_id, None)

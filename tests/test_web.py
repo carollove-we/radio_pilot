@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -667,6 +668,22 @@ class WebApiTests(unittest.TestCase):
         self.assertTrue((self.state / "flowgraph-ir.json").exists())
         self.assertEqual([], self.client.get("/api/projects").json())
 
+    def test_idle_agent_accepts_chat_while_web_experiment_is_running(self):
+        tasks = self.app.state.tasks
+        tasks.runtime_running.add(self.task)
+        try:
+            response = self.client.get(self.url).json()
+            self.assertTrue(response["runtime_running"])
+            self.assertFalse(response["flowgraph_running"])
+            self.assertFalse(response["agent_running"])
+            message = self.client.post(
+                self.url + "/messages", json={"text": "Explain the sample rate"}
+            )
+            self.assertEqual(202, message.status_code, message.text)
+            self.assertEqual(409, self.client.post(self.url + "/continue").status_code)
+        finally:
+            tasks.runtime_running.discard(self.task)
+
     def test_busy_message_does_not_change_trusted_task_spec(self):
         before = (self.state / "task-spec.json").read_bytes()
         self.app.state.tasks.bridge.statuses[self.task] = "running"
@@ -940,9 +957,11 @@ class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
             base_url="http://opencode.test", transport=httpx.MockTransport(respond)
         )
         try:
-            self.assertTrue(await bridge.busy("task-owned", "root"))
-            with self.assertRaises(WebError):
-                await bridge.continue_task("task-owned", "root")
+            self.assertTrue(await bridge.busy("task-design", "root"))
+            self.assertEqual("running", bridge.statuses["task-owned"])
+            with self.assertRaises(WebError) as error:
+                await bridge.continue_task("task-design", "root")
+            self.assertEqual("AGENT_BUSY", error.exception.code)
         finally:
             await bridge.close()
 
@@ -1038,6 +1057,33 @@ class OpenCodeBridgeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("No active IR has been recorded", text)
                     self.assertIn("Diagnostic delegation", text)
                     self.assertNotIn("Continue the existing", text)
+            finally:
+                await bridge.close()
+
+    async def test_message_prompt_and_plugin_context_do_not_wait_for_a_design_writer(self):
+        with tempfile.TemporaryDirectory() as root:
+            settings = Settings(Path(root))
+            task = "task-0123456789abcdef"
+            state = settings.runs / task
+            bridge = OpenCode(settings, Events(), None)
+            bridge.request = AsyncMock(return_value={})
+            try:
+                with task_state_lock(state):
+                    await asyncio.wait_for(
+                        bridge.continue_task(task, "ses-test", message_turn=True),
+                        timeout=3,
+                    )
+                    prompt = bridge.request.await_args.kwargs["json"]["parts"][0]["text"]
+                    self.assertIn("temporarily locked", prompt)
+                    plugin = await asyncio.to_thread(
+                        subprocess.run,
+                        [sys.executable, "-m", "gnu_radio_review.planner_stage", "--state-dir", str(state)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=3,
+                    )
+                    self.assertIn("temporarily locked", json.loads(plugin.stdout)["instruction"])
             finally:
                 await bridge.close()
 

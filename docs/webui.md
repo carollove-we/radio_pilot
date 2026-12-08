@@ -277,8 +277,9 @@ target handle ID。后端负责语义验证。
 Analyst 链路推进，用户通过 Agent 对话提出修改、继续任务或回答追问。校验结果随
 任务状态显示在 Properties；Experiment 显示只读完整模拟图，右栏合并仿真结果、预测、实测值和推导。独立 Simulation 和 DSP Core 导航已移除。每个会话维护一份设计，独立设计使用新对话。最终执行绑定该设计的 task_id 和 epoch。
 内容导航中的 Projects 返回项目列表，底栏显示任务名称、当前 IR ID / epoch 和运行
-状态。Agent / Web runtime 忙碌状态仍独立于 completed / blocked 结论，运行中
-Agent 消息发送继续禁用。后端既有诊断 / 控制接口保留，但内容导航不触发这些操作。
+状态。Agent 活动与 Web 执行状态分别显示。OpenCode 会话有活动回合或正在取消时，
+同一会话暂缓发送新消息。Agent 空闲时，后台执行和设计快照更新都允许继续对话。
+修改设计和重复启动仍受运行锁约束。
 
 Agent 对话区提供 `Stop Agent`；取消期间显示 `Stopping Agent…`，确认主会话和
 活动 Reviewer / Analyst 子会话停止、工具进程退出后才允许再次发送。自定义 Python
@@ -299,8 +300,10 @@ Experiment 用只读画布显示完整模拟图。右栏展示当前实验的审
 
 最终交付流图由 Agent 调用 Runner 工具预检、向用户确认、运行、停止和获取报告。
 软件和硬件共用 Runner 与 worker。用户可在对话中指定运行时长、要求在后台运行或在
-Qt 窗口关闭后结束。默认等待有限流图和定时运行结束；持续流图在确认启动成功后返回
-运行 ID，用户可以继续对话请求查询、停止或获取报告。硬件运行仍要求预检和显式批准，
+Qt 窗口关闭后结束。自动策略等待有限流图或定时运行结束。收听广播和观看 QtGUI 等
+交互式任务使用后台等待，可同时指定最大运行时长。Runner 确认启动后返回运行 ID，
+Planner 结束当前回合，用户可继续对话查询或请求停止。`runner_get` 返回查询时的运行
+状态和日志，`runner_stop` 等待进程清理并返回报告。硬件运行仍要求预检和显式批准，
 含 TX 时需要单独批准。启动超时独立于运行时长，细节见 Runner 文档。
 运行记录固定为 `runs/<task_hash>/{stdout.log,stderr.log,report.json}`，Web Artifacts 的 `runner/` 指向该任务当前记录。每次通过门禁与批准的新运行覆盖旧记录，旧运行 ID 返回 `RUN_EXPIRED`。文件直接写入 IR 目标路径，收尾只核验；详见 [Runner](runner.md)。已通过的
 DSP Simulation 状态不会因为完整流图运行而改成 running。

@@ -41,7 +41,9 @@ const statusLabels: Record<string, string> = {
   idle: "等待中",
 };
 export function workLabel(tool?: string) {
-  const action = tool?.split("_").at(-1);
+  const action = tool?.startsWith("gnu-radio-runner_")
+    ? tool
+    : tool?.split("_").at(-1);
   return (
     (
       {
@@ -57,6 +59,9 @@ export function workLabel(tool?: string) {
         generate: "生成实验流图",
         compile: "编译流图",
         run: "运行实验",
+        "gnu-radio-runner_run": "启动流图或等待运行结果",
+        "gnu-radio-runner_get": "查询流图运行状态",
+        "gnu-radio-runner_stop": "停止流图并收集日志",
         finalize: "生成最终交付",
         report: "提交分析报告",
       } as Record<string, string>

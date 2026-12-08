@@ -225,14 +225,6 @@ export function Chat({
   const displayMessages = items.filter(
     (message) => message.parts.some(visiblePart) || message.info.error,
   );
-  const sendBlocked =
-    loading ||
-    agentAvailable === false ||
-    agentRunning ||
-    (runtimeRunning && !flowgraphRunning) ||
-    snapshotStale ||
-    stopping ||
-    send.isPending;
   return (
     <div className="chat" aria-label={title}>
       {agentAvailable === false && (
@@ -265,8 +257,10 @@ export function Chat({
       {runtimeRunning && (
         <p className="notice" role="status">
           {flowgraphRunning
-            ? "流图运行中；Agent 空闲时可发送消息查询或请求停止。"
-            : "实验运行中，停止或运行结束后可发送消息。"}
+            ? agentAvailable && !agentRunning
+              ? "流图运行中，可以发送消息查询或请求停止。"
+              : "流图运行中。"
+            : "实验流程执行中。"}
         </p>
       )}
       {agents.error && (
@@ -365,7 +359,7 @@ export function Chat({
         onSubmit={() => send.mutate()}
         label="Agent message"
         sendLabel="Send to Planner"
-        disabled={sendBlocked}
+        disabled={loading || !agentAvailable}
         running={
           agentAvailable !== false &&
           (agentRunning || send.isPending || stopping)
