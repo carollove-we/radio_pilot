@@ -1,20 +1,23 @@
 # Radio Pilot 桌面版
 
-Linux 桌面版使用 GTK 3 和 WebKitGTK 4.1，在原生窗口中打开项目现有的 WebUI。会话、设计产物、API 连接配置和 GNU Radio 环境与浏览器模式共用。
+Linux 桌面版使用 PyQt6 和 Qt WebEngine，在原生窗口中打开现有 WebUI。会话、设计产物、API 连接配置和 GNU Radio 环境与浏览器模式共用。
 
 ## 安装与启动
 
-Ubuntu 24.04 或 Linux Mint 22 系列可安装以下系统组件。
+Ubuntu 24.04 和 Linux Mint 22 的 X11 环境需要 Qt 的 XCB 光标库。
 
 ```bash
-sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+sudo apt install libxcb-cursor0
 ```
 
-按 [项目构建步骤](../README.md#从-github-获取并构建) 准备 GNU Radio、项目 `.venv`、OpenCode 和前端依赖。随后在项目根目录执行：
+按 [项目构建步骤](../README.md#从-github-获取并构建) 准备 GNU Radio、使用系统 Python 的项目 `.venv`、OpenCode 和前端依赖。然后在项目根目录安装桌面依赖并启动。
 
 ```bash
+uv sync --locked --extra desktop --inexact
 make desktop
 ```
+
+桌面依赖由 `uv.lock` 固定。Qt WebEngine 仅用于桌面窗口，GNU Radio 的 QtGUI 流图继续使用发行版提供的 Qt 环境。
 
 首次打开后可在窗口内通过 `API settings` 配置模型。桌面版使用 `frontend/dist`，前端源码更新后执行 `pnpm --dir frontend build`。已有构建产物时，也可直接执行 `.venv/bin/python -m gnu_radio_web.desktop`。
 

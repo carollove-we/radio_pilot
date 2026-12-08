@@ -28,6 +28,11 @@ gra-desktop = "gnu_radio_web.desktop:main"
 gra-execute = "gnu_radio_execution.cli:main"
 gra-hardware = "gnu_radio_hardware.cli:main"
 
+[project.optional-dependencies]
+desktop = [
+    "pyqt6-webengine>=6.8,<7 ; sys_platform == 'linux'",
+]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
