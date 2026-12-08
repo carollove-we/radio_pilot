@@ -24,6 +24,7 @@ gra-grc = "gnu_radio_grc.cli:main"
 gra-compile = "gnu_radio_compile.cli:main"
 gra-dsp-experiment = "gnu_radio_dsp_experiment.cli:main"
 gra-web = "gnu_radio_web.main:main"
+gra-desktop = "gnu_radio_web.desktop:main"
 gra-execute = "gnu_radio_execution.cli:main"
 gra-hardware = "gnu_radio_hardware.cli:main"
 

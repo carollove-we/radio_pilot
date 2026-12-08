@@ -182,7 +182,10 @@ OPENCODE=/实际安装位置/opencode make opencode
 
 ### 5. 启动并配置模型
 
-在两个终端中分别进入同一个项目根目录，保持两个进程运行。
+Linux 桌面可运行 `make desktop`，在 Radio Pilot 窗口中直接使用 WebUI。
+`make desktop-install` 可添加应用菜单入口。系统依赖和服务生命周期见 [桌面版使用说明](docs/desktop.md)。
+
+浏览器模式需要在两个终端中进入同一个项目根目录，分别启动并保持两个进程运行。
 
 终端一启动 OpenCode，默认监听 `127.0.0.1:4096`：
 

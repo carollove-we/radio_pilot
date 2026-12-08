@@ -3,7 +3,7 @@ export UV_CACHE_DIR := $(CURDIR)/.cache/uv
 PYTHON ?= $(UV) run --locked python
 PYTHONPATH := src
 
-.PHONY: sync check-dsp-runtime test check block-index environment-scan web frontend-check
+.PHONY: sync check-dsp-runtime test check block-index environment-scan web desktop desktop-install desktop-assets frontend-check
 
 sync:
 	$(UV) venv --python /usr/bin/python3 --system-site-packages --allow-existing .venv
@@ -14,6 +14,15 @@ check-dsp-runtime:
 
 web:
 	$(UV) run --locked gra-web
+
+desktop: desktop-assets
+	.venv/bin/python -m gnu_radio_web.desktop
+
+desktop-install: desktop-assets
+	.venv/bin/python -m gnu_radio_web.desktop --install-launcher
+
+desktop-assets:
+	@test -f frontend/dist/index.html && test -d frontend/dist/assets || pnpm --dir frontend build
 
 frontend-check:
 	cd frontend && pnpm test && pnpm build

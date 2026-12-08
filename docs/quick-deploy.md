@@ -27,6 +27,8 @@ make environment-scan
 
 如果没有交付前端构建产物，额外安装 Node/pnpm 后，在 `frontend/` 执行 `pnpm install --frozen-lockfile` 和 `pnpm build`。
 
+有图形会话的 Linux 主机可以使用 [Radio Pilot 桌面版](desktop.md)。下面是浏览器模式的启动步骤。
+
 两个终端分别运行：
 
 ```bash

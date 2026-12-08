@@ -84,6 +84,8 @@ def launch(command, *, limits=None, **kwargs):
     args = [python, "-m", "gnu_radio_artifacts.process"]
     for name, value in (limits or {}).items():
         args.extend(["--" + name.replace("_", "-"), str(value)])
+    for fd in kwargs.get("pass_fds", ()):
+        args.extend(["--pass-fd", str(fd)])
     return subprocess.Popen([*args, "--", *command], env=env, start_new_session=True, **kwargs)
 
 
@@ -109,6 +111,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     for name in ("cpu-seconds", "address-space-bytes", "file-bytes"):
         parser.add_argument("--" + name, type=int)
+    parser.add_argument("--pass-fd", type=int, action="append", default=[])
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command
@@ -135,7 +138,9 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
-        child = subprocess.Popen(command, start_new_session=True)
+        child = subprocess.Popen(command, start_new_session=True, pass_fds=tuple(args.pass_fd))
+        for fd in args.pass_fd:
+            os.close(fd)
         while not cancelled and child.poll() is None:
             time.sleep(0.02)
         code = 130 if cancelled else child.returncode
