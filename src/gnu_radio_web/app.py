@@ -161,7 +161,10 @@ def create_app(settings=None, bridge_factory=OpenCode):
     @app.get("/")
     async def index():
         if (dist / "index.html").exists():
-            return FileResponse(dist / "index.html")
+            return FileResponse(
+                dist / "index.html",
+                headers={"Cache-Control": "no-cache"},
+            )
         return JSONResponse(
             {
                 "code": "FRONTEND_NOT_BUILT",

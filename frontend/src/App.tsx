@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, taskPath, useEvents, RequestError } from "./api";
 import type { Block, State, Layout, Operation } from "./types";
@@ -167,12 +175,193 @@ function Dashboard({
     </main>
   );
 }
+const DEFAULT_PALETTE_WIDTH = 220;
+const MIN_PALETTE_WIDTH = 160;
+const MAX_PALETTE_WIDTH = 420;
+const DEFAULT_RIGHT_WIDTH = 310;
+const MIN_RIGHT_WIDTH = 220;
+const MAX_RIGHT_WIDTH = 560;
+const MIN_CENTER_WIDTH = 260;
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
+function readStoredNumber(key: string, fallback: number, min: number, max: number) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clamp(parsed, min, max) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStored(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore unavailable storage in restricted environments.
+  }
+}
+
+function ResizeHandle({
+  label,
+  value,
+  min,
+  max,
+  direction,
+  onResize,
+  onReset,
+  onDragChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  direction: 1 | -1;
+  onResize: (next: number) => void;
+  onReset: () => void;
+  onDragChange: (dragging: boolean) => void;
+}) {
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = value;
+    onDragChange(true);
+    const onMove = (moveEvent: PointerEvent) => {
+      onResize(startWidth + (moveEvent.clientX - startX) * direction);
+    };
+    const onUp = () => {
+      onDragChange(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      onResize(value - 16 * direction);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      onResize(value + 16 * direction);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      onReset();
+    }
+  };
+  return (
+    <div
+      className="resize-handle"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuenow={Math.round(value)}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      tabIndex={0}
+      title="Drag to resize · Double-click to reset"
+      onPointerDown={onPointerDown}
+      onDoubleClick={onReset}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
+
 function Workspace({ id }: { id: string }) {
   const client = useQueryClient(),
     [error, setError] = useState<Error | null>(null),
     [side, setSide] = useState<"properties" | "agent">("properties"),
     [experimentSelected, setExperimentSelected] = useState<string | null>(null),
     [restored, setRestored] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 900);
+  const [paletteOpen, setPaletteOpen] = useState(() => window.innerWidth >= 900);
+  const [rightOpen, setRightOpen] = useState(() => window.innerWidth >= 900);
+  const [paletteWidth, setPaletteWidth] = useState(() =>
+    readStoredNumber(
+      "rp.paletteWidth",
+      DEFAULT_PALETTE_WIDTH,
+      MIN_PALETTE_WIDTH,
+      MAX_PALETTE_WIDTH,
+    ),
+  );
+  const [rightWidth, setRightWidth] = useState(() =>
+    readStoredNumber(
+      "rp.rightWidth",
+      DEFAULT_RIGHT_WIDTH,
+      MIN_RIGHT_WIDTH,
+      MAX_RIGHT_WIDTH,
+    ),
+  );
+  const [resizing, setResizing] = useState(false);
+  useEffect(() => {
+    const onResize = () => {
+      const nextNarrow = window.innerWidth < 900;
+      setNarrow((prev) => {
+        if (!prev && nextNarrow) {
+          setPaletteOpen(false);
+          setRightOpen(false);
+        }
+        return nextNarrow;
+      });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  useEffect(() => {
+    if (!narrow || (!paletteOpen && !rightOpen)) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setPaletteOpen(false);
+        setRightOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [narrow, paletteOpen, rightOpen]);
+  const updatePaletteWidth = (next: number) => {
+    const total = bodyRef.current?.clientWidth || window.innerWidth;
+    const rightSpace = rightOpen ? rightWidth + 6 : 0;
+    const maxAllowed = Math.min(
+      MAX_PALETTE_WIDTH,
+      total - rightSpace - MIN_CENTER_WIDTH - 6,
+    );
+    const clamped = clamp(next, MIN_PALETTE_WIDTH, maxAllowed);
+    setPaletteWidth(clamped);
+    writeStored("rp.paletteWidth", String(Math.round(clamped)));
+  };
+  const updateRightWidth = (next: number) => {
+    const total = bodyRef.current?.clientWidth || window.innerWidth;
+    const leftSpace = tab === "Graph" && paletteOpen ? paletteWidth + 6 : 0;
+    const maxAllowed = Math.min(
+      MAX_RIGHT_WIDTH,
+      total - leftSpace - MIN_CENTER_WIDTH - 6,
+    );
+    const clamped = clamp(next, MIN_RIGHT_WIDTH, maxAllowed);
+    setRightWidth(clamped);
+    writeStored("rp.rightWidth", String(Math.round(clamped)));
+  };
+  const togglePalette = () => {
+    setPaletteOpen((open) => {
+      const next = !open;
+      if (next && narrow) setRightOpen(false);
+      return next;
+    });
+  };
+  const toggleRight = () => {
+    setRightOpen((open) => {
+      const next = !open;
+      if (next && narrow) setPaletteOpen(false);
+      return next;
+    });
+  };
   const selected = useWorkspace((s) => s.selected),
     tab = useWorkspace((s) => s.tab),
     setTab = useWorkspace((s) => s.setTab);
@@ -313,6 +502,16 @@ function Workspace({ id }: { id: string }) {
       busy={mutation.isPending}
     />
   );
+  const hasPalette = tab === "Graph";
+  const hasRightPanel = tab === "Graph" || experiment;
+  const showPalette = hasPalette && paletteOpen;
+  const showRight = hasRightPanel && rightOpen;
+  const drawerBackdrop = narrow && (showPalette || showRight);
+  const gridTracks = [
+    ...(showPalette && !narrow ? [`${Math.round(paletteWidth)}px`, "6px"] : []),
+    "minmax(0, 1fr)",
+    ...(showRight && !narrow ? ["6px", `${Math.round(rightWidth)}px`] : []),
+  ].join(" ");
   return (
     <div
       className={
@@ -338,6 +537,36 @@ function Workspace({ id }: { id: string }) {
       )}
       <ErrorBox error={error ?? state.error} onClose={() => setError(null)} />
       <nav className="tabs" aria-label="Workspace views">
+        {(hasPalette || hasRightPanel) && (
+          <div className="panel-toggles" role="group" aria-label="Panel drawers">
+            {hasPalette && (
+              <button
+                type="button"
+                className={"panel-toggle" + (paletteOpen ? " active" : "")}
+                aria-pressed={paletteOpen}
+                aria-label="Toggle block palette"
+                onClick={togglePalette}
+              >
+                ◧ Blocks
+              </button>
+            )}
+            {hasRightPanel && (
+              <button
+                type="button"
+                className={"panel-toggle" + (rightOpen ? " active" : "")}
+                aria-pressed={rightOpen}
+                aria-label={
+                  experiment
+                    ? "Toggle experiment results panel"
+                    : "Toggle inspector panel"
+                }
+                onClick={toggleRight}
+              >
+                ◨ {experiment ? "Results" : "Inspector"}
+              </button>
+            )}
+          </div>
+        )}
         <div className="workspace-views">
           {tabs.map((name) => (
             <button
@@ -350,13 +579,63 @@ function Workspace({ id }: { id: string }) {
           ))}
         </div>
       </nav>
-      <div className="workspace-body">
-        {tab === "Graph" && (
-          <Palette
-            blocks={blocks}
-            ir={ir}
-            mutate={(o) => mutation.mutate(o)}
-            busy={mutation.isPending}
+      <div
+        ref={bodyRef}
+        className={
+          "workspace-body" +
+          (narrow ? " drawer-layout" : "") +
+          (resizing ? " resizing" : "")
+        }
+        style={
+          narrow
+            ? undefined
+            : ({ "--workspace-columns": gridTracks } as CSSProperties)
+        }
+      >
+        {drawerBackdrop && (
+          <button
+            type="button"
+            className="panel-scrim"
+            aria-label="Close panel drawer"
+            onClick={() => {
+              setPaletteOpen(false);
+              setRightOpen(false);
+            }}
+          />
+        )}
+        {showPalette && (
+          <div className={"drawer-slot left" + (narrow ? " drawer-open" : "")}>
+            {narrow && (
+              <div className="drawer-header">
+                <span>Blocks</span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Close block palette"
+                  onClick={() => setPaletteOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+            <Palette
+              blocks={blocks}
+              ir={ir}
+              mutate={(o) => mutation.mutate(o)}
+              busy={mutation.isPending}
+            />
+          </div>
+        )}
+        {showPalette && !narrow && (
+          <ResizeHandle
+            label="Resize block palette"
+            value={paletteWidth}
+            min={MIN_PALETTE_WIDTH}
+            max={MAX_PALETTE_WIDTH}
+            direction={1}
+            onResize={updatePaletteWidth}
+            onReset={() => updatePaletteWidth(DEFAULT_PALETTE_WIDTH)}
+            onDragChange={setResizing}
           />
         )}
         <section className="main-panel">
@@ -410,8 +689,40 @@ function Workspace({ id }: { id: string }) {
             <LlmUsage id={id} active={Boolean(data.agent_running)} />
           )}
         </section>
-        {(tab === "Graph" || experiment) && (
-          <aside className="right-panel">
+        {showRight && !narrow && (
+          <ResizeHandle
+            label={
+              experiment
+                ? "Resize experiment results panel"
+                : "Resize inspector panel"
+            }
+            value={rightWidth}
+            min={MIN_RIGHT_WIDTH}
+            max={MAX_RIGHT_WIDTH}
+            direction={-1}
+            onResize={updateRightWidth}
+            onReset={() => updateRightWidth(DEFAULT_RIGHT_WIDTH)}
+            onDragChange={setResizing}
+          />
+        )}
+        {showRight && (
+          <aside
+            className={"right-panel" + (narrow ? " drawer-open" : "")}
+            aria-label={experiment ? "Experiment results" : "Inspector"}
+          >
+            {narrow && (
+              <div className="drawer-header">
+                <span>{experiment ? "Experiment results" : "Inspector"}</span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Close inspector panel"
+                  onClick={() => setRightOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
             {tab === "Experiment" ? (
               <>
                 {propertyNode && properties}

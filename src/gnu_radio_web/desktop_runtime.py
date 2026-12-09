@@ -50,11 +50,36 @@ def opencode_healthy(payload):
     return isinstance(payload, dict) and payload.get("healthy") is True
 
 
-def ensure_opencode(stack, client, root, cache, env, stopping):
+def query_active_tasks(url: str) -> dict[str, int] | None:
+    """Return active task counts from the local WebUI, or None if unavailable."""
+    try:
+        with httpx.Client(timeout=0.4, trust_env=False) as client:
+            response = client.get(url.rstrip("/") + "/api/health")
+            response.raise_for_status()
+            payload = response.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    active = payload.get("active") if isinstance(payload, dict) else None
+    if not isinstance(active, dict):
+        return None
+    result = {}
+    for key in ("agents", "flowgraphs", "experiments"):
+        value = active.get(key, 0)
+        result[key] = value if isinstance(value, int) and value > 0 else 0
+    return result
+
+
+def _report_status(callback, message: str):
+    if callback is not None:
+        callback(message)
+
+
+def ensure_opencode(stack, client, root, cache, env, stopping, on_status=None):
     configured = env.get("GRA_OPENCODE_URL")
     if configured:
         return configured
 
+    _report_status(on_status, "正在检查 OpenCode 服务…")
     url = f"http://{LOCAL_HOST}:{OPENCODE_PORT}"
     health = url + "/global/health"
     password = env.get("OPENCODE_SERVER_PASSWORD")
@@ -74,6 +99,7 @@ def ensure_opencode(stack, client, root, cache, env, stopping):
                 pass
         raise RuntimeError(f"{url} is occupied or OpenCode authentication failed.")
 
+    _report_status(on_status, "正在启动 OpenCode 服务…")
     binary = env.get("OPENCODE") or str(root / ".cache/tools/opencode-v1.18.31/opencode")
     log = cache / "opencode.log"
     try:
@@ -96,7 +122,7 @@ def ensure_opencode(stack, client, root, cache, env, stopping):
 
 
 @contextmanager
-def desktop_services(root: Path, stopping):
+def desktop_services(root: Path, stopping, on_status=None):
     """Bind the WebUI before starting it and clean up only services we launch."""
     cache = root / ".cache/radio-pilot"
     cache.mkdir(parents=True, exist_ok=True)
@@ -105,6 +131,7 @@ def desktop_services(root: Path, stopping):
         "PYTHONPATH": str(root / "src"), "PYTHONDONTWRITEBYTECODE": "1",
     }
     with ExitStack() as stack, httpx.Client(timeout=0.5, trust_env=False) as client:
+        _report_status(on_status, "正在绑定本地端口…")
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -115,14 +142,16 @@ def desktop_services(root: Path, stopping):
             url = f"http://{LOCAL_HOST}:{listener.getsockname()[1]}"
             env["GRA_WEB_URL"] = url
             env["GRA_OPENCODE_URL"] = ensure_opencode(
-                stack, client, root, cache, env, stopping
+                stack, client, root, cache, env, stopping, on_status=on_status
             )
+            _report_status(on_status, "正在启动 Radio Pilot Web 后端…")
             fd = listener.fileno()
             log = cache / "web.log"
             process = start_service(
                 stack, [project_python(), "-m", "gnu_radio_web.main", "--fd", str(fd)],
                 log, env, pass_fds=(fd,),
             )
+        _report_status(on_status, "正在等待本机服务就绪…")
         wait_for_service(
             client, url + "/api/health",
             lambda payload: isinstance(payload, dict) and payload.get("status") == "ok",

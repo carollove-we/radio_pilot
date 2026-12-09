@@ -69,10 +69,25 @@ def routes(tasks, runtime, spawn):
 
     @router.get("/health")
     async def health():
+        active_agents = len(
+            {
+                tid
+                for tid, status in tasks.bridge.statuses.items()
+                if status in {"running", "stopping"}
+            }
+            | set(tasks.bridge.stopping)
+        )
+        active_flowgraphs = len(tasks.final_running)
+        active_experiments = len(tasks.runtime_running - tasks.final_running)
         return {
             "status": "ok",
             "runtime_mode": "host_direct",
             "agent_runtime": "OpenCode",
+            "active": {
+                "agents": active_agents,
+                "flowgraphs": active_flowgraphs,
+                "experiments": active_experiments,
+            },
         }
 
     @router.get("/templates")

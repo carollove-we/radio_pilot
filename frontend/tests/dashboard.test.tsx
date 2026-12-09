@@ -378,3 +378,73 @@ it("opens the sole design graph in its conversation without a selector", async (
     screen.getByRole("heading", { name: "No experiment yet" }),
   ).toBeTruthy();
 });
+
+it("supports collapsible drawers and drag-resizing workspace panels", async () => {
+  location.hash = "task-resizable";
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === "/registry") return { blocks: [] };
+    if (path === "/tasks/task-resizable") {
+      return {
+        project: {
+          task_id: "task-design",
+          conversation_id: "task-resizable",
+          title: "Resizable graph",
+        },
+        ir: {
+          artifact: { ir_id: "ir-resizable" },
+          nodes: [{ id: "src" }],
+          variables: [],
+          connections: [],
+        },
+        active_ir: { flowgraph_ir_id: "ir-resizable", epoch: 1 },
+        stages: {},
+        validation: { schema: "passed", semantic: "passed", errors: [] },
+        hardware: { status: "pending", issues: [] },
+        status: "pending",
+        layout: null,
+        context: null,
+      };
+    }
+    return [];
+  });
+  const { container } = render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <App />
+    </QueryClientProvider>,
+  );
+  await screen.findByLabelText("Agent message");
+  fireEvent.click(screen.getByRole("button", { name: "Graph" }));
+  expect(await screen.findByText("src")).toBeTruthy();
+
+  const togglePalette = screen.getByRole("button", { name: "Toggle block palette" });
+  const toggleInspector = screen.getByRole("button", { name: "Toggle inspector panel" });
+  expect(togglePalette.getAttribute("aria-pressed")).toBe("true");
+  expect(toggleInspector.getAttribute("aria-pressed")).toBe("true");
+
+  // Resize left palette with keyboard and drag
+  const leftHandle = screen.getByRole("separator", { name: "Resize block palette" });
+  const beforeWidth = Number(leftHandle.getAttribute("aria-valuenow"));
+  fireEvent.keyDown(leftHandle, { key: "ArrowRight" });
+  expect(Number(leftHandle.getAttribute("aria-valuenow"))).toBe(beforeWidth + 16);
+
+  // Collapse and expand panels cleanly
+  fireEvent.click(togglePalette);
+  expect(togglePalette.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.queryByRole("separator", { name: "Resize block palette" })).toBeNull();
+  fireEvent.click(toggleInspector);
+  expect(toggleInspector.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.queryByRole("heading", { name: "Validation" })).toBeNull();
+  expect(
+    (container.querySelector(".workspace-body") as HTMLElement).style.getPropertyValue(
+      "--workspace-columns",
+    ),
+  ).toBe("minmax(0, 1fr)");
+
+  // Reopen inspector on demand
+  fireEvent.click(toggleInspector);
+  expect(screen.getByRole("heading", { name: "Validation" })).toBeTruthy();
+});

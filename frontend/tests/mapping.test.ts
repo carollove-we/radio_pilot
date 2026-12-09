@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mapIR } from "../src/mapping";
+import { mapIR, nodeAccent, portColor } from "../src/mapping";
 import { defaultBinding } from "../src/Bindings";
 import type { IR, Block } from "../src/types";
 
@@ -164,5 +164,42 @@ describe("IR to React Flow", () => {
         option_labels: [],
       }),
     ).toEqual({ kind: "catalog_symbol", value: "float" });
+  });
+
+  it("assigns GNU Radio semantic colors to ports, edges, and node roles", () => {
+    expect(portColor({ domain: "stream", dtype: "complex" }).key).toBe("complex");
+    expect(portColor({ domain: "stream", dtype: "float" }).key).toBe("float");
+    expect(portColor({ domain: "stream", dtype: "int" }).key).toBe("int");
+    expect(portColor({ domain: "stream", dtype: "short" }).key).toBe("short");
+    expect(portColor({ domain: "stream", dtype: "byte" }).key).toBe("byte");
+    expect(portColor({ domain: "message", dtype: "message" })).toMatchObject({
+      key: "message",
+      dashed: true,
+    });
+
+    const graph = structuredClone(ir);
+    graph.nodes.push({
+      id: "ctrl",
+      block_id: "epy_block",
+      parameters: {},
+      embedded_python: {
+        source: "class blk: pass",
+        inputs: [{ id: "in", domain: "message", dtype: "message" }],
+        outputs: [{ id: "out", domain: "message", dtype: "message" }],
+      },
+    });
+    graph.connections.push({
+      from: { node: "ctrl", port: "out" },
+      to: { node: "ctrl", port: "in" },
+    });
+    const mapped = mapIR(graph, registry, null);
+    expect(mapped.edges[0].style).toMatchObject({ stroke: "#3b82f6" });
+    expect(mapped.edges[1].style).toMatchObject({
+      stroke: "#64748b",
+      strokeDasharray: "5 4",
+    });
+    expect(nodeAccent(graph.nodes[0], registry[0]).kind).toBe("source");
+    expect(nodeAccent(graph.nodes[1], registry[1]).kind).toBe("sink");
+    expect(nodeAccent(graph.nodes[2]).kind).toBe("epb");
   });
 });

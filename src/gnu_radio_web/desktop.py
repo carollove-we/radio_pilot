@@ -73,8 +73,13 @@ def main(argv=None):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise RuntimeError("Radio Pilot is already open for this workspace.") from error
-            url, server = stack.enter_context(desktop_services(root, stop.is_set))
-            return run_window(app, url, server, stop)
+            return run_window(
+                app,
+                lambda stopping, on_status=None: desktop_services(
+                    root, stopping, on_status=on_status
+                ),
+                stop,
+            )
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError) as error:

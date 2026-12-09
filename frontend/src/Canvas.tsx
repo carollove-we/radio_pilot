@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ReactFlow,
   Background,
@@ -16,21 +16,39 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { IR, Block, Layout, Operation, InstancePorts } from "./types";
-import { mapIR, portType, type FlowNode } from "./mapping";
+import {
+  mapIR,
+  nodeAccent,
+  portColor,
+  portType,
+  type BlockData,
+  type FlowNode,
+  type PortColorSpec,
+} from "./mapping";
 import { useWorkspace } from "./store";
+
 function BlockNode({ data, selected }: NodeProps<FlowNode>) {
   const { node, registry } = data;
   const inputs = registry?.inputs ?? [],
     outputs = registry?.outputs ?? [];
+  const accent = nodeAccent(node, registry);
   const updateInternals = useUpdateNodeInternals();
   useEffect(() => {
     updateInternals(node.id);
   }, [node.id, registry, updateInternals]);
   return (
-    <div className={"block-node " + (selected ? "selected" : "")}>
+    <div
+      className={
+        `block-node block-kind-${accent.kind}` +
+        (selected ? " selected" : "") +
+        (data.error ? " has-error" : "")
+      }
+    >
       <div className="node-top">
-        <span className="node-icon">∿</span>
-        <div>
+        <span className="node-icon" aria-hidden="true">
+          {accent.kind === "epb" ? "λ" : accent.kind === "hardware" ? "◈" : "∿"}
+        </span>
+        <div className="node-heading">
           <strong>{node.id}</strong>
           <small title={node.block_id}>
             {node.embedded_python
@@ -39,59 +57,71 @@ function BlockNode({ data, selected }: NodeProps<FlowNode>) {
           </small>
         </div>
       </div>
-      <div className="node-params">
-        {Object.entries(node.parameters)
-          .slice(0, 3)
-          .map(([id, b]) => (
-            <div key={id}>
-              <span>{id}</span>
-              <code>{String(b.value ?? b.variable_id ?? b.asset_id)}</code>
-            </div>
-          ))}
-      </div>
+      {Object.keys(node.parameters).length > 0 && (
+        <div className="node-params">
+          {Object.entries(node.parameters)
+            .slice(0, 3)
+            .map(([id, b]) => (
+              <div key={id}>
+                <span>{id}</span>
+                <code>{String(b.value ?? b.variable_id ?? b.asset_id)}</code>
+              </div>
+            ))}
+        </div>
+      )}
       <div
         className="node-ports"
         style={{ minHeight: Math.max(inputs.length, outputs.length) * 24 + 12 }}
       >
         <div>
-          {inputs.map((p, index) => (
-            <div
-              className="port"
-              key={p.id}
-              title={`${p.domain} · ${portType(p)}`}
-            >
-              <Handle
-                type="target"
-                id={p.id}
-                position={Position.Left}
-                style={{ top: 12 + index * 24 }}
-              />
-              <span>
-                in {p.label && p.label !== p.id ? p.label : p.id} ·{" "}
-                {portType(p)}
-              </span>
-            </div>
-          ))}
+          {inputs.map((p, index) => {
+            const spec = portColor(p);
+            return (
+              <div
+                className="port"
+                key={p.id}
+                title={`${p.domain} · ${portType(p)}`}
+              >
+                <Handle
+                  type="target"
+                  id={p.id}
+                  position={Position.Left}
+                  style={{ top: 12 + index * 24, background: spec.color }}
+                />
+                <span>
+                  in {p.label && p.label !== p.id ? p.label : p.id} ·{" "}
+                  <em className="port-dtype" style={{ color: spec.color }}>
+                    {portType(p)}
+                  </em>
+                </span>
+              </div>
+            );
+          })}
         </div>
         <div>
-          {outputs.map((p, index) => (
-            <div
-              className="port right"
-              key={p.id}
-              title={`${p.domain} · ${portType(p)}`}
-            >
-              <span>
-                {portType(p)} · out{" "}
-                {p.label && p.label !== p.id ? p.label : p.id}
-              </span>
-              <Handle
-                type="source"
-                id={p.id}
-                position={Position.Right}
-                style={{ top: 12 + index * 24 }}
-              />
-            </div>
-          ))}
+          {outputs.map((p, index) => {
+            const spec = portColor(p);
+            return (
+              <div
+                className="port right"
+                key={p.id}
+                title={`${p.domain} · ${portType(p)}`}
+              >
+                <span>
+                  <em className="port-dtype" style={{ color: spec.color }}>
+                    {portType(p)}
+                  </em>{" "}
+                  · out {p.label && p.label !== p.id ? p.label : p.id}
+                </span>
+                <Handle
+                  type="source"
+                  id={p.id}
+                  position={Position.Right}
+                  style={{ top: 12 + index * 24, background: spec.color }}
+                />
+              </div>
+            );
+          })}
         </div>
       </div>
       {data.error && <div className="node-error">{data.error}</div>}
@@ -154,6 +184,17 @@ export function Canvas({
     });
     setEdges(mapped.edges);
   }, [ir.artifact.ir_id, registry, ports]);
+  const legend = useMemo(() => {
+    const seen = new Map<string, PortColorSpec>();
+    for (const node of nodes) {
+      const reg = node.data.registry;
+      for (const port of [...(reg?.inputs ?? []), ...(reg?.outputs ?? [])]) {
+        const spec = portColor(port);
+        if (!seen.has(spec.key)) seen.set(spec.key, spec);
+      }
+    }
+    return [...seen.values()];
+  }, [nodes]);
   const connect = (c: Connection) => {
     if (c.sourceHandle !== null && c.targetHandle !== null)
       mutate?.([
@@ -232,9 +273,31 @@ export function Canvas({
           key={ir.artifact.ir_id}
           restore={Boolean(layout?.workspace.viewport)}
         />
-        <Background gap={24} size={1} />
+        <Background color="#cbd5e1" gap={22} size={1.2} />
         <Controls showInteractive={!readOnly} />
-        <MiniMap nodeColor="#999999" />
+        <MiniMap
+          nodeColor={(node) => {
+            const data = node.data as BlockData;
+            return nodeAccent(data.node, data.registry).color;
+          }}
+          maskColor="rgba(15, 23, 42, 0.06)"
+        />
+        {legend.length > 0 && (
+          <div className="canvas-legend" aria-label="Signal port types">
+            {legend.map((item) => (
+              <span className="legend-item" key={item.key}>
+                <span
+                  className={"legend-swatch" + (item.dashed ? " dashed" : "")}
+                  style={{
+                    background: item.dashed ? "transparent" : item.color,
+                    borderColor: item.color,
+                  }}
+                />
+                {item.label}
+              </span>
+            ))}
+          </div>
+        )}
         <div className="canvas-caption">
           {readOnly && "Read only · "}
           {ir.nodes.length} blocks · {ir.connections.length} connections
