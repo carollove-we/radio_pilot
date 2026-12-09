@@ -22,15 +22,16 @@ asset, variable and connection. No core submission or separate core artifact exi
 Use installed block IDs, bind catalog parameters with non-empty options (e.g.,
 type, waveform) using kind='catalog_symbol' (never 'literal'), and inspect
 parameter-bound ports.
-Cite current requirement IDs in input_basis. Derive representative signals from
-the requirements, not from the Planner's selected chain. Mark assumptions.
+Cover every current requirement ID from references.requirement_ids in input_basis.
+Cite original_ir when relying on facts from the original design. Derive
+representative signals from the requirements, and mark assumptions.
 Use fixture://asset_id for every input and relative capture names for outputs.
 Choose sample_format from fixture_contract.inputs[].allowed_encodings. Fixtures are
 typed engine declarations: {asset_id, sample_format, sample_rate_hz, nodes:
 [{id, op, args}], output, optional seed and references}. Compose only operators in
 fixture_contract.operators; input references name earlier nodes. No Python or
-formal input file is accepted. Submit only the declaration: generation happens
-after independent experiment approval, through experiment_generate/execute.
+formal input file is accepted. Submit only the declaration. The engine generates
+fixtures through experiment_execute after independent experiment approval.
 Respect byte/working-memory budgets and declared rate/channels. Read inferred
 node lengths/rates to check training, guards, framing and filter alignment.
 Use a representative finite window; matching full hardware duration is normally
@@ -44,9 +45,11 @@ not a file hash that is unavailable before generation. Do not replace an uncover
 positive path with only a no-signal test. A raw f32 stream and PCM16 WAV both decode
 to float, so inspect the reader contract; unsupported encodings/operators return
 diagnostics to Planner rather than requesting access to formal input.
-Bind every File Source/Sink file parameter with asset_ref. An original_epb
-inherits its file bindings by asset ID. Declare the same asset IDs with fixture
-URIs or relative capture names. Every declared capture must have a bound writer.
+Bind every File Source/Sink file parameter with asset_ref. For each inherited
+original EPB, use block_id: epy_block, parameters: {}, and set original_epb to the
+original node ID. It inherits the reviewed source, ports and parameter bindings.
+Declare the same asset IDs with fixture URIs or relative capture paths. Every
+declared capture must have a bound writer.
 Declare verification_scope with claims, assumptions and limitations. For
 hardware-bound original designs, list native hardware unverified_controls using
 the actual node_id and parameter_id from original_ir (NOT simulation_flowgraph,
@@ -59,9 +62,11 @@ Declare `simulation_plan.cases` with one `{id, fixtures, predictions}` per
 scenario, including single-scenario experiments. Keep `measurement_program`
 at plan level. Keep the same input encoding for
 each graph input across cases. Declare the expected behavior for every output in
-every case. See the workflow's fixture reference.
+every case.
 Read files through captures[asset_id]["path"]. Never return predictions as
 observations.
+For submission, copy expected_epoch and expected_experiment_id from write_basis.
+Before the first current experiment, expected_experiment_id is null.
 Stop after submit until independent complete-experiment approval.
 
 After a test-only revision of the same IR, obtain approval for the updated

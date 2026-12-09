@@ -38,11 +38,12 @@ present. A requirements reset starts a new IR without the old lineage.
 A stale request must reload the current epoch before retrying. Each conversation
 keeps one design. Start a new conversation for an independent design.
 
-Planner authors the complete original IR → independent original Reviewer → Analyst
-authors ONE dsp-experiment/v3 → independent experiment Reviewer → Analyst executes
-and records analysis → Planner delivers verified artifacts. No core file, core
-submission or core review is used. Only v3 experiments are supported; create a
-current design instead of resuming old core/v1/v2 or standalone simulation routes.
+Planner authors the complete original IR, then delegates the original review.
+Analyst designs the offline experiment, including fixtures, cases, measurements
+and predictions. Reviewer independently checks the method against the current
+requirements and approved original. After that approval, Analyst executes the
+experiment and records analysis. Planner routes revisions and reports verified
+delivery. Only the current complete-experiment workflow is supported.
 
 Use the installed block search and describe tools for catalog blocks (use batch
 `queries` / `block_ids` to search or describe multiple blocks in one call). For
@@ -72,61 +73,14 @@ Use `parameters: {}` for source with fixed settings.
 For example, a peak selector can take one power-spectrum vector and output a fixed
 vector with a peak count and frequency/power pairs for a regular file sink.
 
-Original review checks the EPB source, constructor and port contract. In the
-experiment graph include each original EPB under `block_id: epy_block`,
-`parameters: {}`, and `original_epb` set to its original node ID. This inherits the
-reviewed source, ports, resolved parameters and asset references. Declare the
-same EPB asset IDs in the experiment with fixture URIs or relative capture names.
-Every output needs a writer bound by `asset_ref`. Measurements read each file
-through `captures[asset_id]["path"]`. The host compiles the experiment to run it,
-then emits the original GRC and Python bundle after the predictions pass.
-
-The experiment document contains the COMPLETE simulation_flowgraph (all sources,
-processing, sinks, assets, variables and edges) and simulation_plan (input_basis,
-fixtures, measurement_program, typed predictions). input_basis claims must cover
-every current requirement ID listed in references.requirement_ids, using those
-IDs rather than user-message IDs. Also cite original_ir when relying on its facts.
-Submit with current expected_epoch and expected_experiment_id (null before the
-first experiment). Experiment replacements have their own increasing generation,
-so restoring a method does not revive its old review. Use generated fixture:// inputs and task-private relative output captures.
-Choose each fixture's sample_format from fixture_contract.inputs[].allowed_encodings;
-the host combines the asset declaration, every file reader and generator support.
-A float stream port alone does not determine the file container. Declare a typed
-fixture-engine DAG using fixture_contract.operators. Only the approved execution
-stage generates data; formal inputs remain unavailable. Reference nodes are
-measurement-only. For spec syntax, framing and E06 composition, read
-[fixture declarations](references/fixtures.md). Representative duration is normally
-sufficient; reject it only when a necessary behavior cannot be exercised.
-Declare `simulation_plan.cases` with one entry per scenario, including a
-single entry for a single scenario. All case predictions must pass for delivery.
-Analyst owns inputs, measurements and analytic predictions. Reviewer
-checks the complete method against the requirements and approved original,
-including functional coverage and simulation substitutions. Keep review records
-short; do not repeat the graph or measurement source in their summaries.
-
-Host status is advisory. Current content IDs, independent complete-evidence
-receipts and passing frozen predictions govern execution. Changing any experiment
-content revokes its approval. Original review checks the current design and the
-applicability of existing evidence. Experiment review checks the test method and
-approves verification_scope (claims, assumptions, limitations and optional native
-hardware unverified_controls). After design edits, a new original review inspects `verification_candidate.design_diff`
-and frozen `verification_candidate.predictions`, then chooses `experiment_action`
-(which governs ONLY offline synthetic-fixture simulation validation, never Runner
-execution of the delivered flowgraph; `eligible` and `rerun_eligible` are mutually
-exclusive): `reuse` (when `eligible=true`: host verifies retained evidence and
-recompiles current delivery with zero simulation), `rerun_method` (ONLY when
-`eligible=false` AND `rerun_eligible=true` AND no frozen prediction asserts a
-changed EPB metadata value: Reviewer records the decision only, and after Original
-Review returns the host re-executes the offline synthetic-fixture experiment with
-the updated EPB and delivers on pass, or rolls back cleanly to `experiment_design`
-with failure diagnostics on mismatch), or `revalidate` (normal Analyst path,
-passing only the concise gap reason). Never rewrite source report IDs or epochs.
-Test-only revisions of the same IR retain original review. After the new
-experiment review, run all cases again. For acceptance requiring new captures,
-Original review selects revalidate. Pass current expected_epoch for every
-experiment write.
-Actual hardware retains explicit operator approval,
-preflight and a separate runner. Offline success proves no hardware behavior.
+Use the original Reviewer's recorded `experiment_action` after an IR revision.
+`reuse` rebuilds delivery from verified retained evidence. `rerun_method` lets the
+host re-execute the approved method and returns to experiment design with
+diagnostics if it fails. `revalidate` routes to Analyst for a new experiment.
+A test-only revision retains the current original review and goes through
+independent experiment review again. Persisted approvals and passing evidence
+govern delivery. Hardware execution needs a separate Runner preflight and
+operator approval.
 
 Original review, compilation and the offline experiment read the frozen environment
 snapshot and verify that the block catalog matches the current IR. Validate the
@@ -186,22 +140,9 @@ Planner must not call `context_read(scope="original"|"experiment")` or `workflow
 between normal stage transitions, nor call `compile_get`/`run_get`/`analysis_get`
 after a `release` result that already returns verified `delivery`.
 
-Analyst calls experiment_execute once with exact expected IDs, reads the results,
-and submits report with attribution, uncertainty and route. Omit prediction_results;
-the host attaches verified observations. Test or measurement errors return to
-Analyst design/review; demonstrated original faults return to Planner.
-An exception persists the failed attempt's workspace before returning the error.
-Read its diagnostic_excerpt and use the returned read_with artifact reference for
-logs and traceback; never treat a lifecycle marker as a successful report.
-Generation also persists its attempt, including EPB inspection errors. A
-failure_id binds the fault to the current task epoch, original IR and approved
-experiment. Analyst reads the diagnostic and submits one analysis using the
-returned allowed_routes, then hands off to Planner. The host restricts further
-execution until verified recovery or newly approved content. Constructor writes
-to declared EPB outputs raise EPB_CONSTRUCTOR_IO and route to revise_planner.
-Use missing executable, input or environment conditions for blocked recovery.
-Capture files are generated during execution. The host creates their parent
-directories before constructing the running graph.
+Route experiment or measurement faults back to Analyst for revision and review.
+A demonstrated fault in the original IR requires Planner revision and original
+review. Use persisted results and diagnostics when deciding the next stage.
 
 For a blocked Analyst result, return the failed step, short error and evidence
 reference to Planner. Planner reads the recorded analysis and relevant

@@ -326,7 +326,7 @@ CLI 根据会话解析所绑定的设计，并校验交付身份。
 
 每份 Experiment 通过 `simulation_plan.cases` 声明一到八个场景，单场景也用一个 case。各场景共用模拟图和测量程序，由 Analyst 分别声明夹具和预测，二审审查整份方案。每个场景在新进程运行并单独保存结果，所有场景的预测均通过才允许交付。修订实验方法后会重新审查并运行各场景。
 
-夹具长度沿用代表性窗口原则：通常无需匹配硬件运行时长，只有不足以触发必要行为时才要求修改。大小和内存预算属于资源限制。声明、原语语义及 E06 合成示例见 [夹具引擎](.opencode/skills/gnu-radio-workflow/references/fixtures.md)。
+夹具长度沿用代表性窗口原则：通常无需匹配硬件运行时长，只有不足以触发必要行为时才要求修改。大小和内存预算属于资源限制。夹具声明、场景选择及原语语义见 [夹具引擎](.opencode/skills/gnu-radio-workflow/references/fixtures.md)。
 
 正常执行使用 `gnu-radio-dsp-experiment_execute`，一次完成生成、DSP 编译、仿真和原图编译；任一步失败即停止，Analyst 仍需另行提交归因或放行报告。默认原图与完整实验两次独立审核；硬件显式审批保持不变。
 

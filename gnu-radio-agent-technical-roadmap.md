@@ -77,5 +77,5 @@ E06 独立合成验收已覆盖公开训练序列、200 帧及 CRC、3,572,800 �
 - 完善自动化硬件回归，增加真实 sink 消费、DMA 排空、欠载和时钟等观测。
 
 运行与部署见 [README](README.md)，工作流见
-[skill](.opencode/skills/gnu-radio-workflow/SKILL.md)，夹具语义与 E06 声明示例见
+[skill](.opencode/skills/gnu-radio-workflow/SKILL.md)，通用夹具声明与原语语义见
 [fixture reference](.opencode/skills/gnu-radio-workflow/references/fixtures.md)。
